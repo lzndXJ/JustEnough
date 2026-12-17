@@ -21,7 +21,7 @@ import {
 type Interaction =
   | { readonly kind: 'draw'; readonly origin: Point; readonly pointer: number }
   | { readonly kind: 'move'; readonly initial: MaskRegion; readonly origin: Point; readonly pointer: number }
-  | { readonly kind: 'resize'; readonly initial: MaskRegion; readonly handle: ResizeHandle; readonly pointer: number }
+  | { readonly kind: 'resize'; readonly initial: MaskRegion; readonly handle: ResizeHandle; readonly origin: Point; readonly pointer: number }
 
 const resizeHandles: readonly { readonly id: ResizeHandle; readonly label: string }[] = [
   { id: 'nw', label: '从左上角缩放遮挡框' },
@@ -138,13 +138,13 @@ function startMove(mask: MaskRegion, event: PointerEvent) {
   activeMask.value = mask
 }
 
-/** 在选中遮挡框的缩放手柄上按下指针，进入对应方向缩放状态。 */
+/** 在选中遮挡框的缩放手柄上按下指针，记录按下起点并进入对应方向缩放状态。 */
 function startResize(mask: MaskRegion, handle: ResizeHandle, event: PointerEvent) {
   if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
   event.stopPropagation()
   selectedId.value = mask.id
   stage.value!.setPointerCapture(event.pointerId)
-  interaction = { kind: 'resize', initial: mask, handle, pointer: event.pointerId }
+  interaction = { kind: 'resize', initial: mask, handle, origin: position(event), pointer: event.pointerId }
   activeMask.value = mask
 }
 
@@ -156,13 +156,13 @@ function onPointerMove(event: PointerEvent) {
     draft.value = createRectFromDrag(interaction.origin, point, props.image)
     return
   }
+  const deltaX = point.x - interaction.origin.x
+  const deltaY = point.y - interaction.origin.y
   if (interaction.kind === 'move') {
-    const deltaX = point.x - interaction.origin.x
-    const deltaY = point.y - interaction.origin.y
     activeMask.value = moveMask(interaction.initial, deltaX, deltaY, props.image)
     return
   }
-  activeMask.value = resizeMask(interaction.initial, interaction.handle, point, props.image)
+  activeMask.value = resizeMask(interaction.initial, interaction.handle, deltaX, deltaY, props.image)
 }
 
 /** 释放指针时结束交互，并在坐标确有变更时提交一次不可变快照。 */
