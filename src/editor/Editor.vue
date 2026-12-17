@@ -1,25 +1,38 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onUnmounted, watch } from 'vue'
+import { computed, ref, shallowRef, onMounted, onUnmounted, watch } from 'vue'
 import { ArrowRight, Check, Eye, EyeOff, Hash, MapPin, Phone, Redo2, ScanLine, SquareDashed, Trash2, Undo2, User, X } from '@lucide/vue'
 import type { Edits, Field, MaskRegion, Rect } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
 import {
+  clearHistory,
+  createHistory,
+  isEditableTarget,
+  matchHistoryShortcut,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+  type HistoryState,
+} from './history.ts'
+import {
   addMask,
   clientToImagePoint,
   createRectFromDrag,
+  isCompactMaskOnStage,
   moveMask,
   nextMaskId,
   rectToPercentStyle,
   rectsEqual,
   removeMask,
   resizeMask,
+  resolveMinDragExtent,
   updateMask,
   type Point,
   type ResizeHandle,
+  type StageBox,
 } from './masks.ts'
 
 type Interaction =
-  | { readonly kind: 'draw'; readonly origin: Point; readonly pointer: number }
+  | { readonly kind: 'draw'; readonly origin: Point; readonly pointer: number; readonly minExtent: number }
   | { readonly kind: 'move'; readonly initial: MaskRegion; readonly origin: Point; readonly pointer: number }
   | { readonly kind: 'resize'; readonly initial: MaskRegion; readonly handle: ResizeHandle; readonly pointer: number }
 
@@ -36,15 +49,18 @@ const resizeHandles: readonly { readonly id: ResizeHandle; readonly label: strin
 
 const props = defineProps<EditorProps>()
 const emit = defineEmits<EditorEmits>()
-const source = URL.createObjectURL(props.image.file)
+const source = ref(URL.createObjectURL(props.image.file))
 const comparing = ref(false)
+const touchMode = ref(false)
 const stage = ref<HTMLDivElement>()
+const stageBox = shallowRef<StageBox>({ left: 0, top: 0, width: 0, height: 0 })
 const selectedId = ref<string>()
 const draft = shallowRef<Rect>()
 const activeMask = shallowRef<MaskRegion>()
-const undo = shallowRef<Edits[]>([])
-const redo = shallowRef<Edits[]>([])
+const history = shallowRef<HistoryState>(createHistory())
+const activePointers = new Set<number>()
 let interaction: Interaction | undefined
+let resizeObserver: ResizeObserver | undefined
 
 const fields = {
   recipient: { icon: User, label: '收件人' }, phone: { icon: Phone, label: '手机号码' },
@@ -68,31 +84,55 @@ const selectedMask = computed(() => manualMasks.value.find(mask => mask.id === s
 const totalMasks = computed(() => props.edits.masks.length + fieldMasks.value.length)
 const outlines = computed(() => props.fields.filter(f => remaining.value.includes(f.id))
   .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])))
+const canUndo = computed(() => history.value.past.length > 0)
+const canRedo = computed(() => history.value.future.length > 0)
 
 const canvasTip = computed(() => {
   if (comparing.value) return '原图对比中，点击「返回编辑」继续'
-  if (selectedMask.value) return '拖动遮挡框可移动，拖动边角手柄可缩放，按 Delete 删除'
+  if (selectedMask.value) {
+    return touchMode.value
+      ? '单指拖动遮挡框可移动，拖动边角手柄可缩放，点击删除图标移除'
+      : '拖动遮挡框可移动，拖动边角手柄可缩放，按 Delete 删除'
+  }
   return '拖动空白处添加遮挡框，点击已有框可移动、缩放或删除'
 })
 
-/** 提交新的不可变编辑快照并压入撤销栈。 */
+/** 刷新画布当前显示矩形，用于触屏阈值与紧凑遮挡框布局判断。 */
+function syncStageBox(): StageBox {
+  if (!stage.value) return stageBox.value
+  const rect = stage.value.getBoundingClientRect()
+  const next = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+  stageBox.value = next
+  return next
+}
+
+function isCompactMask(mask: MaskRegion): boolean {
+  return isCompactMaskOnStage(mask, stageBox.value, props.image)
+}
+
+function isNearTopEdge(mask: MaskRegion): boolean {
+  return mask.y / props.image.height < 0.12
+}
+
+/** 提交新的不可变编辑快照；若无实质变更则忽略，不污染历史栈。 */
 function commit(next: Edits) {
-  undo.value = [...undo.value.slice(-49), props.edits]
-  redo.value = []
+  const result = pushHistory(history.value, props.edits, next)
+  if (!result.changed) return
+  history.value = result.state
   comparing.value = false
   emit('update:edits', next)
 }
 
-/** 执行一步撤销或重做，并清理未完成的拖动状态。 */
+/** 执行一步撤销或重做，并清理未完成的拖动状态，每次仅发一次更新。 */
 function step(direction: 'undo' | 'redo') {
-  const [from, to] = direction === 'undo' ? [undo, redo] : [redo, undo]
-  const last = from.value.at(-1)
-  if (!last) return
+  const result = direction === 'undo'
+    ? undoHistory(history.value, props.edits)
+    : redoHistory(history.value, props.edits)
+  if (!result.target) return
   resetInteraction()
-  from.value = from.value.slice(0, -1)
-  to.value = [...to.value, props.edits]
+  history.value = result.state
   comparing.value = false
-  emit('update:edits', last)
+  emit('update:edits', result.target)
 }
 
 function select(ids: string[], hide: boolean) {
@@ -109,7 +149,7 @@ function location(rect: Rect) {
 
 /** 读取当前画布视口位置并将指针换算为原图像素坐标。 */
 function position(event: PointerEvent): Point {
-  const area = stage.value!.getBoundingClientRect()
+  const area = syncStageBox()
   return clientToImagePoint(event.clientX, event.clientY, area, props.image)
 }
 
@@ -120,17 +160,40 @@ function resetInteraction() {
   interaction = undefined
 }
 
+function releasePointer(pointerId: number) {
+  activePointers.delete(pointerId)
+  if (interaction?.pointer === pointerId) resetInteraction()
+}
+
+/** 记录指针类型并防护多指手势冲突：双指触控时安全回滚未提交的单指草稿。 */
+function trackPointerDown(event: PointerEvent): boolean {
+  if (event.pointerType === 'touch') touchMode.value = true
+  else if (event.pointerType === 'mouse') touchMode.value = false
+  activePointers.add(event.pointerId)
+  if (activePointers.size > 1) {
+    resetInteraction()
+    return false
+  }
+  return event.button === 0 && !comparing.value && !interaction && event.isPrimary
+}
+
 /** 在空白画布上按下指针，开始绘制新的手动遮挡框。 */
 function startDraw(event: PointerEvent) {
-  if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
+  if (!trackPointerDown(event)) return
   selectedId.value = undefined
+  const area = syncStageBox()
   stage.value!.setPointerCapture(event.pointerId)
-  interaction = { kind: 'draw', origin: position(event), pointer: event.pointerId }
+  interaction = {
+    kind: 'draw',
+    origin: clientToImagePoint(event.clientX, event.clientY, area, props.image),
+    pointer: event.pointerId,
+    minExtent: resolveMinDragExtent(event.pointerType, area, props.image),
+  }
 }
 
 /** 在已有手动遮挡框上按下指针，选中并进入拖动移动状态。 */
 function startMove(mask: MaskRegion, event: PointerEvent) {
-  if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
+  if (!trackPointerDown(event)) return
   event.stopPropagation()
   selectedId.value = mask.id
   stage.value!.setPointerCapture(event.pointerId)
@@ -140,7 +203,7 @@ function startMove(mask: MaskRegion, event: PointerEvent) {
 
 /** 在选中遮挡框的缩放手柄上按下指针，进入对应方向缩放状态。 */
 function startResize(mask: MaskRegion, handle: ResizeHandle, event: PointerEvent) {
-  if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
+  if (!trackPointerDown(event)) return
   event.stopPropagation()
   selectedId.value = mask.id
   stage.value!.setPointerCapture(event.pointerId)
@@ -151,9 +214,13 @@ function startResize(mask: MaskRegion, handle: ResizeHandle, event: PointerEvent
 /** 随指针移动实时更新画框草稿、平移预览或缩放预览。 */
 function onPointerMove(event: PointerEvent) {
   if (!interaction || interaction.pointer !== event.pointerId) return
+  if (activePointers.size > 1) {
+    resetInteraction()
+    return
+  }
   const point = position(event)
   if (interaction.kind === 'draw') {
-    draft.value = createRectFromDrag(interaction.origin, point, props.image)
+    draft.value = createRectFromDrag(interaction.origin, point, props.image, interaction.minExtent)
     return
   }
   if (interaction.kind === 'move') {
@@ -167,12 +234,14 @@ function onPointerMove(event: PointerEvent) {
 
 /** 释放指针时结束交互，并在坐标确有变更时提交一次不可变快照。 */
 function onPointerUp(event: PointerEvent) {
+  activePointers.delete(event.pointerId)
   if (interaction?.pointer !== event.pointerId) return
   onPointerMove(event)
   const current = interaction
   const pendingDraft = draft.value
   const pendingMask = activeMask.value
   resetInteraction()
+  if (!current) return
 
   if (current.kind === 'draw') {
     if (!pendingDraft) return
@@ -186,6 +255,10 @@ function onPointerUp(event: PointerEvent) {
   commit({ ...props.edits, masks: updateMask(props.edits.masks, pendingMask, props.image) })
 }
 
+function onPointerCancel(event: PointerEvent) {
+  releasePointer(event.pointerId)
+}
+
 /** 删除指定手动遮挡框，并支持通过撤销恢复。 */
 function deleteMask(id: string) {
   if (comparing.value) return
@@ -196,9 +269,19 @@ function deleteMask(id: string) {
   commit({ ...props.edits, masks: nextMasks })
 }
 
+/** 处理工作区级别的 Ctrl/Cmd+Z 撤销与重做快捷键，避开原生输入框。 */
+function onWorkspaceKeydown(event: KeyboardEvent) {
+  if (isEditableTarget(event.target)) return
+  const action = matchHistoryShortcut(event)
+  if (!action) return
+  event.preventDefault()
+  step(action)
+}
+
 /** 支持键盘删除、取消选中与方向键微调选中遮挡框。 */
 function onMaskKeydown(mask: MaskRegion, event: KeyboardEvent) {
   if (comparing.value) return
+  if (matchHistoryShortcut(event)) return
   if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
     deleteMask(mask.id)
@@ -238,22 +321,47 @@ watch(() => props.edits.masks, masks => {
 
 watch(() => props.purpose, () => {
   resetInteraction()
+  activePointers.clear()
   selectedId.value = undefined
-  undo.value = []
-  redo.value = []
+  history.value = clearHistory()
   comparing.value = false
 })
-onUnmounted(() => URL.revokeObjectURL(source))
+
+watch(() => props.image, (next, prev) => {
+  if (next.file === prev.file) return
+  URL.revokeObjectURL(source.value)
+  source.value = URL.createObjectURL(next.file)
+  resetInteraction()
+  activePointers.clear()
+  selectedId.value = undefined
+  history.value = clearHistory()
+  comparing.value = false
+})
+
+onMounted(() => {
+  syncStageBox()
+  if (typeof ResizeObserver !== 'undefined' && stage.value) {
+    resizeObserver = new ResizeObserver(() => syncStageBox())
+    resizeObserver.observe(stage.value)
+  }
+})
+
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+  URL.revokeObjectURL(source.value)
+})
 </script>
 
 <template>
-  <div class="workspace">
+  <div class="workspace" :class="{ 'touch-mode': touchMode }" @keydown="onWorkspaceKeydown">
     <section class="board" aria-label="原图编辑">
       <div class="toolbar">
         <span class="tool"><SquareDashed />框选遮挡</span>
         <span class="divider"></span>
-        <button class="icon" title="撤销" aria-label="撤销" :disabled="!undo.length" @click="step('undo')"><Undo2 /></button>
-        <button class="icon" title="重做" aria-label="重做" :disabled="!redo.length" @click="step('redo')"><Redo2 /></button>
+        <button class="icon" :title="`撤销 (${history.past.length})`" aria-label="撤销"
+          :disabled="!canUndo" @click="step('undo')"><Undo2 /></button>
+        <button class="icon" :title="`重做 (${history.future.length})`" aria-label="重做"
+          :disabled="!canRedo" @click="step('redo')"><Redo2 /></button>
         <button class="icon danger" title="删除选中遮挡框" aria-label="删除选中遮挡框"
           :disabled="!selectedMask || comparing" @click="selectedMask && deleteMask(selectedMask.id)"><Trash2 /></button>
         <button class="compare" :aria-pressed="comparing" @click="toggleCompare">
@@ -263,13 +371,18 @@ onUnmounted(() => URL.revokeObjectURL(source))
       <div class="canvas-area">
         <div class="picture" ref="stage" :class="{ comparing, sample }"
           @pointerdown="startDraw" @pointermove="onPointerMove" @pointerup="onPointerUp"
-          @pointercancel="resetInteraction" @lostpointercapture="resetInteraction">
-          <img :src="source" alt="待处理的截图" draggable="false" />
+          @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel">
+          <img :src="source" alt="待处理的截图" draggable="false" @load="syncStageBox" />
           <template v-if="!comparing">
             <div v-for="(rect, i) in outlines" :key="'guide' + i" class="guide" :style="location(rect)"></div>
             <div v-for="(rect, i) in fieldMasks" :key="'field-mask' + i" class="mask" :style="location(rect)"></div>
             <div v-for="(mask, index) in manualMasks" :key="mask.id"
-              class="mask manual-mask" :class="{ selected: selectedId === mask.id }"
+              class="mask manual-mask"
+              :class="{
+                selected: selectedId === mask.id,
+                compact: isCompactMask(mask),
+                'near-top': isNearTopEdge(mask),
+              }"
               :data-mask-id="mask.id"
               :style="location(mask)"
               role="button"
@@ -366,6 +479,17 @@ onUnmounted(() => URL.revokeObjectURL(source))
   border: 1px solid var(--yellow);
   color: var(--yellow);
   z-index: 4;
+  touch-action: manipulation;
+}
+
+.manual-mask.compact .mask-remove {
+  top: -28px;
+  right: 0;
+}
+
+.manual-mask.compact.near-top .mask-remove {
+  top: auto;
+  bottom: -28px;
 }
 
 .mask-remove:hover {
@@ -380,8 +504,8 @@ onUnmounted(() => URL.revokeObjectURL(source))
 
 .handle {
   position: absolute;
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   display: grid;
   place-items: center;
   z-index: 3;
@@ -405,4 +529,47 @@ onUnmounted(() => URL.revokeObjectURL(source))
 .handle-s { bottom: 0; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
 .handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
 .handle-w { top: 50%; left: 0; transform: translateY(-50%); cursor: ew-resize; }
+
+.touch-mode .handle {
+  width: 28px;
+  height: 28px;
+}
+
+.touch-mode .handle::after {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.touch-mode .mask-remove {
+  width: 28px;
+  height: 28px;
+}
+
+.touch-mode .manual-mask.compact .mask-remove {
+  top: -34px;
+}
+
+.touch-mode .manual-mask.compact.near-top .mask-remove {
+  top: auto;
+  bottom: -34px;
+}
+
+@media (pointer: coarse) {
+  .handle {
+    width: 28px;
+    height: 28px;
+  }
+
+  .handle::after {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+  }
+
+  .mask-remove {
+    width: 28px;
+    height: 28px;
+  }
+}
 </style>
