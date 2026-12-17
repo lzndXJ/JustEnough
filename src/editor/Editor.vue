@@ -1,8 +1,46 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, onUnmounted, watch } from 'vue'
-import { ArrowRight, Check, Eye, EyeOff, Hash, MapPin, Phone, Redo2, ScanLine, SquareDashed, Trash2, Undo2, User, X } from '@lucide/vue'
-import type { Edits, Field, MaskRegion, Rect } from '../contracts/index.ts'
+import { computed, ref, shallowRef, onMounted, onUnmounted, watch, type Component } from 'vue'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Calendar,
+  Check,
+  Edit3,
+  Eye,
+  EyeOff,
+  Hash,
+  LoaderCircle,
+  MapPin,
+  Package,
+  Phone,
+  Redo2,
+  RotateCcw,
+  ScanLine,
+  Sparkles,
+  SquareDashed,
+  Tag,
+  Trash2,
+  Undo2,
+  User,
+  X,
+} from '@lucide/vue'
+import type { Edits, Field, FieldKind, MaskRegion, Rect, Suggestion, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
+import {
+  FIELD_KIND_LABELS,
+  VISIBILITY_LABELS,
+  acceptSuggestions,
+  correctFieldValue,
+  describeRecognition,
+  displayFieldText,
+  getFieldChoice,
+  hasUnlocatedOccurrence,
+  knownFieldRects,
+  pendingSuggestions,
+  rejectSuggestion,
+  setFieldVisibility,
+  visibilityOptionsFor,
+} from './fields.ts'
 import {
   clearHistory,
   createHistory,
@@ -47,6 +85,17 @@ const resizeHandles: readonly { readonly id: ResizeHandle; readonly label: strin
   { id: 'w', label: '从左边缩放遮挡框' },
 ]
 
+const fieldIcons: Readonly<Record<FieldKind, Component>> = {
+  recipient: User,
+  phone: Phone,
+  address: MapPin,
+  order_id: Hash,
+  product: Package,
+  price: Tag,
+  date: Calendar,
+  other: ScanLine,
+}
+
 const props = defineProps<EditorProps>()
 const emit = defineEmits<EditorEmits>()
 const source = ref(URL.createObjectURL(props.image.file))
@@ -55,6 +104,10 @@ const touchMode = ref(false)
 const stage = ref<HTMLDivElement>()
 const stageBox = shallowRef<StageBox>({ left: 0, top: 0, width: 0, height: 0 })
 const selectedId = ref<string>()
+const highlightedFieldId = ref<string>()
+const editingFieldId = ref<string>()
+const correctionDraft = ref('')
+const fieldNotice = ref('')
 const draft = shallowRef<Rect>()
 const activeMask = shallowRef<MaskRegion>()
 const history = shallowRef<HistoryState>(createHistory())
@@ -62,28 +115,49 @@ const activePointers = new Set<number>()
 let interaction: Interaction | undefined
 let resizeObserver: ResizeObserver | undefined
 
-const fields = {
-  recipient: { icon: User, label: '收件人' }, phone: { icon: Phone, label: '手机号码' },
-  address: { icon: MapPin, label: '收货地址' }, order_id: { icon: Hash, label: '订单编号' },
+function fieldMeta(field: Field) {
+  return {
+    icon: fieldIcons[field.kind] ?? ScanLine,
+    label: FIELD_KIND_LABELS[field.kind] ?? '其他字段',
+  }
 }
-function info(field: Field) {
-  return fields[field.kind as keyof typeof fields] ?? { icon: ScanLine, label: '其他字段' }
-}
+
+const recognitionStatus = computed(() => describeRecognition(
+  props.recognition,
+  props.fields.length,
+  props.sample,
+))
+
+const activeSuggestions = computed(() => pendingSuggestions(props.edits, props.suggestions))
+const actionableHideSuggestions = computed(() => activeSuggestions.value.filter(s => s.action === 'hide'))
+const fieldById = computed(() => new Map(props.fields.map(f => [f.id, f])))
 
 const hidden = computed(() => new Set(props.edits.choices
   .filter(choice => choice.visibility === 'hidden').map(choice => choice.fieldId)))
-const suggested = computed(() => new Set(props.suggestions
-  .filter(item => item.action === 'hide').map(item => item.fieldId)))
-const remaining = computed(() => [...suggested.value].filter(id => !hidden.value.has(id)))
+
 const fieldMasks = computed(() => props.fields.filter(f => hidden.value.has(f.id))
-  .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])))
+  .flatMap(f => knownFieldRects(f)))
+
 const manualMasks = computed(() => props.edits.masks.map(mask => (
   activeMask.value && activeMask.value.id === mask.id ? activeMask.value : mask
 )))
+
 const selectedMask = computed(() => manualMasks.value.find(mask => mask.id === selectedId.value))
 const totalMasks = computed(() => props.edits.masks.length + fieldMasks.value.length)
-const outlines = computed(() => props.fields.filter(f => remaining.value.includes(f.id))
-  .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])))
+
+const outlines = computed(() => {
+  const hideSuggestionIds = new Set(actionableHideSuggestions.value.map(s => s.fieldId))
+  return props.fields
+    .filter(f => hideSuggestionIds.has(f.id))
+    .flatMap(f => knownFieldRects(f))
+})
+
+const highlightedRects = computed(() => {
+  if (!highlightedFieldId.value) return []
+  const target = fieldById.value.get(highlightedFieldId.value)
+  return target ? knownFieldRects(target) : []
+})
+
 const canUndo = computed(() => history.value.past.length > 0)
 const canRedo = computed(() => history.value.future.length > 0)
 
@@ -130,17 +204,80 @@ function step(direction: 'undo' | 'redo') {
     : redoHistory(history.value, props.edits)
   if (!result.target) return
   resetInteraction()
+  fieldNotice.value = ''
   history.value = result.state
   comparing.value = false
   emit('update:edits', result.target)
 }
 
-function select(ids: string[], hide: boolean) {
-  const rest = props.edits.choices.filter(choice => !ids.includes(choice.fieldId))
-  commit({
-    ...props.edits,
-    choices: [...rest, ...ids.map(fieldId => ({ fieldId, visibility: hide ? 'hidden' as const : 'full' as const }))],
-  })
+/** 获取指定字段当前的可见范围状态，未显式设置时视为未隐藏（full）。 */
+function fieldVisibility(fieldId: string): Visibility {
+  return getFieldChoice(props.edits.choices, fieldId)?.visibility ?? 'full'
+}
+
+/** 获取指定字段当前的展示文本与是否已修正状态。 */
+function fieldTextInfo(field: Field) {
+  return displayFieldText(field, getFieldChoice(props.edits.choices, field.id))
+}
+
+/** 快捷勾选切换单个字段的整项隐藏或完整显示。 */
+function toggleFieldHidden(field: Field) {
+  fieldNotice.value = ''
+  const nextVisibility: Visibility = hidden.value.has(field.id) ? 'full' : 'hidden'
+  commit(setFieldVisibility(props.edits, field.id, nextVisibility))
+}
+
+/** 在展开的编辑表单中切换字段可见范围。 */
+function chooseVisibility(field: Field, visibility: Visibility) {
+  fieldNotice.value = ''
+  commit(setFieldVisibility(props.edits, field.id, visibility))
+}
+
+/** 批量或单条采纳隐藏建议，一次性发出单次编辑快照更新。 */
+function applySuggestionList(items: readonly Suggestion[]) {
+  fieldNotice.value = ''
+  commit(acceptSuggestions(props.edits, items))
+}
+
+/** 忽略单条建议，记录到 rejectedSuggestionIds 中。 */
+function dismissSuggestion(suggestion: Suggestion) {
+  fieldNotice.value = ''
+  commit(rejectSuggestion(props.edits, suggestion))
+}
+
+/** 展开或收起单个字段的详细编辑面板。 */
+function toggleFieldEditor(field: Field) {
+  fieldNotice.value = ''
+  if (editingFieldId.value === field.id) {
+    editingFieldId.value = undefined
+    correctionDraft.value = ''
+    return
+  }
+  editingFieldId.value = field.id
+  correctionDraft.value = fieldTextInfo(field).text
+}
+
+/** 保存用户修正后的字段文本，并按契约重置为 hidden 要求重新选择可见范围。 */
+function saveFieldCorrection(field: Field) {
+  const next = correctFieldValue(props.edits, field, correctionDraft.value)
+  if (next === props.edits) return
+  commit(next)
+  correctionDraft.value = correctionDraft.value.trim()
+  fieldNotice.value = `已更新「${fieldMeta(field).label}」内容，旧公开许可已重置为隐藏遮挡，请重新确认可见范围。`
+}
+
+/** 恢复字段的原始识别文本。 */
+function restoreOriginalFieldValue(field: Field) {
+  correctionDraft.value = field.value
+  const next = correctFieldValue(props.edits, field, field.value)
+  if (next === props.edits) return
+  commit(next)
+  fieldNotice.value = `已恢复「${fieldMeta(field).label}」原始识别值，可见范围已重置为隐藏遮挡。`
+}
+
+function suggestionFieldLabel(suggestion: Suggestion): string {
+  const target = fieldById.value.get(suggestion.fieldId)
+  return target ? fieldMeta(target).label : suggestion.fieldId
 }
 
 function location(rect: Rect) {
@@ -319,10 +456,18 @@ watch(() => props.edits.masks, masks => {
   }
 })
 
+watch(() => props.fields, list => {
+  if (editingFieldId.value && !list.some(f => f.id === editingFieldId.value)) {
+    editingFieldId.value = undefined
+    correctionDraft.value = ''
+  }
+})
+
 watch(() => props.purpose, () => {
   resetInteraction()
   activePointers.clear()
   selectedId.value = undefined
+  fieldNotice.value = ''
   history.value = clearHistory()
   comparing.value = false
 })
@@ -334,6 +479,8 @@ watch(() => props.image, (next, prev) => {
   resetInteraction()
   activePointers.clear()
   selectedId.value = undefined
+  editingFieldId.value = undefined
+  fieldNotice.value = ''
   history.value = clearHistory()
   comparing.value = false
 })
@@ -375,6 +522,7 @@ onUnmounted(() => {
           <img :src="source" alt="待处理的截图" draggable="false" @load="syncStageBox" />
           <template v-if="!comparing">
             <div v-for="(rect, i) in outlines" :key="'guide' + i" class="guide" :style="location(rect)"></div>
+            <div v-for="(rect, i) in highlightedRects" :key="'hl' + i" class="field-highlight" :style="location(rect)"></div>
             <div v-for="(rect, i) in fieldMasks" :key="'field-mask' + i" class="mask" :style="location(rect)"></div>
             <div v-for="(mask, index) in manualMasks" :key="mask.id"
               class="mask manual-mask"
@@ -411,26 +559,124 @@ onUnmounted(() => {
     </section>
     <aside class="panel">
       <slot name="purpose" />
+
       <div class="field-head">
-        <h2>{{ sample ? '隐私字段' : '手动处理' }}</h2>
-        <button v-if="remaining.length" class="apply" @click="select(remaining, true)">应用建议 ({{ remaining.length }})</button>
+        <h2>{{ props.fields.length ? '隐私字段与建议' : '手动处理' }}</h2>
+        <button v-if="actionableHideSuggestions.length" class="apply"
+          @click="applySuggestionList(actionableHideSuggestions)">
+          应用建议 ({{ actionableHideSuggestions.length }})
+        </button>
       </div>
-      <template v-if="sample">
-        <p class="muted">示例预设字段，勾选即可遮挡</p>
-        <div class="options">
-          <button v-for="field in props.fields" :key="field.id" class="option" role="checkbox"
-            :aria-checked="hidden.has(field.id)" @click="select([field.id], !hidden.has(field.id))">
-            <component :is="info(field).icon" />{{ info(field).label }}
-            <span v-if="remaining.includes(field.id)" class="badge">建议</span>
-            <span class="tick"><Check v-if="hidden.has(field.id)" /></span>
-          </button>
+
+      <div class="recognition-bar" :class="'tone-' + recognitionStatus.tone" role="status">
+        <LoaderCircle v-if="recognitionStatus.tone === 'loading'" class="spin" />
+        <Sparkles v-else-if="recognitionStatus.tone === 'ready'" />
+        <ScanLine v-else />
+        <span>{{ recognitionStatus.text }}</span>
+      </div>
+
+      <section v-if="activeSuggestions.length" class="suggestion-box" aria-label="保护建议">
+        <div v-for="item in activeSuggestions" :key="item.id"
+          class="suggestion-item" :class="{ review: item.action === 'review' }"
+          :data-suggestion-id="item.id"
+          @mouseenter="highlightedFieldId = item.fieldId"
+          @mouseleave="highlightedFieldId = undefined">
+          <div class="suggestion-main">
+            <div class="suggestion-title">
+              <AlertTriangle v-if="item.action === 'review'" />
+              <strong>{{ suggestionFieldLabel(item) }}</strong>
+              <span class="badge">{{ item.action === 'review' ? '需手动核对' : '建议遮挡' }}</span>
+            </div>
+            <p class="muted">{{ item.reason }}</p>
+          </div>
+          <div class="suggestion-actions">
+            <button v-if="item.action === 'hide'" type="button" class="mini-btn primary-mini"
+              @click="applySuggestionList([item])">采纳</button>
+            <button type="button" class="mini-btn"
+              @click="dismissSuggestion(item)">忽略</button>
+          </div>
         </div>
-      </template>
+      </section>
+
+      <p v-if="fieldNotice" role="status" class="field-notice">{{ fieldNotice }}</p>
+
+      <div v-if="props.fields.length" class="options field-list">
+        <div v-for="field in props.fields" :key="field.id"
+          class="field-card" :class="{ expanded: editingFieldId === field.id }"
+          :data-field-id="field.id"
+          @mouseenter="highlightedFieldId = field.id"
+          @mouseleave="highlightedFieldId = undefined">
+          <div class="field-row">
+            <button type="button" class="option field-toggle" role="checkbox"
+              :aria-checked="hidden.has(field.id)"
+              @click="toggleFieldHidden(field)">
+              <component :is="fieldMeta(field).icon" />
+              <span class="field-text">
+                <span class="field-label-line">
+                  <span>{{ fieldMeta(field).label }}</span>
+                  <span v-if="field.occurrences.length > 1" class="badge">×{{ field.occurrences.length }}</span>
+                  <span v-if="hasUnlocatedOccurrence(field)" class="badge warn-badge">缺坐标</span>
+                  <span v-if="fieldTextInfo(field).corrected" class="badge edited-badge">已修正</span>
+                  <span v-if="fieldVisibility(field.id) !== 'hidden' && fieldVisibility(field.id) !== 'full'"
+                    class="badge">{{ VISIBILITY_LABELS[fieldVisibility(field.id)] }}</span>
+                </span>
+                <span class="field-preview">{{ fieldTextInfo(field).text }}</span>
+              </span>
+              <span class="tick"><Check v-if="hidden.has(field.id)" /></span>
+            </button>
+            <button type="button" class="icon edit-trigger"
+              :aria-expanded="editingFieldId === field.id"
+              :aria-label="`编辑${fieldMeta(field).label}`"
+              :title="`编辑${fieldMeta(field).label}`"
+              @click="toggleFieldEditor(field)">
+              <Edit3 />
+            </button>
+          </div>
+
+          <div v-if="editingFieldId === field.id" class="field-drawer">
+            <div class="drawer-block">
+              <span class="drawer-label">可见范围</span>
+              <div class="visibility-pills" role="group" :aria-label="`${fieldMeta(field).label}可见范围`">
+                <button v-for="opt in visibilityOptionsFor(field.kind)" :key="opt.value"
+                  type="button" class="pill-btn"
+                  :aria-pressed="fieldVisibility(field.id) === opt.value"
+                  @click="chooseVisibility(field, opt.value)">
+                  {{ opt.label }}
+                </button>
+              </div>
+              <p v-if="props.edits.mode === 'original' && fieldVisibility(field.id) !== 'hidden' && fieldVisibility(field.id) !== 'full'"
+                class="drawer-hint">
+                原图模式仅支持整项隐藏或完整显示；部分脱敏需切换至信息卡或待规则支持。
+              </p>
+              <p v-if="hasUnlocatedOccurrence(field)" class="drawer-hint warn-text">
+                该字段存在未定位区域，若需在原图隐藏，请在左侧画布手动画框覆盖。
+              </p>
+            </div>
+
+            <div class="drawer-block">
+              <label class="drawer-label" :for="`correct-${field.id}`">修正识别文本</label>
+              <div class="correction-row">
+                <input :id="`correct-${field.id}`" v-model="correctionDraft" type="text"
+                  class="correction-input" :placeholder="field.value"
+                  @keydown.enter.prevent="saveFieldCorrection(field)" />
+                <button type="button" class="mini-btn primary-mini"
+                  :disabled="!correctionDraft.trim() || correctionDraft.trim() === fieldTextInfo(field).text"
+                  @click="saveFieldCorrection(field)">保存</button>
+                <button v-if="fieldTextInfo(field).corrected" type="button" class="mini-btn"
+                  title="恢复原始识别文本" aria-label="恢复原始识别文本"
+                  @click="restoreOriginalFieldValue(field)"><RotateCcw /></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="manual" v-else>
         <ScanLine />
-        <p>本地识别尚未接入。请直接框选要隐藏的姓名、电话或其他内容。</p>
-        <p class="muted">用途建议仅在示例图中提供。</p>
+        <p>请直接在左侧画布拖动框选要隐藏的姓名、电话、地址或其他敏感内容。</p>
+        <p class="muted">识别结果就绪后将在此展示字段建议与编辑选项。</p>
       </div>
+
       <div class="panel-end">
         <p v-if="message" role="status" class="feedback">{{ message }}</p>
         <p class="summary">已遮挡 <b>{{ totalMasks }}</b> 处</p>
@@ -447,6 +693,15 @@ onUnmounted(() => {
   color: #ffa998;
 }
 
+.field-highlight {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid var(--yellow);
+  background: #ffda482e;
+  border-radius: 4px;
+  z-index: 2;
+}
+
 .manual-mask {
   pointer-events: auto;
   cursor: move;
@@ -460,7 +715,7 @@ onUnmounted(() => {
 
 .manual-mask.selected {
   box-shadow: inset 0 0 0 2px var(--yellow);
-  z-index: 2;
+  z-index: 3;
 }
 
 .manual-mask:focus-visible {
@@ -529,6 +784,296 @@ onUnmounted(() => {
 .handle-s { bottom: 0; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
 .handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
 .handle-w { top: 50%; left: 0; transform: translateY(-50%); cursor: ew-resize; }
+
+.recognition-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid #30343b;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.recognition-bar svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.recognition-bar.tone-ready svg {
+  color: var(--yellow);
+}
+
+.recognition-bar.tone-loading {
+  border-color: #5b502a;
+  color: #e6e1cf;
+}
+
+.recognition-bar.tone-loading svg {
+  color: var(--yellow);
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+.suggestion-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.suggestion-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #23221a;
+  border: 1px solid #4d4425;
+}
+
+.suggestion-item.review {
+  background: #281f1b;
+  border-color: #633d2e;
+}
+
+.suggestion-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.suggestion-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+
+.suggestion-title svg {
+  width: 14px;
+  height: 14px;
+  color: #ffa998;
+}
+
+.suggestion-main p {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.suggestion-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mini-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  background: var(--surface);
+  border: 1px solid #3c4048;
+  color: #d7dae0;
+}
+
+.mini-btn:hover:not(:disabled) {
+  background: #32363f;
+}
+
+.mini-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.primary-mini {
+  background: var(--yellow);
+  border-color: var(--yellow);
+  color: #1c180c;
+  font-weight: 700;
+}
+
+.primary-mini:hover:not(:disabled) {
+  background: #ffe36d;
+}
+
+.field-notice {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--yellow);
+  background: #272419;
+  border: 1px solid #4e4523;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 14px;
+}
+
+.field-card {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  transition: background .15s, border-color .15s;
+}
+
+.field-card.expanded {
+  background: #1d2025;
+  border-color: #343841;
+  padding-bottom: 10px;
+}
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.field-toggle {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 48px;
+  padding: 7px 8px;
+  border-radius: 8px;
+}
+
+.field-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.field-label-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.field-preview {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.warn-badge {
+  color: #ffb4a4 !important;
+  background: #3d2420 !important;
+}
+
+.edited-badge {
+  color: #9be2b8 !important;
+  background: #1e3729 !important;
+}
+
+.edit-trigger {
+  flex-shrink: 0;
+}
+
+.field-drawer {
+  padding: 6px 10px 2px;
+  border-top: 1px solid #2d3037;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drawer-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-label {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.visibility-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--surface);
+  border: 1px solid #373b43;
+  color: #d6d9e0;
+}
+
+.pill-btn[aria-pressed="true"] {
+  border-color: #d7b744;
+  background: var(--active);
+  color: var(--yellow);
+  font-weight: 600;
+}
+
+.drawer-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.warn-text {
+  color: #ffb4a4;
+}
+
+.correction-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.correction-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #3a3e47;
+  background: #131518;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.correction-input:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
 
 .touch-mode .handle {
   width: 28px;
