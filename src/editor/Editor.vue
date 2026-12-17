@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, onUnmounted, watch, type Component } from 'vue'
+import { computed, nextTick, ref, shallowRef, onMounted, onUnmounted, watch, type Component } from 'vue'
 import {
   AlertTriangle,
   ArrowRight,
@@ -31,6 +31,7 @@ import type { Edits, Field, FieldKind, MaskRegion, Mode, Rect, Suggestion, Visib
 import type { EditorEmits, EditorProps } from './index.ts'
 import {
   buildCardLayoutItems,
+  formatCardDisplayText,
   moveCardField,
   reorderCardField,
   resetCardOrder,
@@ -40,11 +41,16 @@ import {
   FIELD_KIND_LABELS,
   VISIBILITY_LABELS,
   acceptSuggestions,
+  clearFieldChoice,
+  clearInvalidOriginalChoices,
   correctFieldValue,
   describeRecognition,
   displayFieldText,
   getFieldChoice,
+  getFieldMasks,
+  hasInvalidOriginalChoice,
   hasUnlocatedOccurrence,
+  isFieldEffectivelyMasked,
   knownFieldRects,
   pendingSuggestions,
   rejectSuggestion,
@@ -82,7 +88,7 @@ import {
 type Interaction =
   | { readonly kind: 'draw'; readonly origin: Point; readonly pointer: number; readonly minExtent: number }
   | { readonly kind: 'move'; readonly initial: MaskRegion; readonly origin: Point; readonly pointer: number }
-  | { readonly kind: 'resize'; readonly initial: MaskRegion; readonly handle: ResizeHandle; readonly pointer: number }
+  | { readonly kind: 'resize'; readonly initial: MaskRegion; readonly handle: ResizeHandle; readonly origin: Point; readonly pointer: number }
 
 const resizeHandles: readonly { readonly id: ResizeHandle; readonly label: string }[] = [
   { id: 'nw', label: '从左上角缩放遮挡框' },
@@ -111,6 +117,7 @@ const emit = defineEmits<EditorEmits>()
 const source = ref(URL.createObjectURL(props.image.file))
 const comparing = ref(false)
 const touchMode = ref(false)
+const workspaceEl = ref<HTMLDivElement>()
 const stage = ref<HTMLDivElement>()
 const stageBox = shallowRef<StageBox>({ left: 0, top: 0, width: 0, height: 0 })
 const selectedId = ref<string>()
@@ -142,15 +149,25 @@ const recognitionStatus = computed(() => describeRecognition(
   props.sample,
 ))
 
-const activeSuggestions = computed(() => pendingSuggestions(props.edits, props.suggestions))
-const actionableHideSuggestions = computed(() => activeSuggestions.value.filter(s => s.action === 'hide'))
 const fieldById = computed(() => new Map(props.fields.map(f => [f.id, f])))
+const activeSuggestions = computed(() => pendingSuggestions(props.edits, props.suggestions, props.fields))
+const actionableHideSuggestions = computed(() => activeSuggestions.value.filter(s => {
+  if (s.action !== 'hide') return false
+  const target = fieldById.value.get(s.fieldId)
+  return Boolean(target && (isCardMode.value || getFieldMasks(target) !== null))
+}))
 
-const hidden = computed(() => new Set(props.edits.choices
-  .filter(choice => choice.visibility === 'hidden').map(choice => choice.fieldId)))
+const invalidOriginalFields = computed(() => (
+  !isCardMode.value
+    ? props.fields.filter(field => hasInvalidOriginalChoice(field, props.edits))
+    : []
+))
 
-const fieldMasks = computed(() => props.fields.filter(f => hidden.value.has(f.id))
-  .flatMap(f => knownFieldRects(f)))
+/** 原图画布仅对定位完整的已隐藏字段绘制黑框，避免把部分缺坐标字段伪装成已完整覆盖。 */
+const fieldMasks = computed(() => props.fields.flatMap(field => {
+  if (!isFieldEffectivelyMasked(field, props.edits)) return []
+  return getFieldMasks(field) ?? []
+}))
 
 const manualMasks = computed(() => props.edits.masks.map(mask => (
   activeMask.value && activeMask.value.id === mask.id ? activeMask.value : mask
@@ -159,13 +176,19 @@ const manualMasks = computed(() => props.edits.masks.map(mask => (
 const selectedMask = computed(() => manualMasks.value.find(mask => mask.id === selectedId.value))
 const totalMasks = computed(() => props.edits.masks.length + fieldMasks.value.length)
 
-const cardItems = computed(() => buildCardLayoutItems(props.fields, props.edits, props.suggestions))
+const cardItems = computed(() => buildCardLayoutItems(props.fields, props.edits))
 const includedCardCount = computed(() => cardItems.value.filter(item => item.included).length)
 
+/** 待处理的隐藏建议与定位不完整字段中已知位置的核对提示虚线框。 */
 const outlines = computed(() => {
-  const hideSuggestionIds = new Set(actionableHideSuggestions.value.map(s => s.fieldId))
+  const guideFieldIds = new Set(
+    activeSuggestions.value.map(s => s.fieldId),
+  )
+  for (const field of props.fields) {
+    if (hasUnlocatedOccurrence(field)) guideFieldIds.add(field.id)
+  }
   return props.fields
-    .filter(f => hideSuggestionIds.has(f.id))
+    .filter(f => guideFieldIds.has(f.id) && !isFieldEffectivelyMasked(f, props.edits))
     .flatMap(f => knownFieldRects(f))
 })
 
@@ -205,6 +228,23 @@ function isNearTopEdge(mask: MaskRegion): boolean {
   return mask.y / props.image.height < 0.12
 }
 
+/** 将键盘焦点移至指定手动遮挡框，若目标不存在则回落到可聚焦的工作区容器。 */
+function focusMaskOrWorkspace(maskId?: string) {
+  void nextTick(() => {
+    if (maskId && stage.value) {
+      const target = stage.value.querySelector<HTMLElement>(`[data-mask-id="${maskId}"]`)
+      if (target) {
+        target.focus({ preventScroll: true })
+        return
+      }
+    }
+    const active = document.activeElement
+    if (!active || active === document.body || !workspaceEl.value?.contains(active)) {
+      workspaceEl.value?.focus({ preventScroll: true })
+    }
+  })
+}
+
 /** 提交新的不可变编辑快照；若无实质变更则忽略，不污染历史栈。 */
 function commit(next: Edits) {
   const result = pushHistory(history.value, props.edits, next)
@@ -225,15 +265,23 @@ function step(direction: 'undo' | 'redo') {
   history.value = result.state
   comparing.value = false
   emit('update:edits', result.target)
+  focusMaskOrWorkspace(selectedId.value)
 }
 
-/** 切换原图遮挡或信息卡编辑模式，保留所有手动框与字段决定。 */
+/**
+ * 切换原图遮挡或信息卡编辑模式：
+ * - 保留手动遮挡框、修正文本和排序，但撤回跨模式展示许可；
+ * - 清空跨模式的撤销/重做历史，防止通过撤销把信息卡中的展示授权带回原图。
+ */
 function switchMode(mode: Mode) {
   if (props.edits.mode === mode) return
   resetInteraction()
   comparing.value = false
   fieldNotice.value = ''
-  commit(setEditorMode(props.edits, mode))
+  const next = setEditorMode({ fields: props.fields, edits: props.edits }, mode)
+  history.value = clearHistory()
+  emit('update:edits', next)
+  focusMaskOrWorkspace()
 }
 
 /** 上下移动信息卡中的字段展示顺位。 */
@@ -273,33 +321,108 @@ function onCardDragEnd() {
   dragOverCardFieldId.value = undefined
 }
 
-/** 获取指定字段当前的可见范围状态，未显式设置时视为未隐藏（full）。 */
+/**
+ * 判断字段在当前模式下是否处于隐藏（未公开）状态：
+ * - 原图模式下，仅当明确设为 hidden 且具备完整坐标时为已遮挡；
+ * - 信息卡模式下，未明确选择（choice 缺失）或设为 hidden 均视为隐藏不展示。
+ */
+function isMasked(field: Field): boolean {
+  if (isCardMode.value) {
+    const choice = getFieldChoice(props.edits.choices, field.id)
+    return !choice || choice.visibility === 'hidden'
+  }
+  return isFieldEffectivelyMasked(field, props.edits)
+}
+
+function isInvalidInOriginal(field: Field): boolean {
+  return hasInvalidOriginalChoice(field, props.edits)
+}
+
+function canAutoMaskInOriginal(field: Field): boolean {
+  return isCardMode.value || getFieldMasks(field) !== null
+}
+
+/** 获取指定字段在当前模式下的有效可见范围（卡片模式未明确授权时保守视为 hidden）。 */
 function fieldVisibility(fieldId: string): Visibility {
-  return getFieldChoice(props.edits.choices, fieldId)?.visibility ?? 'full'
+  const choice = getFieldChoice(props.edits.choices, fieldId)
+  if (choice) return choice.visibility
+  return isCardMode.value ? 'hidden' : 'full'
 }
 
-/** 获取指定字段当前的展示文本与是否已修正状态。 */
+/** 获取指定字段当前的展示文本（卡片模式下若已授权部分脱敏则展示脱敏结果）。 */
 function fieldTextInfo(field: Field) {
-  return displayFieldText(field, getFieldChoice(props.edits.choices, field.id))
+  const choice = getFieldChoice(props.edits.choices, field.id)
+  const raw = displayFieldText(field, choice)
+  if (isCardMode.value && choice && choice.visibility !== 'hidden' && choice.visibility !== 'full') {
+    const formatted = formatCardDisplayText(field.kind, raw.text, choice.visibility)
+    if (formatted !== undefined) {
+      return { text: formatted, corrected: raw.corrected }
+    }
+  }
+  return raw
 }
 
-/** 快捷勾选切换单个字段的整项隐藏或完整显示。 */
+/** 获取字段原始/修正后的编辑基准文本（供修正输入框回填）。 */
+function editableFieldText(field: Field): string {
+  return displayFieldText(field, getFieldChoice(props.edits.choices, field.id)).text
+}
+
+/** 快捷勾选切换单个字段的整项隐藏或完整显示；缺坐标字段在原图模式引导手动画框。 */
 function toggleFieldHidden(field: Field) {
+  if (!isCardMode.value && !canAutoMaskInOriginal(field)) {
+    if (isInvalidInOriginal(field)) {
+      commit(clearFieldChoice(props.edits, field.id))
+      fieldNotice.value = `已清除「${fieldMeta(field).label}」的无效自动遮挡选择，请在左侧画布逐处手动画框覆盖。`
+      return
+    }
+    fieldNotice.value = `「${fieldMeta(field).label}」至少有一处位置未可靠定位，无法自动整项遮挡，请在左侧原图中逐处手动画框覆盖。`
+    return
+  }
   fieldNotice.value = ''
-  const nextVisibility: Visibility = hidden.value.has(field.id) ? 'full' : 'hidden'
-  commit(setFieldVisibility(props.edits, field.id, nextVisibility))
+  const nextVisibility: Visibility = isMasked(field) ? 'full' : 'hidden'
+  commit(setFieldVisibility(props.edits, field, nextVisibility))
+}
+
+/** 在信息卡行中切换字段是否授权展示（未授权/隐藏 → 允许展示；已授权 → 隐藏）。 */
+function toggleCardRowAuthorization(field: Field) {
+  fieldNotice.value = ''
+  const choice = getFieldChoice(props.edits.choices, field.id)
+  const nextVisibility: Visibility = !choice || choice.visibility === 'hidden' ? 'full' : 'hidden'
+  commit(setFieldVisibility(props.edits, field, nextVisibility))
 }
 
 /** 在展开的编辑表单中切换字段可见范围。 */
 function chooseVisibility(field: Field, visibility: Visibility) {
+  if (!isCardMode.value && visibility === 'hidden' && !canAutoMaskInOriginal(field)) {
+    fieldNotice.value = `「${fieldMeta(field).label}」缺少完整位置坐标，原图模式请直接在画布上逐处手动画框。`
+    return
+  }
+  if (isCardMode.value && visibility !== 'hidden') {
+    const raw = editableFieldText(field)
+    if (formatCardDisplayText(field.kind, raw, visibility) === undefined) {
+      fieldNotice.value = `「${fieldMeta(field).label}」当前文本格式无法按「${VISIBILITY_LABELS[visibility]}」脱敏，请先修正文本或选择其他范围。`
+      return
+    }
+  }
   fieldNotice.value = ''
-  commit(setFieldVisibility(props.edits, field.id, visibility))
+  commit(setFieldVisibility(props.edits, field, visibility))
+}
+
+/** 清除单个或全部阻碍原图预览的无效字段选择，保留全部手动画框。 */
+function clearSingleInvalidChoice(field: Field) {
+  commit(clearFieldChoice(props.edits, field.id))
+  fieldNotice.value = `已清除「${fieldMeta(field).label}」的无效选择，保留已有手动遮挡框。`
+}
+
+function clearAllInvalidChoices() {
+  commit(clearInvalidOriginalChoices(props.edits, props.fields))
+  fieldNotice.value = '已清除所有阻碍预览的无效字段选择，已画的手动遮挡框均已保留。'
 }
 
 /** 批量或单条采纳隐藏建议，一次性发出单次编辑快照更新。 */
 function applySuggestionList(items: readonly Suggestion[]) {
   fieldNotice.value = ''
-  commit(acceptSuggestions(props.edits, items))
+  commit(acceptSuggestions(props.edits, items, props.fields))
 }
 
 /** 忽略单条建议，记录到 rejectedSuggestionIds 中。 */
@@ -317,18 +440,22 @@ function toggleFieldEditor(field: Field) {
     return
   }
   editingFieldId.value = field.id
-  correctionDraft.value = fieldTextInfo(field).text
+  correctionDraft.value = editableFieldText(field)
 }
 
 /** 从信息卡行直接定位并展开右侧字段详细编辑抽屉。 */
 function openFieldEditor(field: Field) {
   fieldNotice.value = ''
   editingFieldId.value = field.id
-  correctionDraft.value = fieldTextInfo(field).text
+  correctionDraft.value = editableFieldText(field)
 }
 
 /** 保存用户修正后的字段文本，并按契约重置为 hidden 要求重新选择可见范围。 */
 function saveFieldCorrection(field: Field) {
+  if (!canAutoMaskInOriginal(field)) {
+    fieldNotice.value = `「${fieldMeta(field).label}」在原图模式下位置不完整，不能保存自动遮挡状态，请在画布逐处手动画框。`
+    return
+  }
   const next = correctFieldValue(props.edits, field, correctionDraft.value)
   if (next === props.edits) return
   commit(next)
@@ -338,6 +465,11 @@ function saveFieldCorrection(field: Field) {
 
 /** 恢复字段的原始识别文本。 */
 function restoreOriginalFieldValue(field: Field) {
+  if (!canAutoMaskInOriginal(field)) {
+    clearSingleInvalidChoice(field)
+    correctionDraft.value = field.value
+    return
+  }
   correctionDraft.value = field.value
   const next = correctFieldValue(props.edits, field, field.value)
   if (next === props.edits) return
@@ -348,6 +480,12 @@ function restoreOriginalFieldValue(field: Field) {
 function suggestionFieldLabel(suggestion: Suggestion): string {
   const target = fieldById.value.get(suggestion.fieldId)
   return target ? fieldMeta(target).label : suggestion.fieldId
+}
+
+function canAcceptSuggestion(suggestion: Suggestion): boolean {
+  if (suggestion.action !== 'hide') return false
+  const target = fieldById.value.get(suggestion.fieldId)
+  return Boolean(target && canAutoMaskInOriginal(target))
 }
 
 function location(rect: Rect) {
@@ -408,13 +546,13 @@ function startMove(mask: MaskRegion, event: PointerEvent) {
   activeMask.value = mask
 }
 
-/** 在选中遮挡框的缩放手柄上按下指针，进入对应方向缩放状态。 */
+/** 在选中遮挡框的缩放手柄上按下指针，记录按下起点并进入对应方向缩放状态。 */
 function startResize(mask: MaskRegion, handle: ResizeHandle, event: PointerEvent) {
   if (!trackPointerDown(event)) return
   event.stopPropagation()
   selectedId.value = mask.id
   stage.value!.setPointerCapture(event.pointerId)
-  interaction = { kind: 'resize', initial: mask, handle, pointer: event.pointerId }
+  interaction = { kind: 'resize', initial: mask, handle, origin: position(event), pointer: event.pointerId }
   activeMask.value = mask
 }
 
@@ -430,13 +568,13 @@ function onPointerMove(event: PointerEvent) {
     draft.value = createRectFromDrag(interaction.origin, point, props.image, interaction.minExtent)
     return
   }
+  const deltaX = point.x - interaction.origin.x
+  const deltaY = point.y - interaction.origin.y
   if (interaction.kind === 'move') {
-    const deltaX = point.x - interaction.origin.x
-    const deltaY = point.y - interaction.origin.y
     activeMask.value = moveMask(interaction.initial, deltaX, deltaY, props.image)
     return
   }
-  activeMask.value = resizeMask(interaction.initial, interaction.handle, point, props.image)
+  activeMask.value = resizeMask(interaction.initial, interaction.handle, deltaX, deltaY, props.image)
 }
 
 /** 释放指针时结束交互，并在坐标确有变更时提交一次不可变快照。 */
@@ -451,13 +589,18 @@ function onPointerUp(event: PointerEvent) {
   if (!current) return
 
   if (current.kind === 'draw') {
-    if (!pendingDraft) return
+    if (!pendingDraft) {
+      focusMaskOrWorkspace()
+      return
+    }
     const id = nextMaskId(props.edits.masks)
     selectedId.value = id
     commit({ ...props.edits, masks: addMask(props.edits.masks, pendingDraft, props.image, id) })
+    focusMaskOrWorkspace(id)
     return
   }
 
+  focusMaskOrWorkspace(current.initial.id)
   if (!pendingMask || rectsEqual(current.initial, pendingMask)) return
   commit({ ...props.edits, masks: updateMask(props.edits.masks, pendingMask, props.image) })
 }
@@ -474,11 +617,21 @@ function deleteMask(id: string) {
   resetInteraction()
   if (selectedId.value === id) selectedId.value = undefined
   commit({ ...props.edits, masks: nextMasks })
+  focusMaskOrWorkspace()
 }
 
-/** 处理工作区级别的 Ctrl/Cmd+Z 撤销与重做快捷键，避开原生输入框。 */
-function onWorkspaceKeydown(event: KeyboardEvent) {
-  if (isEditableTarget(event.target)) return
+/** 检查是否存在不包含当前工作区的顶层模态弹窗（如预览弹窗或说明弹窗）。 */
+function hasBlockingModal(): boolean {
+  if (!workspaceEl.value) return true
+  for (const dialog of document.querySelectorAll('dialog[open]')) {
+    if (!dialog.contains(workspaceEl.value)) return true
+  }
+  return false
+}
+
+/** 处理 Ctrl/Cmd+Z 撤销与重做快捷键，保留原生输入框自身的撤销行为。 */
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || isEditableTarget(event.target) || hasBlockingModal()) return
   const action = matchHistoryShortcut(event)
   if (!action) return
   event.preventDefault()
@@ -557,6 +710,7 @@ watch(() => props.image, (next, prev) => {
 
 onMounted(() => {
   syncStageBox()
+  window.addEventListener('keydown', onGlobalKeydown)
   if (typeof ResizeObserver !== 'undefined' && stage.value) {
     resizeObserver = new ResizeObserver(() => syncStageBox())
     resizeObserver.observe(stage.value)
@@ -564,13 +718,14 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
   resizeObserver?.disconnect()
   URL.revokeObjectURL(source.value)
 })
 </script>
 
 <template>
-  <div class="workspace" :class="{ 'touch-mode': touchMode }" @keydown="onWorkspaceKeydown">
+  <div ref="workspaceEl" tabindex="-1" class="workspace" :class="{ 'touch-mode': touchMode }">
     <section class="board" :aria-label="isCardMode ? '信息卡布局编辑' : '原图编辑'">
       <div class="toolbar">
         <div class="mode-switch" role="group" aria-label="编辑模式">
@@ -651,7 +806,7 @@ onUnmounted(() => {
           <header class="info-card-head">
             <div>
               <h2>订单摘要信息卡</h2>
-              <p class="muted">仅导出获准公开的字段行，不附带原图与未核对的识别原文</p>
+              <p class="muted">仅导出明确授权公开的脱敏行，切换模式将自动撤回跨模式公开许可</p>
             </div>
             <span class="badge">展示 {{ includedCardCount }} / {{ cardItems.length }} 项</span>
           </header>
@@ -675,13 +830,13 @@ onUnmounted(() => {
               <div class="card-row-body">
                 <div class="card-row-title">
                   <strong>{{ fieldMeta(item.field).label }}</strong>
-                  <span class="badge" :class="{ 'warn-badge': item.pendingReview }">
+                  <span class="badge" :class="{ 'warn-badge': Boolean(item.blockedReason) }">
                     {{ item.visibilityLabel }}
                   </span>
                   <span v-if="item.corrected" class="badge edited-badge">已修正</span>
                 </div>
                 <p class="card-row-value" :class="{ muted: !item.included }">
-                  {{ item.included ? item.text : '（当前不写入信息卡）' }}
+                  {{ item.text }}
                 </p>
               </div>
               <div class="card-row-controls">
@@ -694,8 +849,8 @@ onUnmounted(() => {
                   <ChevronDown />
                 </button>
                 <button type="button" class="mini-btn"
-                  @click="toggleFieldHidden(item.field)">
-                  {{ item.visibility === 'hidden' ? '允许展示' : '隐藏' }}
+                  @click="toggleCardRowAuthorization(item.field)">
+                  {{ !item.authorized ? '允许展示' : '隐藏' }}
                 </button>
                 <button type="button" class="icon" :title="`编辑${fieldMeta(item.field).label}`"
                   :aria-label="`在面板中编辑${fieldMeta(item.field).label}`"
@@ -715,7 +870,7 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-        <p class="canvas-tip">可通过上下箭头或拖拽调整卡片字段顺序；原图已画的遮挡框在切回原图模式时仍会保留</p>
+        <p class="canvas-tip">可通过上下箭头或拖拽调整卡片字段顺序；切换回原图模式时将保留手动框并自动恢复字段遮挡</p>
       </div>
     </section>
 
@@ -737,22 +892,32 @@ onUnmounted(() => {
         <span>{{ recognitionStatus.text }}</span>
       </div>
 
+      <div v-if="invalidOriginalFields.length" class="invalid-choice-banner" role="alert">
+        <div class="invalid-banner-text">
+          <AlertTriangle />
+          <span>存在 {{ invalidOriginalFields.length }} 项原图无法自动处理的字段选择，需清除并改用手动画框后才能预览。</span>
+        </div>
+        <button type="button" class="mini-btn primary-mini" @click="clearAllInvalidChoices">
+          清除无效选择
+        </button>
+      </div>
+
       <section v-if="activeSuggestions.length" class="suggestion-box" aria-label="保护建议">
         <div v-for="item in activeSuggestions" :key="item.id"
-          class="suggestion-item" :class="{ review: item.action === 'review' }"
+          class="suggestion-item" :class="{ review: !canAcceptSuggestion(item) }"
           :data-suggestion-id="item.id"
           @mouseenter="highlightedFieldId = item.fieldId"
           @mouseleave="highlightedFieldId = undefined">
           <div class="suggestion-main">
             <div class="suggestion-title">
-              <AlertTriangle v-if="item.action === 'review'" />
+              <AlertTriangle v-if="!canAcceptSuggestion(item)" />
               <strong>{{ suggestionFieldLabel(item) }}</strong>
-              <span class="badge">{{ item.action === 'review' ? '需手动核对' : '建议遮挡' }}</span>
+              <span class="badge">{{ canAcceptSuggestion(item) ? '建议遮挡' : '需手动画框核对' }}</span>
             </div>
             <p class="muted">{{ item.reason }}</p>
           </div>
           <div class="suggestion-actions">
-            <button v-if="item.action === 'hide'" type="button" class="mini-btn primary-mini"
+            <button v-if="canAcceptSuggestion(item)" type="button" class="mini-btn primary-mini"
               @click="applySuggestionList([item])">采纳</button>
             <button type="button" class="mini-btn"
               @click="dismissSuggestion(item)">忽略</button>
@@ -769,23 +934,32 @@ onUnmounted(() => {
           @mouseenter="highlightedFieldId = field.id"
           @mouseleave="highlightedFieldId = undefined">
           <div class="field-row">
-            <button type="button" class="option field-toggle" role="checkbox"
-              :aria-checked="hidden.has(field.id)"
+            <button type="button" class="option field-toggle"
+              :class="{ 'manual-only': !canAutoMaskInOriginal(field) }"
+              role="checkbox"
+              :aria-checked="isMasked(field)"
+              :aria-disabled="!canAutoMaskInOriginal(field) && !isInvalidInOriginal(field)"
               @click="toggleFieldHidden(field)">
               <component :is="fieldMeta(field).icon" />
               <span class="field-text">
                 <span class="field-label-line">
                   <span>{{ fieldMeta(field).label }}</span>
                   <span v-if="field.occurrences.length > 1" class="badge">×{{ field.occurrences.length }}</span>
-                  <span v-if="hasUnlocatedOccurrence(field)" class="badge warn-badge">缺坐标</span>
+                  <span v-if="!isCardMode && hasUnlocatedOccurrence(field)" class="badge warn-badge">需手动画框</span>
+                  <span v-if="isInvalidInOriginal(field)" class="badge warn-badge">选择无效</span>
                   <span v-if="fieldTextInfo(field).corrected" class="badge edited-badge">已修正</span>
-                  <span v-if="fieldVisibility(field.id) !== 'hidden' && fieldVisibility(field.id) !== 'full'"
+                  <span v-if="!isInvalidInOriginal(field) && fieldVisibility(field.id) !== 'hidden' && fieldVisibility(field.id) !== 'full'"
                     class="badge">{{ VISIBILITY_LABELS[fieldVisibility(field.id)] }}</span>
                 </span>
                 <span class="field-preview">{{ fieldTextInfo(field).text }}</span>
               </span>
-              <span class="tick"><Check v-if="hidden.has(field.id)" /></span>
+              <span class="tick" :class="{ disabled: !canAutoMaskInOriginal(field) }">
+                <Check v-if="isMasked(field)" />
+              </span>
             </button>
+            <button v-if="isInvalidInOriginal(field)" type="button" class="mini-btn warn-btn"
+              :aria-label="`清除${fieldMeta(field).label}的无效选择`"
+              @click="clearSingleInvalidChoice(field)">清除</button>
             <button type="button" class="icon edit-trigger"
               :aria-expanded="editingFieldId === field.id"
               :aria-label="`编辑${fieldMeta(field).label}`"
@@ -796,38 +970,49 @@ onUnmounted(() => {
           </div>
 
           <div v-if="editingFieldId === field.id" class="field-drawer">
-            <div class="drawer-block">
-              <span class="drawer-label">可见范围</span>
-              <div class="visibility-pills" role="group" :aria-label="`${fieldMeta(field).label}可见范围`">
-                <button v-for="opt in visibilityOptionsFor(field.kind)" :key="opt.value"
-                  type="button" class="pill-btn"
-                  :aria-pressed="fieldVisibility(field.id) === opt.value"
-                  @click="chooseVisibility(field, opt.value)">
-                  {{ opt.label }}
-                </button>
+            <template v-if="canAutoMaskInOriginal(field)">
+              <div class="drawer-block">
+                <span class="drawer-label">可见范围</span>
+                <div class="visibility-pills" role="group" :aria-label="`${fieldMeta(field).label}可见范围`">
+                  <button v-for="opt in visibilityOptionsFor(field.kind, props.edits.mode)" :key="opt.value"
+                    type="button" class="pill-btn"
+                    :aria-pressed="!isInvalidInOriginal(field) && fieldVisibility(field.id) === opt.value"
+                    @click="chooseVisibility(field, opt.value)">
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <div v-if="isInvalidInOriginal(field)" class="invalid-drawer-row">
+                  <span class="drawer-hint warn-text">当前可见范围在原图模式下无效，请重新选择或清除：</span>
+                  <button type="button" class="mini-btn warn-btn" @click="clearSingleInvalidChoice(field)">
+                    清除无效选择
+                  </button>
+                </div>
               </div>
-              <p v-if="!isCardMode && fieldVisibility(field.id) !== 'hidden' && fieldVisibility(field.id) !== 'full'"
-                class="drawer-hint">
-                原图模式仅支持整项隐藏或完整显示；部分脱敏需切换至信息卡或待规则支持。
-              </p>
-              <p v-if="hasUnlocatedOccurrence(field)" class="drawer-hint warn-text">
-                该字段存在未定位区域，若需在原图隐藏，请在左侧画布手动画框覆盖。
-              </p>
-            </div>
 
-            <div class="drawer-block">
-              <label class="drawer-label" :for="`correct-${field.id}`">修正识别文本</label>
-              <div class="correction-row">
-                <input :id="`correct-${field.id}`" v-model="correctionDraft" type="text"
-                  class="correction-input" :placeholder="field.value"
-                  @keydown.enter.prevent="saveFieldCorrection(field)" />
-                <button type="button" class="mini-btn primary-mini"
-                  :disabled="!correctionDraft.trim() || correctionDraft.trim() === fieldTextInfo(field).text"
-                  @click="saveFieldCorrection(field)">保存</button>
-                <button v-if="fieldTextInfo(field).corrected" type="button" class="mini-btn"
-                  title="恢复原始识别文本" aria-label="恢复原始识别文本"
-                  @click="restoreOriginalFieldValue(field)"><RotateCcw /></button>
+              <div class="drawer-block">
+                <label class="drawer-label" :for="`correct-${field.id}`">修正识别文本</label>
+                <div class="correction-row">
+                  <input :id="`correct-${field.id}`" v-model="correctionDraft" type="text"
+                    class="correction-input" :placeholder="field.value"
+                    @keydown.enter.prevent="saveFieldCorrection(field)" />
+                  <button type="button" class="mini-btn primary-mini"
+                    :disabled="!correctionDraft.trim() || correctionDraft.trim() === editableFieldText(field)"
+                    @click="saveFieldCorrection(field)">保存</button>
+                  <button v-if="fieldTextInfo(field).corrected" type="button" class="mini-btn"
+                    title="恢复原始识别文本" aria-label="恢复原始识别文本"
+                    @click="restoreOriginalFieldValue(field)"><RotateCcw /></button>
+                </div>
               </div>
+            </template>
+
+            <div v-else class="drawer-block">
+              <p class="drawer-hint warn-text">
+                该字段共出现 {{ field.occurrences.length || 1 }} 处，其中存在未定位区域，原图模式不能自动整项遮挡或写入字段选择。请在左侧原图中逐处核对并手动画框覆盖。
+              </p>
+              <button v-if="isInvalidInOriginal(field)" type="button" class="mini-btn warn-btn"
+                @click="clearSingleInvalidChoice(field)">
+                清除无效选择（保留手动画框）
+              </button>
             </div>
           </div>
         </div>
@@ -855,6 +1040,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.workspace:focus {
+  outline: none;
+}
+
 .mode-switch {
   display: inline-flex;
   padding: 3px;
@@ -1152,6 +1341,36 @@ onUnmounted(() => {
   animation: spin 1s linear infinite;
 }
 
+.invalid-choice-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #2d1e1b;
+  border: 1px solid #6b3b31;
+  color: #ffc1b3;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+.invalid-banner-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  flex: 1;
+}
+
+.invalid-banner-text svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: #ffa998;
+  flex-shrink: 0;
+}
+
 .suggestion-box {
   display: flex;
   flex-direction: column;
@@ -1214,6 +1433,7 @@ onUnmounted(() => {
   background: var(--surface);
   border: 1px solid #3c4048;
   color: #d7dae0;
+  flex-shrink: 0;
 }
 
 .mini-btn:hover:not(:disabled) {
@@ -1234,6 +1454,16 @@ onUnmounted(() => {
 
 .primary-mini:hover:not(:disabled) {
   background: #ffe36d;
+}
+
+.warn-btn {
+  background: #3b221e;
+  border-color: #703e34;
+  color: #ffbfb0;
+}
+
+.warn-btn:hover:not(:disabled) {
+  background: #4d2c26;
 }
 
 .field-notice {
@@ -1279,6 +1509,15 @@ onUnmounted(() => {
   min-height: 48px;
   padding: 7px 8px;
   border-radius: 8px;
+}
+
+.field-toggle.manual-only {
+  opacity: .88;
+}
+
+.tick.disabled {
+  border-style: dashed;
+  opacity: .45;
 }
 
 .field-text {
@@ -1364,6 +1603,14 @@ onUnmounted(() => {
   background: var(--active);
   color: var(--yellow);
   font-weight: 600;
+}
+
+.invalid-drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 .drawer-hint {
