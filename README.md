@@ -24,6 +24,8 @@ npm run dev
 
 执行 `npm test` 检查 TypeScript 和 Vue 组件类型并运行测试。执行 `npm run build` 构建到 `dist/`，再用 `npm run preview` 预览构建结果。运行测试无需联网。安装依赖后，本地页面无需联网。
 
+其中 [PNG 输出回归测试](tests/output.test.mjs) 会通过 `playwright-core` 启动本机 Chromium、Edge 或 Chrome，使用虚构图片检查遮挡像素、实际下载和售后附件。未找到浏览器时，`npm test` 会标明跳过该组。可将 `CHROMIUM_PATH` 设为浏览器可执行文件的完整路径，或联网执行一次 `npx playwright-core install chromium`。随后可单独运行 `node --test tests/output.test.mjs`，无需手动启动开发服务。
+
 ## 四个人分别改哪些代码
 
 | 负责人 | 维护目录 | 建议的第一份 PR | 后续负责 |

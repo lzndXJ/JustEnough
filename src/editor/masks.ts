@@ -183,13 +183,14 @@ export function moveMask(
 }
 
 /**
- * 依据八方向手柄和当前原图指针位置缩放遮挡框。
- * 固定对边位置，同时约束最小尺寸与原图边界。
+ * 依据八方向手柄与相对于按下起点的原图像素位移缩放遮挡框。
+ * 在初始边界上叠加位移，零位移时矩形完全不变；拖动时对边严格固定，并约束最小尺寸与原图边界。
  */
 export function resizeMask(
   mask: MaskRegion,
   handle: ResizeHandle,
-  pointer: Point,
+  deltaX: number,
+  deltaY: number,
   image: ImageSize,
   minSize = DEFAULT_MIN_MASK_SIZE,
 ): MaskRegion {
@@ -201,13 +202,13 @@ export function resizeMask(
   let right = base.x + base.width
   let bottom = base.y + base.height
 
-  const px = clamp(Math.round(pointer.x), 0, image.width)
-  const py = clamp(Math.round(pointer.y), 0, image.height)
+  const dx = Math.round(deltaX)
+  const dy = Math.round(deltaY)
 
-  if (handle.includes('w')) left = clamp(px, 0, right - minW)
-  if (handle.includes('e')) right = clamp(px, left + minW, image.width)
-  if (handle.includes('n')) top = clamp(py, 0, bottom - minH)
-  if (handle.includes('s')) bottom = clamp(py, top + minH, image.height)
+  if (handle.includes('w')) left = clamp(base.x + dx, 0, right - minW)
+  if (handle.includes('e')) right = clamp(right + dx, left + minW, image.width)
+  if (handle.includes('n')) top = clamp(base.y + dy, 0, bottom - minH)
+  if (handle.includes('s')) bottom = clamp(bottom + dy, top + minH, image.height)
 
   return {
     id: mask.id,
