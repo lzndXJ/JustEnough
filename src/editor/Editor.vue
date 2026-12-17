@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, onUnmounted, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, onMounted, onUnmounted, watch } from 'vue'
 import { ArrowRight, Check, Eye, EyeOff, Hash, MapPin, Phone, Redo2, ScanLine, SquareDashed, Trash2, Undo2, User, X } from '@lucide/vue'
 import type { Edits, Field, MaskRegion, Rect } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
@@ -52,6 +52,7 @@ const emit = defineEmits<EditorEmits>()
 const source = ref(URL.createObjectURL(props.image.file))
 const comparing = ref(false)
 const touchMode = ref(false)
+const workspaceEl = ref<HTMLDivElement>()
 const stage = ref<HTMLDivElement>()
 const stageBox = shallowRef<StageBox>({ left: 0, top: 0, width: 0, height: 0 })
 const selectedId = ref<string>()
@@ -123,6 +124,23 @@ function commit(next: Edits) {
   emit('update:edits', next)
 }
 
+/** 将键盘焦点移至指定手动遮挡框，若目标不存在则回落到可聚焦的工作区容器。 */
+function focusMaskOrWorkspace(maskId?: string) {
+  void nextTick(() => {
+    if (maskId && stage.value) {
+      const target = stage.value.querySelector<HTMLElement>(`[data-mask-id="${maskId}"]`)
+      if (target) {
+        target.focus({ preventScroll: true })
+        return
+      }
+    }
+    const active = document.activeElement
+    if (!active || active === document.body || !workspaceEl.value?.contains(active)) {
+      workspaceEl.value?.focus({ preventScroll: true })
+    }
+  })
+}
+
 /** 执行一步撤销或重做，并清理未完成的拖动状态，每次仅发一次更新。 */
 function step(direction: 'undo' | 'redo') {
   const result = direction === 'undo'
@@ -133,6 +151,7 @@ function step(direction: 'undo' | 'redo') {
   history.value = result.state
   comparing.value = false
   emit('update:edits', result.target)
+  focusMaskOrWorkspace(selectedId.value)
 }
 
 function select(ids: string[], hide: boolean) {
@@ -244,13 +263,18 @@ function onPointerUp(event: PointerEvent) {
   if (!current) return
 
   if (current.kind === 'draw') {
-    if (!pendingDraft) return
+    if (!pendingDraft) {
+      focusMaskOrWorkspace()
+      return
+    }
     const id = nextMaskId(props.edits.masks)
     selectedId.value = id
     commit({ ...props.edits, masks: addMask(props.edits.masks, pendingDraft, props.image, id) })
+    focusMaskOrWorkspace(id)
     return
   }
 
+  focusMaskOrWorkspace(current.initial.id)
   if (!pendingMask || rectsEqual(current.initial, pendingMask)) return
   commit({ ...props.edits, masks: updateMask(props.edits.masks, pendingMask, props.image) })
 }
@@ -267,11 +291,21 @@ function deleteMask(id: string) {
   resetInteraction()
   if (selectedId.value === id) selectedId.value = undefined
   commit({ ...props.edits, masks: nextMasks })
+  focusMaskOrWorkspace()
 }
 
-/** 处理工作区级别的 Ctrl/Cmd+Z 撤销与重做快捷键，避开原生输入框。 */
-function onWorkspaceKeydown(event: KeyboardEvent) {
-  if (isEditableTarget(event.target)) return
+/** 检查是否存在不包含当前工作区的顶层模态弹窗（如预览弹窗或说明弹窗）。 */
+function hasBlockingModal(): boolean {
+  if (!workspaceEl.value) return true
+  for (const dialog of document.querySelectorAll('dialog[open]')) {
+    if (!dialog.contains(workspaceEl.value)) return true
+  }
+  return false
+}
+
+/** 处理 Ctrl/Cmd+Z 撤销与重做快捷键，保留原生输入框自身的撤销行为。 */
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || isEditableTarget(event.target) || hasBlockingModal()) return
   const action = matchHistoryShortcut(event)
   if (!action) return
   event.preventDefault()
@@ -340,6 +374,7 @@ watch(() => props.image, (next, prev) => {
 
 onMounted(() => {
   syncStageBox()
+  window.addEventListener('keydown', onGlobalKeydown)
   if (typeof ResizeObserver !== 'undefined' && stage.value) {
     resizeObserver = new ResizeObserver(() => syncStageBox())
     resizeObserver.observe(stage.value)
@@ -347,13 +382,14 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
   resizeObserver?.disconnect()
   URL.revokeObjectURL(source.value)
 })
 </script>
 
 <template>
-  <div class="workspace" :class="{ 'touch-mode': touchMode }" @keydown="onWorkspaceKeydown">
+  <div ref="workspaceEl" tabindex="-1" class="workspace" :class="{ 'touch-mode': touchMode }">
     <section class="board" aria-label="原图编辑">
       <div class="toolbar">
         <span class="tool"><SquareDashed />框选遮挡</span>
@@ -443,6 +479,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.workspace:focus {
+  outline: none;
+}
+
 .danger:hover:not(:disabled) {
   color: #ffa998;
 }

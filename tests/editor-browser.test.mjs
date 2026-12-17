@@ -120,4 +120,67 @@ describe('浏览器编辑器交互回归', {
     assert.ok(Math.abs(afterNwDragBox.x + afterNwDragBox.width - fixedRight) < 0.8, '拖动左上角时右边界应固定')
     assert.ok(Math.abs(afterNwDragBox.y + afterNwDragBox.height - fixedBottom) < 0.8, '拖动左上角时下边界应固定')
   })
+
+  test('独立页与售后弹窗画完框后立即按 Ctrl/Cmd+Z 可撤销、重做可恢复，编辑输入框时仅影响文本', async t => {
+    // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
+    const page = await openPage(t, '/')
+    const picture = page.locator('.picture')
+    await picture.locator('img').waitFor({ state: 'visible' })
+    const box = await picture.boundingBox()
+    assert.ok(box)
+
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.42, { steps: 5 })
+    await page.mouse.up()
+
+    const mask = page.locator('[data-mask-id="manual-1"]')
+    await mask.waitFor({ state: 'visible' })
+    const activeAfterDraw = await page.evaluate(() => document.activeElement?.getAttribute('data-mask-id'))
+    assert.equal(activeAfterDraw, 'manual-1', '画完框后焦点应自动移至新遮挡框而非停留在 BODY')
+
+    // Ctrl+Z 立即撤销，Ctrl+Shift+Z 立即恢复
+    await page.keyboard.press('Control+z')
+    assert.equal(await mask.count(), 0)
+    await page.keyboard.press('Control+Shift+Z')
+    await mask.waitFor({ state: 'visible' })
+
+    // Cmd+Z / Cmd+Shift+Z 同样生效
+    await page.keyboard.press('Meta+z')
+    assert.equal(await mask.count(), 0)
+    await page.keyboard.press('Meta+Shift+Z')
+    await mask.waitFor({ state: 'visible' })
+
+    // 2. 模拟售后弹窗验证画完框立即快捷键撤销/重做，以及输入框焦点互不干扰
+    const servicePage = await openPage(t, '/demo/after-sales')
+    await servicePage.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    const dialogPicture = servicePage.locator('dialog.embedded .picture')
+    await dialogPicture.locator('img').waitFor({ state: 'visible' })
+    const dlgBox = await dialogPicture.boundingBox()
+    assert.ok(dlgBox)
+
+    await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.2, dlgBox.y + dlgBox.height * 0.2)
+    await servicePage.mouse.down()
+    await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.5, dlgBox.y + dlgBox.height * 0.38, { steps: 5 })
+    await servicePage.mouse.up()
+
+    const dlgMask = servicePage.locator('dialog.embedded [data-mask-id="manual-1"]')
+    await dlgMask.waitFor({ state: 'visible' })
+
+    await servicePage.keyboard.press('Control+z')
+    assert.equal(await dlgMask.count(), 0)
+    await servicePage.keyboard.press('Control+y')
+    await dlgMask.waitFor({ state: 'visible' })
+
+    // 在文本输入框聚焦时按 Ctrl+Z 只影响输入框自身，不撤销编辑器内的遮挡框
+    await servicePage.evaluate(() => {
+      const input = document.createElement('input')
+      input.id = 'temp-focus-input'
+      document.querySelector('dialog.embedded')?.appendChild(input)
+      input.focus()
+    })
+    await servicePage.keyboard.type('测试文字')
+    await servicePage.keyboard.press('Control+z')
+    assert.equal(await dlgMask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
+  })
 })
