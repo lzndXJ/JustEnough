@@ -1,7 +1,7 @@
 import { createSession, readImage } from '../src/app/index.ts'
 import { localRecognizer } from '../src/ocr/index.ts'
 import { encodePng, renderAndVerify } from '../src/output/index.ts'
-import { basicRules } from '../src/rules/index.ts'
+import { basicRules, changeMode, correctField, setFieldVisibility } from '../src/rules/index.ts'
 
 const status = document.querySelector('#status')!
 const input = document.querySelector<HTMLCanvasElement>('#input')!
@@ -51,7 +51,18 @@ async function check() {
       const pixels = result.getImageData(left, y(row) - 12, right - left, 1).data
       if (pixels.some((n, i) => n !== (i % 4 === 3 ? 255 : 0))) return '部分号码没有被完整遮挡。'
     }
-    return '通过。手机号出现两次，勾选一次即可遮挡两处。预览与确认使用同一副本。'
+    // 单独检查交给信息卡渲染器的数据，不依赖信息卡界面或成图功能。
+    session.update(changeMode(session.editorProps(), 'card'))
+    session.update(setFieldVisibility(session.editorProps(), phone.id, 'last_four'))
+    const content = basicRules.resolve(session.editorProps())
+    if (content.mode !== 'card' || content.rows.length !== 1 || content.rows[0]?.text !== '*******3742') {
+      return '信息卡没有按授权仅保留手机号后四位。'
+    }
+    session.update(correctField(session.editorProps(), phone.id, '13900003743'))
+    if (session.editorProps().edits.choices.some(choice => choice.visibility !== 'hidden')) {
+      return '修正内容后仍保留旧的展示授权。'
+    }
+    return '通过。两处手机号均已遮挡，确认副本与预览一致。信息卡只显示后四位，修正后需要重新授权。'
   } finally {
     window.removeEventListener('pagehide', session.close)
     session.close()

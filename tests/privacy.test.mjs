@@ -1,0 +1,191 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createSession } from '../src/app/index.ts'
+import {
+  basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, setFieldVisibility, visibilityOptions,
+} from '../src/rules/index.ts'
+import { source } from './fixtures.ts'
+
+const order = {
+  recipient: '张晓明', phone: '+86 138-0000-0268', address: '浙江省杭州市西湖区虚构路2号',
+  order_id: 'JE202612081036', product: '蓝牙耳机', price: '￥649.00', date: '2026-12-08 14:30:25',
+}
+const fields = Object.entries(order).map(([kind, value], i) => ({
+  id: kind, kind, value,
+  occurrences: [{ id: kind + '-1', rect: { x: 100, y: 40 * i, width: 200, height: 30 } }],
+}))
+const select = (fieldId, visibility) => ({ fieldId, visibility })
+function context(choices = [], overrides = {}) {
+  return {
+    fields, purpose: 'public_post',
+    edits: { mode: 'card', choices, masks: [], cardOrder: [], rejectedSuggestionIds: [], ...overrides },
+  }
+}
+function rows(data) {
+  const result = basicRules.resolve(data)
+  assert.equal(result.mode, 'card')
+  return result.rows
+}
+function render(kind, value, visibility) {
+  const data = context([select(kind, visibility)])
+  data.fields = fields.map(f => f.kind === kind ? { ...f, value } : f)
+  return rows(data)[0].text
+}
+
+test('五种粒度均只返回允许的文本；未授权的商品、订单号及原始证据不进入输出', () => {
+  const choices = [
+    select('phone', 'last_four'), select('recipient', 'masked_name'), select('price', 'price_range'),
+    select('date', 'date_only'), select('address', 'city'), select('order_id', 'hidden'),
+  ]
+  const data = context(choices, { cardOrder: ['date', 'product', 'price', 'date', 'unknown', 'order_id'] })
+  assert.deepEqual(rows(data), [
+    { label: '购买日期', text: '2026-12-08', corrected: false },
+    { label: '价格', text: '¥500–1000', corrected: false },
+    { label: '收件人', text: '张**', corrected: false },
+    { label: '手机号', text: '*******0268', corrected: false },
+    { label: '收货地址', text: '杭州市', corrected: false },
+  ])
+  assert.throws(() => rows(context([], { cardOrder: ['product'] })), /EMPTY_CARD/)
+})
+
+test('人民币区间按 500 元左闭右开；日期验证闰年，城市排除省和自治区', () => {
+  for (const [amount, expected] of [
+    ['¥0', '¥0–500'], ['499.99元', '¥0–500'], ['500', '¥500–1000'], ['￥１,０００.００', '¥1000–1500'],
+  ]) assert.equal(render('price', amount, 'price_range'), expected)
+  assert.equal(render('date', '2024年2月29日 10:05', 'date_only'), '2024-02-29')
+  assert.equal(render('date', '2026/3/7', 'date_only'), '2026-03-07')
+  assert.equal(render('address', '上海市嘉定区虚构路2号', 'city'), '上海市')
+  assert.equal(render('address', '广西壮族自治区南宁市青秀区示例路6号', 'city'), '南宁市')
+  assert.equal(render('phone', '（+86）１３８ ００００ １２３４', 'last_four'), '*******1234')
+})
+
+test('无法验证的值、非法粒度、未知或冲突的选择都不能回退到全文', () => {
+  for (const args of [
+    ['price', 'USD100', 'price_range'], ['price', '1,23元', 'price_range'], ['price', '-1', 'price_range'],
+    ['address', '某区示例路18号', 'city'], ['phone', '138****0268', 'last_four'], ['recipient', '张', 'masked_name'],
+    ['date', '2025-02-29', 'date_only'], ['date', '2026-01-01 24:30', 'date_only'], ['product', ' ', 'full'],
+  ]) assert.throws(() => render(...args), /INVALID_FIELD_VALUE/)
+  assert.throws(() => render('price', '12345678901', 'last_four'), /UNSUPPORTED_VISIBILITY/)
+  assert.throws(() => rows(context([select('missing', 'full')])), /REVIEW_FIELD/)
+  assert.throws(() => rows(context([select('phone', 'hidden'), select('phone', 'full')])), /REVIEW_FIELD/)
+  assert.throws(() => rows({ ...context(), fields: [...fields, fields[0]] }), /REVIEW_FIELD/)
+})
+
+test('用途区分隐藏、可选与建议保留，切换建议不会自动授权任何卡片行', () => {
+  const data = context()
+  for (const [purpose, expected] of [
+    ['public_post', ['recipient', 'phone', 'address', 'order_id', 'price', 'date']],
+    ['recommend', ['recipient', 'phone', 'address', 'order_id', 'date']],
+    ['customer_support', ['recipient', 'phone', 'address']],
+    ['custom', []],
+  ]) {
+    const ctx = { ...data, purpose }
+    assert.deepEqual(basicRules.suggest(ctx).map(s => s.fieldId), expected)
+    assert.throws(() => rows(ctx), /EMPTY_CARD/)
+  }
+  assert.equal(getPurposeAdvice('customer_support', 'order_id'), 'keep')
+  assert.equal(getPurposeAdvice('recommend', 'price'), 'keep')
+  assert.equal(getPurposeAdvice('public_post', 'price'), 'optional')
+  assert.equal(getPurposeAdvice('custom', 'phone'), 'custom')
+})
+
+test('修正与恢复原值分别撤销旧授权，保留来源和无关选择，修正值需再次勾选', () => {
+  const ctx = context([select('phone', 'full'), select('price', 'price_range')], {
+    rejectedSuggestionIds: ['phone', 'address'],
+  })
+  const before = structuredClone(ctx)
+  const next = correctField(ctx, 'phone', ' 13900003742 ')
+  assert.deepEqual(ctx, before)
+  assert.deepEqual(next.rejectedSuggestionIds, ['address'])
+  ctx.edits = next
+  assert.deepEqual(rows(ctx).map(r => r.text), ['¥500–1000'])
+  ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
+  assert.deepEqual(rows(ctx)[0], { label: '手机号', text: '*******3742', corrected: true })
+  ctx.edits = correctField(ctx, 'phone')
+  assert.deepEqual(rows(ctx).map(r => r.text), ['¥500–1000'])
+  ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
+  assert.deepEqual(rows(ctx)[0], { label: '手机号', text: '*******0268', corrected: false })
+  assert.throws(() => correctField(ctx, 'phone', ''), /INVALID_FIELD_VALUE/)
+  assert.throws(() => correctField(ctx, 'unknown', '测试'), /REVIEW_FIELD/)
+})
+
+test('手动画框只要碰到一个重复位置就禁止卡片还原，边缘相邻不算覆盖', () => {
+  const manual = { id: 'mask', x: 20, y: 500, width: 80, height: 30 }
+  const ctx = context([select('phone', 'full')], { masks: [manual] })
+  const rect = { x: 100, y: 500, width: 200, height: 30 }
+  ctx.fields = fields.map(f => f.id === 'phone'
+    ? { ...f, occurrences: [...f.occurrences, { id: 'copy', rect }] } : f)
+  assert.equal(rows(ctx)[0].text, order.phone)
+  ctx.edits.masks = [{ ...manual, width: 81 }]
+  assert.throws(() => rows(ctx), /REVIEW_FIELD/)
+  ctx.edits = correctField(ctx, 'phone', '13900003742')
+  ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
+  assert.throws(() => rows(ctx), /REVIEW_FIELD/)
+})
+
+test('位置未知须复核。无手动框时可单独授权人工修正值，原图禁止猜测遮挡范围', () => {
+  const ctx = context([select('recipient', 'full')])
+  ctx.fields = [{ ...fields[0], occurrences: [{ id: 'bad', rect: null }] }]
+  assert.throws(() => rows(ctx), /REVIEW_FIELD/)
+  ctx.edits = correctField(ctx, 'recipient', '小林')
+  ctx.edits = setFieldVisibility(ctx, 'recipient', 'masked_name')
+  assert.equal(rows(ctx)[0].text, '小*')
+  ctx.edits = changeMode(ctx, 'original')
+  assert.throws(() => basicRules.resolve(ctx), /REVIEW_FIELD/)
+})
+
+test('误归到商品名的号码、隐藏姓名或订单号不能通过另一个字段展示', () => {
+  for (const value of ['耳机 张晓明', '耳机 138 0000 0268', '耳机 JE-202612081036', '耳机 13900003742']) {
+    assert.throws(() => render('product', value, 'full'), /REVIEW_FIELD/)
+  }
+})
+
+test('跨模式、换用途保留手动画框并撤销全文与局部授权，切回原图也保护未选项', () => {
+  const mask = { id: 'a', x: 5, y: 0, width: 10, height: 10 }
+  const ctx = context([select('phone', 'full')], { mode: 'original', masks: [mask], rejectedSuggestionIds: ['price'] })
+  assert.deepEqual(visibilityOptions('phone', 'original'), ['hidden', 'full'])
+  assert.deepEqual(visibilityOptions('phone', 'card'), ['hidden', 'last_four', 'full'])
+  assert.throws(() => setFieldVisibility(ctx, 'phone', 'last_four'), /UNSUPPORTED_VISIBILITY/)
+  ctx.edits = changeMode(ctx, 'card')
+  assert.deepEqual(ctx.edits.masks, [mask])
+  assert.deepEqual(ctx.edits.rejectedSuggestionIds, [])
+  assert.throws(() => rows(ctx), /EMPTY_CARD/)
+  ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
+  assert.equal(changeMode(ctx, 'card'), ctx.edits)
+  assert.throws(() => rows({ ...ctx, edits: resetForPurpose(ctx.edits) }), /EMPTY_CARD/)
+  ctx.edits = changeMode(ctx, 'original')
+  assert.deepEqual(ctx.edits.masks, [mask])
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, fields.map(f => f.occurrences[0].rect))
+})
+
+test('接入现有会话后仅向渲染器交付授权文本，修正或换用途立即作废预览', async () => {
+  const received = []
+  const session = createSession(source, 'public_post', {
+    rules: basicRules, recognizer: { async recognize() { return fields } },
+    async renderAndVerify(input) {
+      received.push(input)
+      return new File(['mock'], 'card.png', { type: 'image/png' })
+    },
+  })
+  try {
+    await session.recognize()
+    session.update(changeMode(session.editorProps(), 'card'))
+    session.update(setFieldVisibility(session.editorProps(), 'product', 'full'))
+    session.update(setFieldVisibility(session.editorProps(), 'phone', 'last_four'))
+    const first = await session.preview()
+    assert.deepEqual(received[0], { mode: 'card', rows: [
+      { label: '手机号', text: '*******0268', corrected: false },
+      { label: '商品名称', text: '蓝牙耳机', corrected: false },
+    ] })
+    session.update(correctField(session.editorProps(), 'phone', '13900003742'))
+    assert.throws(() => session.confirm(first), /STALE_PREVIEW/)
+    const second = await session.preview()
+    assert.equal(received[1].rows.length, 1)
+    session.changePurpose('customer_support')
+    assert.throws(() => session.confirm(second), /STALE_PREVIEW/)
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    assert.equal(received.length, 2)
+  } finally {
+    session.close()
+  }
+})

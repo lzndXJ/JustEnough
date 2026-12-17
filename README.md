@@ -4,7 +4,7 @@
 
 当前是供四人并行开发的原型起点。两个入口都能使用示例订单，或读取一张本地 JPEG/PNG 图片。基础操作包括画框、撤销和重做、对照原图、预览 PNG 以及确认交付。图片在浏览器内处理，无需后端、账号或密钥。
 
-**范围说明**　示例订单是虚构数据，使用固定字段与坐标，预设手机号和地址两处遮挡。两个正式入口对外部图片仍提供手动画框。本地 OCR 已可在开发自测页独立验证，等待接入编辑器。已有框的拖动缩放、字段粒度和信息卡尚待开发。文件校验只检查已指定的遮挡区域，用户仍需核对有无漏遮。
+**范围说明**　示例订单是虚构数据，使用固定字段与坐标，预设手机号和地址两处遮挡。两个正式入口对外部图片仍提供手动画框。本地 OCR、字段修正和信息卡数据可独立测试，正式编辑器接入和信息卡成图仍待联调。文件校验只检查已指定的遮挡区域，用户仍需核对有无漏遮。
 
 ## 本地启动
 
@@ -28,13 +28,29 @@ npm run dev
 
 ### 本地识别自测
 
-运行 `npm run dev` 后，打开[浏览器自测](http://127.0.0.1:5173/tests/ocr-browser.html)。程序用虚构数据画出一张新 PNG，调用真实识别器，模拟勾选手机号，并检查两处号码的遮挡像素以及确认文件与预览是否一致。此页仅用于开发，未加入正式路由。字体和图像质量会影响结果。
+运行 `npm run dev` 后，打开[浏览器自测](http://127.0.0.1:5173/tests/ocr-browser.html)。程序绘制虚构订单，调用真实识别器，核对两处号码的遮挡像素、预览与确认文件的一致性、卡片仅保留后四位，以及修正号码后旧许可是否失效。该页仅用于开发，未加入正式路由。字体和图像质量会影响结果。
 
 启动和构建时，`npm run prepare:ocr` 从已安装的依赖复制 Tesseract.js 引擎及简体中文、英文模型到 `public/ocr-runtime/`。这些生成文件无需提交。识别在本机浏览器运行，首次调用时加载同源资源。无需上传图片或设置 API 密钥。
 
-- A 在创建会话时对外部图片传入 `recognizer: localRecognizer`，示例继续用 `sampleRecognizer`。识别过程中仍能画框，失败时保留手动编辑。
-- B 用 `suggestions` 展示建议。仅 `hide` 可批量采纳，`review` 需手动核对。逐项选择时用 `getFieldMasks(field)` 判断能否整项遮挡，返回 `null` 时不要勾选该字段。
-- C 在 [local.ts](src/ocr/local.ts) 里运行识别，[fields.ts](src/ocr/fields.ts) 提取手机号、订单编号、收件人和地址。首版适合带标签的单行订单字段。多人、跨行地址及模糊图片可能漏识别。同类同值合并为一项，任一位置不可靠时整项提示复核。
+- A 在创建会话时对外部图片传入 `recognizer: localRecognizer`，示例继续用 `sampleRecognizer`。识别过程中仍能画框，失败时保留手动编辑。外部图片的字段 ID 仅用于当前批次。重试成功后保留手动框，清空旧的字段选择、排序、建议拒绝记录及关联的撤销历史，避免按识别顺序继承旧授权。
+- B 用 `suggestions` 展示建议。仅 `hide` 可批量采纳，`review` 需核对具体原因。原图用 `getFieldMasks(field)` 判断能否整项遮挡，返回 `null` 时引导手动画框。
+- C 在 [local.ts](src/ocr/local.ts) 里运行识别，[fields.ts](src/ocr/fields.ts) 提取手机号、订单编号、收件人、地址、带标签的商品名称、人民币价格和日期。重复项与相邻地址续行保留各自的位置。模糊图片、复杂排版或缺少标签可能导致误识别或漏识别。
+
+### 字段编辑与信息卡
+
+从 [rules/index.ts](src/rules/index.ts) 导入以下函数。B 将返回的完整 `Edits` 通过 `update:edits` 交给 A，A 调用 `session.update(next)` 使旧预览失效。每步都用最新的 `session.editorProps()` 作为 `context`。可参考[会话测试](tests/privacy.test.mjs)。
+
+| 操作 | 接口与约定 |
+| --- | --- |
+| 查看用途建议 | `getPurposeAdvice(purpose, kind)` 返回 `hide`、`optional`、`keep` 或 `custom`。公开晒单提示核对价格和日期，推荐朋友提示核对日期，联系客服一般保留订单号。建议不授予展示许可 |
+| 切换模式 | `changeMode(context, mode)` 保留手动框、修正值和排序，重置可见范围。回到原图时已识别项先全部遮挡。请同步清空跨模式撤销历史，不要只覆盖 `mode` |
+| 修正或还原 | `correctField(context, id, value)` 修正，省略第三个参数还原。两者均先隐藏字段。修正值用于卡片，不会改写原图像素或 OCR 坐标 |
+| 重新授权 | 用 `visibilityOptions(kind, mode)` 列出选项，用户确认后调用 `setFieldVisibility(context, id, visibility)`。原图仅支持 `hidden` 和 `full`，不从字符数推算局部坐标 |
+| 生成卡片数据 | `basicRules.resolve(context)` 仅输出明确授权的 `{ label, text, corrected }` 行。按 `cardOrder` 中的字段 ID 排序，其余授权行按识别顺序追加。D 不接收原图、坐标或未获准显示的原文 |
+
+卡片可对姓名用 `masked_name`（`张**`）、手机号用 `last_four`（`*******0268`）、地址用 `city`（杭州市）、人民币金额用 `price_range`（¥500–1000，每 500 元一档，含下限、不含上限）、时间用 `date_only`（2026-12-08）。
+
+空卡片报 `EMPTY_CARD`。粒度不匹配或无法可靠格式化时报 `UNSUPPORTED_VISIBILITY` 或 `INVALID_FIELD_VALUE`。位置冲突、手动框与授权字段重叠、文字夹带受保护内容等情况报 `REVIEW_FIELD`，需要核对后重新预览。定位缺失时，仅在没有手动框且用户已修正并重新授权后，才允许用修正值生成卡片。
 
 ## 四个人分别改哪些代码
 

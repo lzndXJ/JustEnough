@@ -54,8 +54,10 @@ test('11 位纯数字订单号跟随标签分类，日期、金额、商品型�
     [word('总金额 ¥649.00')],
     [word('型号 ZX13900003742C')],
   ], size)
-  assert.deepEqual(fields.map(f => f.kind), ['order_id'])
-  assert.equal(basicRules.suggest(context(fields, 'public_post'))[0].action, 'hide')
+  assert.deepEqual(fields.map(f => f.kind), ['order_id', 'date', 'price'])
+  assert.equal(fields[1].value, '2026-12-08 10:36:24')
+  assert.equal(fields[2].value, '¥649.00')
+  assert.deepEqual(basicRules.suggest(context(fields, 'public_post')).map(s => s.action), ['hide', 'review', 'review'])
   assert.deepEqual(basicRules.suggest(context(fields, 'customer_support')), [])
 })
 
@@ -109,4 +111,88 @@ test('识别适配器返回空列表或非法矩形时，建议和输出均要�
     assert.equal(basicRules.suggest(data)[0].action, 'review')
     assert.throws(() => basicRules.resolve(data), /REVIEW_FIELD/)
   }
+})
+
+test('商品、金额、日期拆成多个词时分别定位，同一行的商品不会吞掉金额', () => {
+  const fields = extractFields([
+    [word('商品名称：'), word('蓝牙耳机', 110), word('单价', 230, 10, 50), word('￥', 290, 10, 15), word('1,299.00', 305)],
+    [word('下单时间：', 10, 55), word('2026年3月2日', 110, 55, 150), word('08:45', 280, 55)],
+    [word('型号：A2026-12-08X', 10, 105)],
+    [word('订单编号：2026-12-08', 10, 155)],
+  ], size)
+  assert.deepEqual(fields.map(f => [f.kind, f.value]), [
+    ['product', '蓝牙耳机'], ['price', '¥1,299.00'], ['date', '2026年3月2日 08:45'], ['order_id', '2026-12-08'],
+  ])
+  const [product, price] = fields.map(f => getFieldMasks(f)[0])
+  assert.ok(product.x + product.width < price.x)
+  assert.ok(price.x < 290 && price.x + price.width > 385)
+})
+
+test('地址可跨三行，保留各行矩形，后续订单和相距很远的行均不拼入', () => {
+  const fields = extractFields([
+    [word('收货地址：'), word('上海市嘉定区', 130, 10, 140)],
+    [word('虚构路28号', 130, 45, 120)],
+    [word('4栋306室', 130, 80, 90)],
+    [word('8号楼', 130, 510, 70)],
+    [word('订单号：AB123456', 130, 550)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.value), ['上海市嘉定区虚构路28号4栋306室', 'AB123456'])
+  const rects = getFieldMasks(fields[0])
+  assert.deepEqual(rects.map(r => r.y), [7, 42, 77])
+  const chosen = context(fields, 'public_post', [{ fieldId: fields[0].id, visibility: 'hidden' }])
+  assert.deepEqual(basicRules.resolve(chosen).extraMasks, rects)
+})
+
+test('地址标签单独成行，任一续行模糊使整组需要核对，下一商品不拼入地址', () => {
+  const fields = extractFields([
+    [word('配送地址：')],
+    [word('浙江省杭州市', 10, 45)],
+    [word('虚构街32号', 10, 80, 100, 20)],
+    [word('商品名称：路由器', 10, 115)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.value), ['浙江省杭州市虚构街32号', '路由器'])
+  assert.ok(fields[0].occurrences[0].rect)
+  assert.equal(fields[0].occurrences[1].rect, null)
+  assert.equal(getFieldMasks(fields[0]), null)
+  assert.equal(basicRules.suggest(context(fields))[0].action, 'review')
+})
+
+test('不同国家码写法的同一号码合并，模糊字符保留待修正，不猜成相同号码', () => {
+  const fields = extractFields([
+    [word('（+86）138-0000-0268')],
+    [word('手机号码：１３８０００００２６８', 10, 60)],
+    [word('联系电话：138O0000268', 10, 110)],
+    [word('手机号：138****0268', 10, 160)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.value), ['13800000268', '138O0000268', '138****0268'])
+  assert.equal(getFieldMasks(fields[0]).length, 2)
+  assert.deepEqual(basicRules.suggest(context(fields)).map(s => s.action), ['hide', 'review', 'review'])
+})
+
+test('模糊商品即使用途建议保留也要核对，空地址标签不产生伪字段', () => {
+  const fields = extractFields([
+    [word('收货地址：')],
+    [word('商品名称：'), word('蓝牙音箱', 130, 40, 100, 22)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.kind), ['product'])
+  assert.equal(basicRules.suggest(context(fields, 'customer_support'))[0].action, 'review')
+})
+
+test('同一行并排的两个完整号码有独立坐标，英文商品名保留词间空格', () => {
+  const fields = extractFields([
+    [word('13800000268', 10, 10, 140), word('13800000268', 210, 10, 140)],
+    [word('商品名称：', 10, 60), word('Sound Pro', 105, 60), word('Max', 220, 60), word('商品价格：599元', 300, 60)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.value), ['13800000268', 'Sound Pro Max', '599元'])
+  assert.deepEqual(getFieldMasks(fields[0]).map(r => r.x), [7, 207])
+})
+
+test('重新识别后同一行换了号码，不能沿用上一次的完整展示许可', () => {
+  const first = extractFields([[word('13800000268')]], size)
+  const data = context(first, 'public_post', [{ fieldId: first[0].id, visibility: 'full' }])
+  data.edits.mode = 'card'
+  assert.equal(basicRules.resolve(data).rows[0].text, first[0].value)
+  data.fields = extractFields([[word('13900003742')]], size)
+  assert.notEqual(data.fields[0].id, first[0].id)
+  assert.throws(() => basicRules.resolve(data), /REVIEW_FIELD/)
 })

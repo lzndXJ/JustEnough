@@ -11,7 +11,7 @@ async function rasterize(image: SourceImage, signal: AbortSignal) {
     const { width, height } = bitmap
     if (width !== image.width || height !== image.height) throw new Error('INVALID_SIZE')
     const scale = Math.min(
-      Math.max(1, 1000 / width), 2, 3600 / Math.max(width, height), Math.sqrt(4_000_000 / (width * height)),
+      Math.max(1, 1200 / width), 2, 3600 / Math.max(width, height), Math.sqrt(4_000_000 / (width * height)),
     )
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(width * scale))
