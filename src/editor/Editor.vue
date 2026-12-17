@@ -1,17 +1,51 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, onUnmounted, watch } from 'vue'
-import { ArrowRight, Check, Eye, EyeOff, Hash, MapPin, Phone, Redo2, ScanLine, SquareDashed, Undo2, User } from '@lucide/vue'
+import { ArrowRight, Check, Eye, EyeOff, Hash, MapPin, Phone, Redo2, ScanLine, SquareDashed, Trash2, Undo2, User, X } from '@lucide/vue'
 import type { Edits, Field, MaskRegion, Rect } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
+import {
+  addMask,
+  clientToImagePoint,
+  createRectFromDrag,
+  moveMask,
+  nextMaskId,
+  rectToPercentStyle,
+  rectsEqual,
+  removeMask,
+  resizeMask,
+  updateMask,
+  type Point,
+  type ResizeHandle,
+} from './masks.ts'
+
+type Interaction =
+  | { readonly kind: 'draw'; readonly origin: Point; readonly pointer: number }
+  | { readonly kind: 'move'; readonly initial: MaskRegion; readonly origin: Point; readonly pointer: number }
+  | { readonly kind: 'resize'; readonly initial: MaskRegion; readonly handle: ResizeHandle; readonly pointer: number }
+
+const resizeHandles: readonly { readonly id: ResizeHandle; readonly label: string }[] = [
+  { id: 'nw', label: '从左上角缩放遮挡框' },
+  { id: 'n', label: '从上边缩放遮挡框' },
+  { id: 'ne', label: '从右上角缩放遮挡框' },
+  { id: 'e', label: '从右边缩放遮挡框' },
+  { id: 'se', label: '从右下角缩放遮挡框' },
+  { id: 's', label: '从下边缩放遮挡框' },
+  { id: 'sw', label: '从左下角缩放遮挡框' },
+  { id: 'w', label: '从左边缩放遮挡框' },
+]
 
 const props = defineProps<EditorProps>()
 const emit = defineEmits<EditorEmits>()
 const source = URL.createObjectURL(props.image.file)
 const comparing = ref(false)
 const stage = ref<HTMLDivElement>()
+const selectedId = ref<string>()
 const draft = shallowRef<Rect>()
+const activeMask = shallowRef<MaskRegion>()
 const undo = shallowRef<Edits[]>([])
 const redo = shallowRef<Edits[]>([])
+let interaction: Interaction | undefined
+
 const fields = {
   recipient: { icon: User, label: '收件人' }, phone: { icon: Phone, label: '手机号码' },
   address: { icon: MapPin, label: '收货地址' }, order_id: { icon: Hash, label: '订单编号' },
@@ -25,14 +59,23 @@ const hidden = computed(() => new Set(props.edits.choices
 const suggested = computed(() => new Set(props.suggestions
   .filter(item => item.action === 'hide').map(item => item.fieldId)))
 const remaining = computed(() => [...suggested.value].filter(id => !hidden.value.has(id)))
-const masks = computed(() => [
-  ...props.edits.masks,
-  ...props.fields.filter(f => hidden.value.has(f.id))
-    .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])),
-])
+const fieldMasks = computed(() => props.fields.filter(f => hidden.value.has(f.id))
+  .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])))
+const manualMasks = computed(() => props.edits.masks.map(mask => (
+  activeMask.value && activeMask.value.id === mask.id ? activeMask.value : mask
+)))
+const selectedMask = computed(() => manualMasks.value.find(mask => mask.id === selectedId.value))
+const totalMasks = computed(() => props.edits.masks.length + fieldMasks.value.length)
 const outlines = computed(() => props.fields.filter(f => remaining.value.includes(f.id))
   .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])))
 
+const canvasTip = computed(() => {
+  if (comparing.value) return '原图对比中，点击「返回编辑」继续'
+  if (selectedMask.value) return '拖动遮挡框可移动，拖动边角手柄可缩放，按 Delete 删除'
+  return '拖动空白处添加遮挡框，点击已有框可移动、缩放或删除'
+})
+
+/** 提交新的不可变编辑快照并压入撤销栈。 */
 function commit(next: Edits) {
   undo.value = [...undo.value.slice(-49), props.edits]
   redo.value = []
@@ -40,10 +83,12 @@ function commit(next: Edits) {
   emit('update:edits', next)
 }
 
+/** 执行一步撤销或重做，并清理未完成的拖动状态。 */
 function step(direction: 'undo' | 'redo') {
   const [from, to] = direction === 'undo' ? [undo, redo] : [redo, undo]
   const last = from.value.at(-1)
   if (!last) return
+  resetInteraction()
   from.value = from.value.slice(0, -1)
   to.value = [...to.value, props.edits]
   comparing.value = false
@@ -59,54 +104,141 @@ function select(ids: string[], hide: boolean) {
 }
 
 function location(rect: Rect) {
-  const { width, height } = props.image
-  return { left: rect.x / width * 100 + '%', top: rect.y / height * 100 + '%',
-    width: rect.width / width * 100 + '%', height: rect.height / height * 100 + '%' }
+  return rectToPercentStyle(rect, props.image)
 }
 
-let origin: { x: number; y: number; pointer: number } | undefined
-let maskId = 0
-function position(event: PointerEvent) {
+/** 读取当前画布视口位置并将指针换算为原图像素坐标。 */
+function position(event: PointerEvent): Point {
   const area = stage.value!.getBoundingClientRect()
-  const { width, height } = props.image
-  return {
-    x: Math.min(width, Math.max(0, Math.round((event.clientX - area.left) / area.width * width))),
-    y: Math.min(height, Math.max(0, Math.round((event.clientY - area.top) / area.height * height))),
-  }
+  return clientToImagePoint(event.clientX, event.clientY, area, props.image)
 }
 
-function start(event: PointerEvent) {
-  if (event.button !== 0 || comparing.value || origin || !event.isPrimary) return
-  stage.value!.setPointerCapture(event.pointerId)
-  origin = { ...position(event), pointer: event.pointerId }
-}
-
-function move(event: PointerEvent) {
-  if (!origin || origin.pointer !== event.pointerId) return
-  const point = position(event)
-  draft.value = {
-    x: Math.min(origin.x, point.x), y: Math.min(origin.y, point.y),
-    width: Math.abs(origin.x - point.x), height: Math.abs(origin.y - point.y),
-  }
-}
-
-function reset() {
+/** 清理正在进行的画框、移动或缩放临时态。 */
+function resetInteraction() {
   draft.value = undefined
-  origin = undefined
+  activeMask.value = undefined
+  interaction = undefined
 }
 
-function finish(event: PointerEvent) {
-  if (origin?.pointer !== event.pointerId) return
-  move(event)
-  const box = draft.value
-  reset()
-  if (!box?.width || !box.height) return
-  const mask: MaskRegion = { ...box, id: 'manual-' + ++maskId }
-  commit({ ...props.edits, masks: [...props.edits.masks, mask] })
+/** 在空白画布上按下指针，开始绘制新的手动遮挡框。 */
+function startDraw(event: PointerEvent) {
+  if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
+  selectedId.value = undefined
+  stage.value!.setPointerCapture(event.pointerId)
+  interaction = { kind: 'draw', origin: position(event), pointer: event.pointerId }
 }
+
+/** 在已有手动遮挡框上按下指针，选中并进入拖动移动状态。 */
+function startMove(mask: MaskRegion, event: PointerEvent) {
+  if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
+  event.stopPropagation()
+  selectedId.value = mask.id
+  stage.value!.setPointerCapture(event.pointerId)
+  interaction = { kind: 'move', initial: mask, origin: position(event), pointer: event.pointerId }
+  activeMask.value = mask
+}
+
+/** 在选中遮挡框的缩放手柄上按下指针，进入对应方向缩放状态。 */
+function startResize(mask: MaskRegion, handle: ResizeHandle, event: PointerEvent) {
+  if (event.button !== 0 || comparing.value || interaction || !event.isPrimary) return
+  event.stopPropagation()
+  selectedId.value = mask.id
+  stage.value!.setPointerCapture(event.pointerId)
+  interaction = { kind: 'resize', initial: mask, handle, pointer: event.pointerId }
+  activeMask.value = mask
+}
+
+/** 随指针移动实时更新画框草稿、平移预览或缩放预览。 */
+function onPointerMove(event: PointerEvent) {
+  if (!interaction || interaction.pointer !== event.pointerId) return
+  const point = position(event)
+  if (interaction.kind === 'draw') {
+    draft.value = createRectFromDrag(interaction.origin, point, props.image)
+    return
+  }
+  if (interaction.kind === 'move') {
+    const deltaX = point.x - interaction.origin.x
+    const deltaY = point.y - interaction.origin.y
+    activeMask.value = moveMask(interaction.initial, deltaX, deltaY, props.image)
+    return
+  }
+  activeMask.value = resizeMask(interaction.initial, interaction.handle, point, props.image)
+}
+
+/** 释放指针时结束交互，并在坐标确有变更时提交一次不可变快照。 */
+function onPointerUp(event: PointerEvent) {
+  if (interaction?.pointer !== event.pointerId) return
+  onPointerMove(event)
+  const current = interaction
+  const pendingDraft = draft.value
+  const pendingMask = activeMask.value
+  resetInteraction()
+
+  if (current.kind === 'draw') {
+    if (!pendingDraft) return
+    const id = nextMaskId(props.edits.masks)
+    selectedId.value = id
+    commit({ ...props.edits, masks: addMask(props.edits.masks, pendingDraft, props.image, id) })
+    return
+  }
+
+  if (!pendingMask || rectsEqual(current.initial, pendingMask)) return
+  commit({ ...props.edits, masks: updateMask(props.edits.masks, pendingMask, props.image) })
+}
+
+/** 删除指定手动遮挡框，并支持通过撤销恢复。 */
+function deleteMask(id: string) {
+  if (comparing.value) return
+  const nextMasks = removeMask(props.edits.masks, id)
+  if (nextMasks.length === props.edits.masks.length) return
+  resetInteraction()
+  if (selectedId.value === id) selectedId.value = undefined
+  commit({ ...props.edits, masks: nextMasks })
+}
+
+/** 支持键盘删除、取消选中与方向键微调选中遮挡框。 */
+function onMaskKeydown(mask: MaskRegion, event: KeyboardEvent) {
+  if (comparing.value) return
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    event.preventDefault()
+    deleteMask(mask.id)
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    selectedId.value = undefined
+    return
+  }
+  const distance = event.shiftKey ? 1 : 10
+  const offsets: Record<string, readonly [number, number]> = {
+    ArrowLeft: [-distance, 0],
+    ArrowRight: [distance, 0],
+    ArrowUp: [0, -distance],
+    ArrowDown: [0, distance],
+  }
+  const delta = offsets[event.key]
+  if (!delta) return
+  event.preventDefault()
+  const moved = moveMask(mask, delta[0], delta[1], props.image)
+  if (!rectsEqual(mask, moved)) {
+    commit({ ...props.edits, masks: updateMask(props.edits.masks, moved, props.image) })
+  }
+}
+
+function toggleCompare() {
+  resetInteraction()
+  comparing.value = !comparing.value
+}
+
+watch(() => props.edits.masks, masks => {
+  if (selectedId.value && !masks.some(mask => mask.id === selectedId.value)) {
+    selectedId.value = undefined
+  }
+})
 
 watch(() => props.purpose, () => {
-  reset()
+  resetInteraction()
+  selectedId.value = undefined
   undo.value = []
   redo.value = []
   comparing.value = false
@@ -122,34 +254,59 @@ onUnmounted(() => URL.revokeObjectURL(source))
         <span class="divider"></span>
         <button class="icon" title="撤销" aria-label="撤销" :disabled="!undo.length" @click="step('undo')"><Undo2 /></button>
         <button class="icon" title="重做" aria-label="重做" :disabled="!redo.length" @click="step('redo')"><Redo2 /></button>
-        <button class="compare" :aria-pressed="comparing" @click="comparing = !comparing">
+        <button class="icon danger" title="删除选中遮挡框" aria-label="删除选中遮挡框"
+          :disabled="!selectedMask || comparing" @click="selectedMask && deleteMask(selectedMask.id)"><Trash2 /></button>
+        <button class="compare" :aria-pressed="comparing" @click="toggleCompare">
           <EyeOff v-if="comparing" /><Eye v-else />{{ comparing ? '返回编辑' : '查看原图' }}
         </button>
       </div>
       <div class="canvas-area">
         <div class="picture" ref="stage" :class="{ comparing, sample }"
-          @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="reset" @lostpointercapture="reset">
+          @pointerdown="startDraw" @pointermove="onPointerMove" @pointerup="onPointerUp"
+          @pointercancel="resetInteraction" @lostpointercapture="resetInteraction">
           <img :src="source" alt="待处理的截图" draggable="false" />
           <template v-if="!comparing">
-            <div v-for="(rect,i) in outlines" :key="'guide' + i" class="guide" :style="location(rect)"></div>
-            <div v-for="(rect,i) in masks" :key="'mask' + i" class="mask" :style="location(rect)"></div>
+            <div v-for="(rect, i) in outlines" :key="'guide' + i" class="guide" :style="location(rect)"></div>
+            <div v-for="(rect, i) in fieldMasks" :key="'field-mask' + i" class="mask" :style="location(rect)"></div>
+            <div v-for="(mask, index) in manualMasks" :key="mask.id"
+              class="mask manual-mask" :class="{ selected: selectedId === mask.id }"
+              :data-mask-id="mask.id"
+              :style="location(mask)"
+              role="button"
+              tabindex="0"
+              :aria-label="`手动遮挡框 ${index + 1}`"
+              :aria-pressed="selectedId === mask.id"
+              @pointerdown="startMove(mask, $event)"
+              @focus="selectedId = mask.id"
+              @keydown="onMaskKeydown(mask, $event)">
+              <template v-if="selectedId === mask.id">
+                <button type="button" class="mask-remove" title="删除遮挡框" aria-label="删除遮挡框"
+                  @pointerdown.stop @click.stop="deleteMask(mask.id)"><X /></button>
+                <span v-for="handle in resizeHandles" :key="handle.id"
+                  class="handle" :class="'handle-' + handle.id"
+                  :data-handle="handle.id"
+                  role="presentation"
+                  :aria-label="handle.label"
+                  @pointerdown="startResize(mask, handle.id, $event)"></span>
+              </template>
+            </div>
             <div v-if="draft" class="mask draft" :style="location(draft)"></div>
           </template>
         </div>
-        <p class="canvas-tip">{{ comparing ? '原图对比中，点击「返回编辑」继续' : '在图上拖动即可添加遮挡框' }}</p>
+        <p class="canvas-tip">{{ canvasTip }}</p>
       </div>
     </section>
     <aside class="panel">
       <slot name="purpose" />
       <div class="field-head">
         <h2>{{ sample ? '隐私字段' : '手动处理' }}</h2>
-        <button v-if="remaining.length" class="apply" @click="select(remaining,true)">应用建议 ({{ remaining.length }})</button>
+        <button v-if="remaining.length" class="apply" @click="select(remaining, true)">应用建议 ({{ remaining.length }})</button>
       </div>
       <template v-if="sample">
         <p class="muted">示例预设字段，勾选即可遮挡</p>
         <div class="options">
           <button v-for="field in props.fields" :key="field.id" class="option" role="checkbox"
-            :aria-checked="hidden.has(field.id)" @click="select([field.id],!hidden.has(field.id))">
+            :aria-checked="hidden.has(field.id)" @click="select([field.id], !hidden.has(field.id))">
             <component :is="info(field).icon" />{{ info(field).label }}
             <span v-if="remaining.includes(field.id)" class="badge">建议</span>
             <span class="tick"><Check v-if="hidden.has(field.id)" /></span>
@@ -163,7 +320,7 @@ onUnmounted(() => URL.revokeObjectURL(source))
       </div>
       <div class="panel-end">
         <p v-if="message" role="status" class="feedback">{{ message }}</p>
-        <p class="summary">已遮挡 <b>{{ masks.length }}</b> 处</p>
+        <p class="summary">已遮挡 <b>{{ totalMasks }}</b> 处</p>
         <button class="btn primary action" :disabled="busy" @click="emit('preview')">
           {{ busy ? '正在生成…' : '预览处理结果' }}<ArrowRight />
         </button>
@@ -171,3 +328,81 @@ onUnmounted(() => URL.revokeObjectURL(source))
     </aside>
   </div>
 </template>
+
+<style scoped>
+.danger:hover:not(:disabled) {
+  color: #ffa998;
+}
+
+.manual-mask {
+  pointer-events: auto;
+  cursor: move;
+  touch-action: none;
+  box-shadow: inset 0 0 0 1px #ffffff38;
+}
+
+.manual-mask:hover {
+  box-shadow: inset 0 0 0 1.5px #ffda48b3;
+}
+
+.manual-mask.selected {
+  box-shadow: inset 0 0 0 2px var(--yellow);
+  z-index: 2;
+}
+
+.manual-mask:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+.mask-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: #191b1fe6;
+  border: 1px solid var(--yellow);
+  color: var(--yellow);
+  z-index: 4;
+}
+
+.mask-remove:hover {
+  background: var(--yellow);
+  color: #161719;
+}
+
+.mask-remove svg {
+  width: 13px;
+  height: 13px;
+}
+
+.handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  display: grid;
+  place-items: center;
+  z-index: 3;
+  touch-action: none;
+}
+
+.handle::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--yellow);
+  border: 1px solid #141619;
+}
+
+.handle-nw { top: 0; left: 0; cursor: nwse-resize; }
+.handle-n { top: 0; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.handle-ne { top: 0; right: 0; cursor: nesw-resize; }
+.handle-e { top: 50%; right: 0; transform: translateY(-50%); cursor: ew-resize; }
+.handle-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.handle-s { bottom: 0; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.handle-w { top: 50%; left: 0; transform: translateY(-50%); cursor: ew-resize; }
+</style>
