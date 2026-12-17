@@ -28,7 +28,7 @@ export const renderAndVerify: RenderAndVerify = async input => {
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('NO_CANVAS')
   const original = await createImageBitmap(file)
   try {
@@ -46,6 +46,8 @@ export const renderAndVerify: RenderAndVerify = async input => {
   const copy = await createImageBitmap(output)
   try {
     if (copy.width !== width || copy.height !== height) throw new Error('INVALID_SIZE')
+    // 直接读取文件中的 RGBA，避免透明像素与原有黑框叠加后通过校验。
+    ctx.globalCompositeOperation = 'copy'
     ctx.drawImage(copy, 0, 0)
     for (const region of masks) {
       const { data } = ctx.getImageData(region.x, region.y, region.width, region.height)
