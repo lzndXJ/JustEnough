@@ -1,0 +1,82 @@
+.service { max-width: 968px; margin-inline: auto; padding: clamp(32px, 6vh, 66px) 0 var(--bottom); }
+.service-heading, .order-id, .attachment-actions, .attached, .submit-area p {
+  display: flex;
+  align-items: center;
+}
+.service-heading { margin-bottom: 24px; gap: 12px; }
+.service h1 { font-size: 1.625rem; }
+.service-grid { display: grid; grid-template-columns: minmax(266px, 32%) minmax(0, 1fr); align-items: start; gap: 24px; }
+.order-card, .service-form {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--frame);
+  padding: var(--pad);
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.order-card { padding: 20px; }
+.order-card img { display: block; width: 100%; height: auto; border-radius: 12px; }
+.order-card h2 { margin: 21px 0 5px; }
+.order-card strong { display: block; font-size: 1.25rem; margin-top: 12px; }
+.order-id { justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 20px; border-top: 1px solid var(--line); padding-top: 17px; font-size: .8125rem; }
+.order-id span { color: var(--muted); }
+.service-form label, .service-form h2 { display: block; font-size: 1rem; font-weight: 600; }
+.service-form h2 { margin: 24px 0 5px; }
+.service-form textarea {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  resize: vertical;
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  padding: 14px;
+  font-size: .9375rem;
+  color: var(--ink);
+  background: var(--soft);
+  line-height: 1.65;
+}
+.service-form textarea::placeholder { color: var(--muted); }
+.service-form textarea:focus { background: var(--surface); border-color: var(--accent); }
+.validation { color: var(--danger); margin-top: 6px; }
+.attachment { margin-top: 14px; padding: 22px 16px; border: 1.5px dashed var(--edge); border-radius: 13px; background: var(--soft); }
+.attachment.filled { border-style: solid; padding: 16px; }
+.attachment-empty { text-align: center; }
+.attachment-empty > svg { width: 28px; height: 28px; color: var(--accent); }
+.attachment-empty p:first-of-type { font-weight: 550; margin: 5px 0 3px; }
+.attachment-actions { gap: 8px; margin-top: 16px; justify-content: center; }
+.attachment-actions .subtle { color: var(--accent); }
+.attached { gap: 14px; }
+.attachment-name { overflow-wrap: anywhere; min-width: 0; }
+.thumbnail { width: 74px; height: 74px; border-radius: 9px; background: var(--canvas); position: relative; overflow: hidden; flex-shrink: 0; }
+.thumbnail img { object-fit: contain; width: 100%; height: 100%; }
+.thumbnail svg { position: absolute; bottom: 0; right: 0; padding: 4px; width: 25px; height: 25px; color: white; background: #151627bd; border-radius: 7px 0 0; }
+.thumbnail:hover svg { background: var(--action); }
+.remove { margin-left: auto; }
+.remove:hover:not(:disabled) { color: var(--danger); background: var(--danger-bg); }
+.service-form .alert { margin-top: 14px; }
+.submit-area { margin-top: 26px; }
+.submit-area p { gap: 6px; justify-content: center; margin-bottom: 12px; }
+.submit-area p svg { color: var(--success); }
+.submit-area .primary:disabled:has(svg) { background: var(--success-bg); color: var(--success); opacity: 1; }
+
+@media (max-width: 900px) {
+  .service-grid { grid-template-columns: minmax(230px, 33%) minmax(0, 1fr); gap: 16px; }
+  .order-card { padding: 16px; }
+}
+@media (max-width: 760px) {
+  .service { padding-top: 24px; }
+  .service-heading { margin-bottom: 16px; }
+  .service h1 { font-size: 1.375rem; }
+  .service-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .order-card { display: grid; grid-template-columns: 84px 1fr; column-gap: 14px; }
+  .order-card img { border-radius: 9px; }
+  .order-card h2 { font-size: 1rem; margin: 0 0 4px; }
+  .order-card strong { font-size: 1.0625rem; margin-top: 6px; }
+  .order-id { grid-column: 1/-1; padding-top: 12px; margin-top: 12px; }
+  .service-form textarea { font-size: 1rem; }
+  .attachment, .attachment.filled { padding: 16px 8px; }
+  .attachment-actions { flex-wrap: wrap; gap: 5px; }
+  .attachment-actions .btn { padding-inline: 8px; font-size: .8125rem; }
+  .attached { gap: 10px; }
+  .thumbnail { width: 56px; height: 56px; }
+}

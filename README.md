@@ -22,6 +22,10 @@ npm run dev
 | [截图处理](http://127.0.0.1:5173/) | 在示例上勾选字段或手动画框，点击预览，再确认下载。导入自己的图片后直接拖动画框 |
 | [模拟售后](http://127.0.0.1:5173/demo/after-sales) | 选择示例订单或本地图片，处理后确认副本，检查附件并模拟提交。取消不会替换原附件 |
 
+两个入口都支持选择、拖入或粘贴单张 JPEG / PNG 图片。解码前检查文件头，文件最多 15 MB，长边最多 12,000 像素，总像素最多 1,200 万。换图时，若有未保存的编辑，会在新图片读取成功后再确认替换。读取失败或取消时保留原编辑。
+
+长图和宽图可以在展开与全图之间切换。在图片边缘的空白处滑动浏览，在图片内拖动框选。预览时点击「原始大小」可逐段核对。售后页点击附件缩略图可以重新查看副本。
+
 执行 `npm test` 检查 TypeScript 和 Vue 组件类型并运行测试。执行 `npm run build` 构建到 `dist/`，再用 `npm run preview` 预览构建结果。运行测试无需联网。安装依赖后，本地页面无需联网。
 
 ## 四个人分别改哪些代码
@@ -58,7 +62,7 @@ project/
 └─ tsconfig.json      TypeScript 严格检查配置
 ```
 
-[公共类型](src/contracts/index.ts) 只描述数据。[路由](src/main.ts) 装配独立页和售后页。两个页面复用 [Workspace](src/app/Workspace.vue)，由 `createSession` 接入 B、C、D。当前开发入口包括 [Editor.vue](src/editor/Editor.vue)、[模拟识别](src/ocr/demo.ts)、[用途规则](src/rules/basic.ts) 和 [PNG 生成](src/output/png.ts)。`tests/fixtures.ts` 中的文件仅用于接口测试，与网页示例分离。
+[公共类型](src/contracts/index.ts) 只描述数据。[路由](src/main.ts) 装配独立页和售后页。两个页面通过 [app/ui](src/app/ui/index.ts) 复用选图、[Workspace](src/app/Workspace.vue) 和预览弹窗，[app](src/app/index.ts) 中的 `createSession` 接入 B、C、D。当前开发入口包括 [Editor.vue](src/editor/Editor.vue)、[模拟识别](src/ocr/demo.ts)、[用途规则](src/rules/basic.ts) 和 [PNG 生成](src/output/png.ts)。`tests/fixtures.ts` 中的文件仅用于接口测试，与网页示例分离。
 
 ## 接口怎么接
 
