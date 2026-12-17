@@ -126,7 +126,7 @@ onUnmounted(() => URL.revokeObjectURL(source))
           <EyeOff v-if="comparing" /><Eye v-else />{{ comparing ? '返回编辑' : '查看原图' }}
         </button>
       </div>
-      <div class="canvas-area">
+      <div class="canvas-area" role="group" aria-label="截图画布" :tabindex="sample ? undefined : 0">
         <div class="picture" ref="stage" :class="{ comparing, sample }"
           @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="reset" @lostpointercapture="reset">
           <img :src="source" alt="待处理的截图" draggable="false" />
@@ -139,7 +139,7 @@ onUnmounted(() => URL.revokeObjectURL(source))
         <p class="canvas-tip">{{ comparing ? '原图对比中，点击「返回编辑」继续' : '在图上拖动即可添加遮挡框' }}</p>
       </div>
     </section>
-    <aside class="panel">
+    <section class="panel" aria-label="遮挡设置">
       <slot name="purpose" />
       <div class="field-head">
         <h2>{{ sample ? '隐私字段' : '手动处理' }}</h2>
@@ -168,6 +168,6 @@ onUnmounted(() => URL.revokeObjectURL(source))
           {{ busy ? '正在生成…' : '预览处理结果' }}<ArrowRight />
         </button>
       </div>
-    </aside>
+    </section>
   </div>
 </template>
