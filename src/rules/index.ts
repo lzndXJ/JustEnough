@@ -1,6 +1,6 @@
 import type { CardRow, EditContext, Edits, Rect, Suggestion } from '../contracts/index.ts'
 
-export { basicRules } from './basic.ts'
+export { basicRules, getFieldMasks } from './basic.ts'
 
 /** 换用途时保留已有遮挡。保守起见，之前允许公开的字段须按新用途重新核对。 */
 export function resetForPurpose(edits: Edits): Edits {
