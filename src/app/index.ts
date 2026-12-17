@@ -1,0 +1,102 @@
+import type { Edits, Purpose, SourceImage } from '../contracts/index.ts'
+import type { EditorProps } from '../editor/index.ts'
+import type { Recognizer } from '../ocr/index.ts'
+import { resetForPurpose, type RuleEngine } from '../rules/index.ts'
+import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
+
+export { readImage } from './readImage.ts'
+
+/** 两种入口共用的输入检查。A 检查真实类型、尺寸、解码能力，失败时拒绝。 */
+export type ReadImage = (file: File) => Promise<SourceImage>
+
+export interface Services {
+  readonly rules: RuleEngine
+  readonly recognizer?: Recognizer
+  readonly renderAndVerify: RenderAndVerify
+}
+
+/** A 的页面和嵌入弹窗共用此会话。每次选图新建，退出时 close。 */
+export function createSession(image: SourceImage, purpose: Purpose, services: Services) {
+  const output = createOutput(services.renderAndVerify)
+  let fields: EditorProps['fields'] = []
+  let recognition: EditorProps['recognition'] = 'idle'
+  let edits: Edits = {
+    mode: 'original', masks: [], choices: [], cardOrder: [], rejectedSuggestionIds: [],
+  }
+  let pending: AbortController | undefined
+  let closed = false
+
+  function ensureOpen() {
+    if (closed) throw new Error('SESSION_CLOSED')
+  }
+
+  function editorProps(): EditorProps {
+    ensureOpen()
+    const context = { purpose, fields, edits }
+    return { ...context, image, recognition, suggestions: services.rules.suggest(context) }
+  }
+
+  function update(next: Edits) {
+    ensureOpen()
+    output.invalidate()
+    edits = next
+  }
+
+  function changePurpose(next: Purpose) {
+    ensureOpen()
+    if (purpose === next) return
+    purpose = next
+    update(resetForPurpose(edits))
+  }
+
+  async function recognize() {
+    ensureOpen()
+    if (!services.recognizer) {
+      recognition = 'unavailable'
+      return
+    }
+    pending?.abort()
+    const controller = new AbortController()
+    pending = controller
+    recognition = 'loading'
+    try {
+      const result = await services.recognizer.recognize(image, controller.signal)
+      if (controller.signal.aborted) return
+      fields = result
+      recognition = 'ready'
+      // 新证据可能使卡片的字段需要重新核对，不能覆盖用户的编辑。
+      output.invalidate()
+    } catch {
+      if (!controller.signal.aborted) recognition = 'unavailable'
+    }
+  }
+
+  async function preview(): Promise<Preview> {
+    ensureOpen()
+    return output.preview(() => {
+      const content = services.rules.resolve({ purpose, fields, edits })
+      if (content.mode !== edits.mode) throw new Error('MODE_MISMATCH')
+      if (content.mode === 'card') return { mode: 'card', rows: content.rows }
+      return {
+        mode: 'original', source: image, masks: [...edits.masks, ...content.extraMasks],
+      }
+    })
+  }
+
+  function confirm(shown: Preview) {
+    ensureOpen()
+    return output.confirm(shown)
+  }
+
+  function close() {
+    closed = true
+    pending?.abort()
+    fields = []
+    output.invalidate()
+  }
+
+  return {
+    editorProps, update, changePurpose, recognize, preview, confirm,
+    backToEdit: output.invalidate, close,
+  }
+}

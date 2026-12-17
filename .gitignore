@@ -1,0 +1,18 @@
+node_modules/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+playwright-report/
+test-results/
+
+# 本地截图、OCR 原文、导出副本等只放在这里。测试样例使用虚构数据。
+/local-data/

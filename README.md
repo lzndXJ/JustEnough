@@ -1,0 +1,103 @@
+# JustEnough
+
+用同一个编辑器处理订单截图。独立页让用户下载确认后的副本，模拟售后页将该副本加入附件栏，用户另行提交申请。
+
+当前是供四人并行开发的原型起点。两个入口都能使用示例订单，或读取一张本地 JPEG/PNG 图片。基础操作包括画框、撤销和重做、对照原图、预览 PNG 以及确认交付。图片在浏览器内处理，无需后端、账号或密钥。
+
+**范围说明**　示例订单是虚构数据，使用固定字段与坐标，预设手机号和地址两处遮挡。外部图片仅提供手动画框。真实 OCR、已有框的拖动缩放、字段粒度和信息卡尚待开发。文件校验只检查已指定的遮挡区域，用户仍需核对有无漏遮。
+
+## 本地启动
+
+使用 Node.js 24 和 npm。首次克隆后进入仓库根目录，执行以下命令。
+
+```sh
+npm ci
+npm run dev
+```
+
+打开终端显示的本地地址，默认端口为 5173。开发服务只监听本机，端口被占用时以终端输出为准。
+
+| 入口 | 可以怎样试用 |
+| --- | --- |
+| [截图处理](http://127.0.0.1:5173/) | 在示例上勾选字段或手动画框，点击预览，再确认下载。导入自己的图片后直接拖动画框 |
+| [模拟售后](http://127.0.0.1:5173/demo/after-sales) | 选择示例订单或本地图片，处理后确认副本，检查附件并模拟提交。取消不会替换原附件 |
+
+执行 `npm test` 检查 TypeScript 和 Vue 组件类型并运行测试。执行 `npm run build` 构建到 `dist/`，再用 `npm run preview` 预览构建结果。运行测试无需联网。安装依赖后，本地页面无需联网。
+
+## 四个人分别改哪些代码
+
+| 负责人 | 维护目录 | 建议的第一份 PR | 后续负责 |
+| --- | --- | --- | --- |
+| A · `Jdeciderz23` | [app](src/app/index.ts)、[host](src/host/index.ts) | 在解码前检查图像尺寸预算，为换图、移动端和错误恢复补充交互 | 整体视觉设计与公共样式、独立页、预览与确认按钮、模拟售后页、弹窗、附件栏和单独提交 |
+| B · `kinosakuraxuan` | [editor](src/editor/index.ts) | `Editor.vue` 可增删、移动、缩放遮挡框。画布显示比例改变后，同一遮挡框对应的原图区域不变 | 触控、撤销重做、建议面板、字段编辑、卡片布局和模式切换 |
+| C · `lzndXJ` | [ocr](src/ocr/index.ts)、[rules](src/rules/index.ts) | 新增本地识别适配器，输出带坐标的号码、地址等候选。使用虚构样例验证定位不可靠时提示复核、失败可继续手动编辑 | OCR、重复字段关联、敏感字段表达、来源修正与跨模式保护 |
+| D · `zqjiejie` | [output](src/output/index.ts) | 增补透明背景、超宽图、边缘和重叠遮挡的真实图片回归测试，验证预览和导出文件一致 | 信息卡成图、实际文件校验、预览版本、下载函数及失败重试 |
+
+**界面分工**由 A 统一页面布局和样式，B 设计编辑器交互并展示识别状态、建议和核对提示。C 只负责识别与规则的 TypeScript 逻辑及测试，向界面提供字段、坐标、建议和可输出内容，无需编写 Vue 组件或 CSS。
+
+四人平级，各自维护本模块的实现和测试。可直接对照[手动编辑示例](tests/manual-flow.ts)，用[模拟数据](tests/fixtures.ts)替代尚未完成的模块。新增文件放在对应目录，外部只从模块的 `index.ts` 引用。修改共享数据时，在同一份 PR 中更新受影响的调用和测试，优先请使用该接口的成员审核。
+
+## 目录与依赖
+
+```text
+project/
+├─ src/
+│  ├─ contracts/   共享数据类型，四人共同维护
+│  ├─ app/         A  两个入口共用的会话和页面
+│  ├─ host/        A  对外的 open 接口和模拟售后业务
+│  ├─ editor/      B  编辑器视图、交互与历史
+│  ├─ ocr/         C  从本地图片提取文字、字段和位置
+│  ├─ rules/       C  把用途、字段与明确选择转换成允许输出的内容
+│  └─ output/      D  文件生成、校验和交付
+├─ tests/             公共接口示例和跨模块测试
+├─ public/            本地静态资源
+├─ AGENTS.md          AI 协作与提交前检查
+├─ vite.config.ts     Vue 构建和本地开发配置
+├─ package.json       依赖与检查命令
+├─ package-lock.json  锁定依赖版本
+└─ tsconfig.json      TypeScript 严格检查配置
+```
+
+[公共类型](src/contracts/index.ts) 只描述数据。[路由](src/main.ts) 装配独立页和售后页。两个页面复用 [Workspace](src/app/Workspace.vue)，由 `createSession` 接入 B、C、D。当前开发入口包括 [Editor.vue](src/editor/Editor.vue)、[模拟识别](src/ocr/demo.ts)、[用途规则](src/rules/basic.ts) 和 [PNG 生成](src/output/png.ts)。`tests/fixtures.ts` 中的文件仅用于接口测试，与网页示例分离。
+
+## 接口怎么接
+
+| 交接 | 接口及约定 |
+| --- | --- |
+| 页面 → 会话 | 两个入口都调用 `readImage(file)` 得到 `SourceImage`，再调用 `createSession(image, purpose, services)`。一张图一个会话，换图前调用 `close()` |
+| 会话 ↔ 编辑器 | A 将 `session.editorProps()` 交给 B。B 触发 `update:edits` 时提交新的完整 `Edits`，A 调用 `session.update(next)`。B 触发 `preview` 时由 A 请求生成。编辑、撤销和重做都用新快照，禁止就地改动旧值 |
+| 会话 ↔ 识别 | A 在后台启动 `session.recognize()`，C 实现 `recognize(image, signal)`。用户可立即画框。结果到达后刷新编辑器数据，失败时仍可手动编辑 |
+| 规则 → 编辑器 | `suggest(context)` 提供可选建议。B 负责按钮和字段表单，用户采纳或拒绝后更新 `choices` 或 `rejectedSuggestionIds`。只有 C 解释字段和用途规则 |
+| 规则 → 输出 | `resolve(context)` 在原图模式返回追加的遮挡区域，由 A 与手动框合并。卡片模式只传允许显示的 `CardRow[]`，D 不接收整张原图或识别原文 |
+| 输出 → 页面 | D 实现 `renderAndVerify(input)`。A 调用 `session.preview()`，展示返回的 `shown.file`。用户确认时调用 `session.confirm(shown)`，立即把结果交给 D 的 `download` 或返回给宿主，禁止二次编码 |
+
+**坐标**统一按已解码原图的像素表示，左上角为原点。B 与 C 输出的矩形都要在图片范围内。若 800 像素宽的原图缩到 400 像素显示，距图左边缘 50 像素的位置对应原图的 `x = 100`。C 对定位不可靠的字段返回 `rect: null`，引导用户手动处理。
+
+**用途**取 `public_post`（公开晒单）、`recommend`（推荐朋友）、`customer_support`（联系客服）或 `custom`（自己选择）。切换用途时保留手动遮挡，先隐藏曾获准显示的字段，重新核对后再显示。B 同步清理上一用途的撤销记录。
+
+**预览**只接受当前会话最新一份文件。返回编辑时调用 `backToEdit()`。改动、重新生成、收到新的识别结果或关闭会话都会让旧预览失效。遇到 `STALE_PREVIEW` 时丢弃旧结果，用户重新预览后再确认。生成失败时保留编辑内容。
+
+## 模拟售后页
+
+A 使用 `createJustEnough(run)` 为整页创建一个实例，`run` 负责打开编辑弹窗并等到用户结束。以下是调用方示例，`selectedFile` 是用户刚选中的图片，`attachments` 是本地附件列表。
+
+```ts
+const result = await justEnough.open({
+  image: selectedFile,
+  suggestedPurpose: 'customer_support',
+})
+
+if (result.status === 'confirmed') {
+  attachments.push(result.file)
+}
+```
+
+成功只返回已确认的副本，取消和错误均无文件。第二次并发打开返回 `BUSY`，无效图片返回 `INVALID_IMAGE`，终止性处理失败返回 `PROCESSING_FAILED`。取消与失败都保留已有附件。可恢复的错误在弹窗中重试。
+
+## 首次联调与合并
+
+第一次联调用虚构订单图，依次完成选图、手动画框、生成预览、确认下载。重新打开下载文件检查遮挡，再改动画框确认旧预览不可用。识别和信息卡可单独接入。个人截图和识别记录放在已忽略的 `local-data/`，仓库测试仅用虚构样例。
+
+每人使用一个 `dev/<GitHub 账号>` 长期分支，具体对应关系见 [AGENTS.md](AGENTS.md)。首次克隆后用 `git switch dev/你的GitHub账号` 切到自己的分支。开始新任务前，在自己的分支运行 `git fetch origin` 和 `git merge origin/main` 与主分支同步。
+
+提交前运行 `npm test`、`npm run build` 并核对改动。推送个人分支，向 `main` 提 PR，说明本次完成的功能、复测步骤和限制。[主分支规则](https://github.com/lzndXJ/JustEnough/rules/29787215) 要求至少一名其他成员批准。补推代码后重新审核，建议使用 **Create a merge commit** 并保留个人分支。

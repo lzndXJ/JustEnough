@@ -1,0 +1,79 @@
+/** 四个模块共享的纯数据。不要在此导入 Vue、OCR 引擎或业务实现。 */
+export type Purpose = 'public_post' | 'recommend' | 'customer_support' | 'custom'
+export type Mode = 'original' | 'card'
+
+/** 只有输出模块能在用户确认有效预览后授予此类型。运行时仍检查文件身份。 */
+declare const confirmed: unique symbol
+export type ConfirmedFile = File & { readonly [confirmed]: true }
+
+/** A 校验后提供。宽高和后续绘制均使用同一解码方向。 */
+export interface SourceImage {
+  readonly file: File
+  readonly width: number
+  readonly height: number
+}
+
+/** 原图像素，左上为 (0, 0)，向右、下为正。缩放、滚动、设备像素比不进入此类型。 */
+export interface Rect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface MaskRegion extends Rect {
+  readonly id: string
+}
+
+export type FieldKind =
+  | 'recipient' | 'phone' | 'address' | 'order_id'
+  | 'product' | 'price' | 'date' | 'other'
+
+/** C 输出的候选。同一字段可能出现多次，位置不可靠时禁止猜测坐标。 */
+export interface Field {
+  readonly id: string
+  readonly kind: FieldKind
+  readonly value: string
+  readonly occurrences: readonly {
+    readonly id: string
+    readonly rect: Rect | null
+  }[]
+}
+
+export type Visibility = 'hidden' | 'full' | 'last_four' | 'city' | 'masked_name' | 'price_range' | 'date_only'
+
+/** 仅记录用户的明确决定。修正值后应重新选择可见范围，旧许可不沿用。 */
+export interface FieldChoice {
+  readonly fieldId: string
+  readonly visibility: Visibility
+  readonly correctedValue?: string
+}
+
+export interface Edits {
+  readonly mode: Mode
+  readonly masks: readonly MaskRegion[]
+  readonly choices: readonly FieldChoice[]
+  /** 仅控制卡片布局，字段能否展示仍由规则模块判断。 */
+  readonly cardOrder: readonly string[]
+  readonly rejectedSuggestionIds: readonly string[]
+}
+
+export interface EditContext {
+  readonly purpose: Purpose
+  readonly fields: readonly Field[]
+  readonly edits: Edits
+}
+
+export interface Suggestion {
+  readonly id: string
+  readonly fieldId: string
+  readonly action: 'hide' | 'review'
+  readonly reason: string
+}
+
+/** 卡片渲染仅使用获准的展示文本，不能让输出模块再从 OCR 原文取值。 */
+export interface CardRow {
+  readonly label: string
+  readonly text: string
+  readonly corrected: boolean
+}
