@@ -25,6 +25,8 @@ const cleaned = computed(() => clearInvalidOriginalChoices(props.edits, props.fi
 const collapsed = ref(matchMedia('(max-width: 760px) and (max-height: 620px)').matches)
 const rows = computed(() => fieldRows(props))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
+const included = computed(() => cardRows.value.filter(row => row.included).length)
+const blocked = computed(() => cardRows.value.find(row => row.blockedReason))
 const cardLabels = computed(() => new Map(cardRows.value.map(item => [item.field.id, item.visibilityLabel])))
 const areas = computed(() => canvasAreas(rows.value, props.edits))
 const pending = computed(() => rows.value.flatMap(r => r.pending))
@@ -275,13 +277,15 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         <button v-if="cleaned !== edits" type="button" class="invalid-choice"
           @click="commit(cleaned)">清除无效选择</button>
       </div>
-      <div v-if="card" class="panel-end card-note">
-        <p>信息卡暂不支持导出</p>
-        <button class="btn secondary" type="button" @click="switchMode">返回原图</button>
+      <div v-if="card && (blocked || !included)" class="panel-end card-note">
+        <p role="status">{{ blocked ? blocked.visibilityLabel + '，请核对或隐藏该项' : '请先允许展示至少一项' }}</p>
+        <button v-if="blocked" class="btn secondary" type="button" @click="editing = blocked.field.id">核对字段</button>
+        <button v-else class="btn secondary" type="button" @click="switchMode">返回原图</button>
       </div>
       <div v-else class="panel-end">
         <p v-if="message" role="status" class="feedback">{{ message }}</p>
-        <p class="summary" aria-live="polite" aria-atomic="true">将遮挡 <b>{{ count }}</b> 处</p>
+        <p v-if="card" class="summary" aria-live="polite">将展示 <b>{{ included }}</b> 项</p>
+        <p v-else class="summary" aria-live="polite" aria-atomic="true">将遮挡 <b>{{ count }}</b> 处</p>
         <slot name="progress">
           <button type="button" class="btn primary action" aria-label="预览处理结果" :disabled="busy" @click="emit('preview')">
             预览<ArrowRight />

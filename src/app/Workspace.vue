@@ -149,6 +149,12 @@ async function showPreview() {
     const code = error instanceof Error ? error.message : ''
     if (code === 'EMPTY_MASKS') {
       message.value = props.sample ? '请先勾选字段或在图上画框。' : '请先在图上拖动，框住要隐藏的内容。'
+    } else if (code === 'CARD_TOO_LARGE') {
+      message.value = '信息卡过长，请减少展示项或缩短修正内容后重新预览。'
+    } else if (code === 'DIGEST_UNAVAILABLE') {
+      message.value = '浏览器无法校验文件摘要，请通过本机地址或 HTTPS 打开页面。'
+    } else if (['REVIEW_FIELD', 'INVALID_FIELD_VALUE', 'UNSUPPORTED_VISIBILITY', 'INVALID_CARD'].includes(code)) {
+      message.value = '请检查字段内容、展示范围和手动遮挡，修正或隐藏冲突项后重新预览。'
     } else if (code === 'STALE_PREVIEW') {
       message.value = '编辑内容已更改，请重新预览。'
     } else {
@@ -228,6 +234,7 @@ onBeforeUnmount(() => {
     </template>
   </Editor>
   <CopyPreview v-if="preview" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
-    :pending="pending" :review="review" :retained="retained" :manual="!rows.length" @locate="locate"
+    :card="state.edits.mode === 'card'" :pending="pending" :review="review" :retained="retained"
+    :manual="!rows.length" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
 </template>
