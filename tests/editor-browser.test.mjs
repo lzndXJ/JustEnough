@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { after, before, describe, test } from 'node:test'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+const executablePath = process.env.CHROMIUM_PATH || [
+  chromium.executablePath(),
+  ...(process.platform === 'win32' ? [
+    process.env['ProgramFiles(x86)'] + '/Microsoft/Edge/Application/msedge.exe',
+    process.env.ProgramFiles + '/Google/Chrome/Application/chrome.exe',
+    process.env.LOCALAPPDATA + '/Google/Chrome/Application/chrome.exe',
+  ] : []),
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(existsSync)
+
+describe('浏览器编辑器交互回归', {
+  skip: !executablePath && '未找到浏览器，请设置 CHROMIUM_PATH 或运行 npx playwright-core install chromium',
+}, () => {
+  let browser, server
+
+  before(async () => {
+    browser = await chromium.launch({ executablePath })
+    server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+    await server.listen()
+  })
+
+  after(async () => {
+    await Promise.all([browser?.close(), server?.close()])
+  })
+
+  async function openPage(t, path = '/') {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    t.after(() => page.close())
+    page.setDefaultTimeout(15_000)
+    await page.goto(new URL(path, server.resolvedUrls.local[0]).href)
+    return page
+  }
+
+  test('单击缩放手柄中心不改变矩形、不增加撤销记录，拖动手柄时对边固定', async t => {
+    const page = await openPage(t)
+    const picture = page.locator('.picture')
+    await picture.locator('img').waitFor({ state: 'visible' })
+    const picBox = await picture.boundingBox()
+    assert.ok(picBox && picBox.width > 0 && picBox.height > 0)
+
+    // 在画布上拖出一个手动遮挡框（约占画布 40% × 20%）
+    const startX = picBox.x + picBox.width * 0.2
+    const startY = picBox.y + picBox.height * 0.2
+    const endX = picBox.x + picBox.width * 0.6
+    const endY = picBox.y + picBox.height * 0.4
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(endX, endY, { steps: 5 })
+    await page.mouse.up()
+
+    const mask = page.locator('[data-mask-id="manual-1"]')
+    await mask.waitFor({ state: 'visible' })
+    const initialStyle = await mask.getAttribute('style')
+    const initialBox = await mask.boundingBox()
+    assert.ok(initialStyle && initialBox)
+
+    // 单击右下角手柄中心，不移动鼠标直接松开
+    const seHandle = mask.locator('[data-handle="se"]')
+    const seBox = await seHandle.boundingBox()
+    assert.ok(seBox)
+    await page.mouse.move(seBox.x + seBox.width / 2, seBox.y + seBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.up()
+
+    // 1. 矩形百分比样式与渲染边界完全不变
+    const afterClickStyle = await mask.getAttribute('style')
+    const afterClickBox = await mask.boundingBox()
+    assert.equal(afterClickStyle, initialStyle)
+    assert.deepEqual(afterClickBox, initialBox)
+
+    // 2. 未增加多余撤销记录：点击一次「撤销」即可直接撤掉刚画的框，随后撤销按钮重新禁用
+    const undoBtn = page.getByRole('button', { name: '撤销', exact: true })
+    const redoBtn = page.getByRole('button', { name: '重做', exact: true })
+    await undoBtn.click()
+    assert.equal(await mask.count(), 0)
+    assert.equal(await undoBtn.isDisabled(), true)
+
+    // 重做恢复该遮挡框并重新选中
+    await redoBtn.click()
+    await mask.click()
+
+    // 3. 拖动右下角手柄放大时，左上对边（left、top）严格固定不变
+    const seAfterRedo = await mask.locator('[data-handle="se"]').boundingBox()
+    assert.ok(seAfterRedo)
+    await page.mouse.move(seAfterRedo.x + seAfterRedo.width / 2, seAfterRedo.y + seAfterRedo.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(
+      seAfterRedo.x + seAfterRedo.width / 2 + 40,
+      seAfterRedo.y + seAfterRedo.height / 2 + 30,
+      { steps: 5 },
+    )
+    await page.mouse.up()
+
+    const afterSeDragBox = await mask.boundingBox()
+    assert.ok(afterSeDragBox)
+    assert.ok(Math.abs(afterSeDragBox.x - initialBox.x) < 0.5, '拖动右下角时左边界应固定')
+    assert.ok(Math.abs(afterSeDragBox.y - initialBox.y) < 0.5, '拖动右下角时上边界应固定')
+    assert.ok(afterSeDragBox.width > initialBox.width + 30)
+    assert.ok(afterSeDragBox.height > initialBox.height + 20)
+
+    // 4. 拖动左上角手柄缩小时，右下对边（right、bottom）严格固定不变
+    const fixedRight = afterSeDragBox.x + afterSeDragBox.width
+    const fixedBottom = afterSeDragBox.y + afterSeDragBox.height
+    const nwBox = await mask.locator('[data-handle="nw"]').boundingBox()
+    assert.ok(nwBox)
+    await page.mouse.move(nwBox.x + nwBox.width / 2, nwBox.y + nwBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(nwBox.x + nwBox.width / 2 + 25, nwBox.y + nwBox.height / 2 + 20, { steps: 5 })
+    await page.mouse.up()
+
+    const afterNwDragBox = await mask.boundingBox()
+    assert.ok(afterNwDragBox)
+    assert.ok(Math.abs(afterNwDragBox.x + afterNwDragBox.width - fixedRight) < 0.8, '拖动左上角时右边界应固定')
+    assert.ok(Math.abs(afterNwDragBox.y + afterNwDragBox.height - fixedBottom) < 0.8, '拖动左上角时下边界应固定')
+  })
+})
