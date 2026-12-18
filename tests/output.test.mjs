@@ -3,8 +3,9 @@ import { hash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { after, before, describe, test } from 'node:test'
-import { chromium } from 'playwright-core'
+import { chromium, firefox, webkit } from 'playwright-core'
 import { createServer } from 'vite'
+import { checkPng } from '../src/output/structure.ts'
 
 const executablePath = process.env.CHROMIUM_PATH || [
   chromium.executablePath(),
@@ -103,13 +104,17 @@ async function imageHash(image) {
   return Buffer.from(bytes).toString('hex')
 }
 
-describe('浏览器 PNG 输出', {
-  skip: !executablePath && '未找到浏览器，请设置 CHROMIUM_PATH 或运行 npx playwright-core install chromium',
-}, () => {
+for (const engine of [chromium, firefox, webkit]) {
+  const path = engine === chromium ? executablePath : engine.executablePath()
+  const skip = (!path || !existsSync(path)) && '请运行 npx playwright-core install ' + engine.name()
+  describe(engine.name() + ' PNG 输出', { skip }, () => outputTests(engine, path))
+}
+
+function outputTests(engine, browserPath) {
   let browser, server
 
   before(async () => {
-    browser = await chromium.launch({ executablePath })
+    browser = await engine.launch({ executablePath: browserPath })
     server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
     await server.listen()
   })
@@ -135,14 +140,14 @@ describe('浏览器 PNG 输出', {
       ])
       assert.equal(download.suggestedFilename(), 'JustEnough.png')
       const bytes = await readFile(await download.path())
-      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      checkPng(Uint8Array.from(bytes).buffer, fixture.expected[0].length, fixture.expected.length)
       assert.deepEqual(bytes, Buffer.from(preview))
     })
   }
 
   test('编码后的遮挡区有透明像素时拒绝交付，不能透出旧画布上的黑框', async t => {
     const page = await openPage(t)
-    await assert.rejects(page.evaluate(async () => {
+    const failure = await page.evaluate(async () => {
       const { encodePng, renderAndVerify } = await import('/src/output/index.ts')
       const canvas = document.createElement('canvas')
       canvas.width = 2
@@ -164,10 +169,13 @@ describe('浏览器 PNG 输出', {
           mode: 'original', source: { file, width: 2, height: 1 },
           masks: [{ x: 0, y: 0, width: 2, height: 1 }],
         })
+      } catch (error) {
+        return error.message
       } finally {
         HTMLCanvasElement.prototype.toBlob = original
       }
-    }), /MASK_FAILED/)
+    })
+    assert.equal(failure, 'MASK_FAILED')
   })
 
   test('信息卡按授权顺序完整换行，单独标记修正行和凭证性质', async t => {
@@ -342,10 +350,14 @@ describe('浏览器 PNG 输出', {
     await button('确认并下载').click()
     await page.getByText(/重新预览/).waitFor()
     await button('预览处理结果').click()
-    assert.equal(await imageHash(page.getByAltText('即将交付的处理副本')), digest)
+    const preview = page.getByAltText('即将交付的处理副本')
+    assert.equal(await imageHash(preview), digest)
+    const [width, height] = await preview.evaluate(img => [img.naturalWidth, img.naturalHeight])
     const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
     assert.equal(download.suggestedFilename(), 'JustEnough-card.png')
-    assert.equal(hash('sha256', await readFile(await download.path())), digest)
+    const bytes = await readFile(await download.path())
+    checkPng(Uint8Array.from(bytes).buffer, width, height)
+    assert.equal(hash('sha256', bytes), digest)
   })
 
   test('模拟售后返回编辑不产生附件，确认后附件与尾号卡预览一致', async t => {
@@ -468,4 +480,4 @@ describe('浏览器 PNG 输出', {
     await page.reload()
     assert.deepEqual(prompts, ['beforeunload'])
   })
-})
+}

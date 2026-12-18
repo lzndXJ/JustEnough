@@ -35,7 +35,7 @@ npm run dev
 
 执行 `npm test` 检查 TypeScript 和 Vue 组件类型并运行测试。执行 `npm run build` 构建到 `dist/`，再用 `npm run preview` 预览构建结果。运行测试无需联网。安装依赖后，本地页面无需联网。
 
-其中 [PNG 输出回归测试](tests/output.test.mjs) 会通过 `playwright-core` 启动本机 Chromium、Edge 或 Chrome，使用虚构图片检查遮挡像素、实际下载和售后附件。未找到浏览器时，`npm test` 会标明跳过该组。可将 `CHROMIUM_PATH` 设为浏览器可执行文件的完整路径，或联网执行一次 `npx playwright-core install chromium`。随后可单独运行 `node --test tests/output.test.mjs`，无需手动启动开发服务。
+[PNG 输出回归测试](tests/output.test.mjs) 在 Chromium、Firefox 和 WebKit 上分别检查原图与信息卡的预览、实际下载和售后附件。首次完整复测请联网执行一次 `npx playwright-core install chromium firefox webkit`。已有 Edge 或 Chrome 可用作 Chromium，也可通过 `CHROMIUM_PATH` 指定路径。缺少某个引擎时，`npm test` 会标明跳过对应组。单独运行 `node --test tests/output.test.mjs` 时无需手动启动开发服务。
 
 [编辑交互测试](tests/editor-ui.test.mjs) 同样使用本地浏览器。[字段状态测试](tests/field-state.test.mjs) 用虚构的多位置字段检查权限、手动框、用途切换和重新识别。[编辑器回归](tests/editor-browser.test.mjs) 覆盖手柄位移、弹窗快捷键、无效选择和跨模式撤权。编辑器复用 B 的[坐标](src/editor/masks.ts)、[历史](src/editor/history.ts)、[字段](src/editor/fields.ts)与[卡片](src/editor/card.ts)模块，每次变更只向会话提交一份 `Edits` 快照。
 
@@ -44,7 +44,7 @@ npm run dev
 在示例上选择「信息卡」→「手机号码」→「仅留后四位」，再点「预览」。卡片应只列出 `*******0268`。选择其他展示项后可以调整顺序。空卡片需要先授权，遇到冲突可点「核对字段」修改或隐藏相应内容。确认后，独立页下载 `JustEnough-card.png`，售后页将同一份已确认的卡片加入附件栏。
 
 - [卡片排版](src/output/card.ts) 按规则返回的行顺序绘制，逐项标注「人工修正」，并注明「信息整理，非正式凭证」。宽度为 960 像素，长内容自动换行，高度超过 12,000 像素时需减少展示内容。不会自动截断文字或改用原图。
-- [PNG 校验](src/output/png.ts) 检查最终文件的签名、尺寸、块顺序、CRC 和结尾，仅接受单帧 8 位 RGB/RGBA、可选 sRGB 色彩标记。重新解码后逐像素比对绘制结果，另查每个遮挡框是否为不透明纯黑。异常时保留编辑，可重新预览。
+- [PNG 校验](src/output/png.ts) 在 sRGB 画布绘制，先检查编码器生成的块及 CRC，再移除 Firefox 的 `deBG` 和 WebKit 的 `sBIT`、`iCCP`。最终文件仅允许单帧 8 位 RGB/RGBA 和可选 sRGB 标记。校验文件签名、尺寸、块顺序、CRC 和结尾后，重新解码同一份文件，逐像素比对绘制结果并核对遮挡区为不透明纯黑。异常时保留编辑，可重新预览。
 - [预览与下载](src/output/index.ts) 通过 Web Crypto 计算 `Preview.sha256`，需使用本机地址或 HTTPS。摘要只在内存中用于核对文件字节。即使摘要相同，也只有当前预览对象能确认一次。确认后直接下载或交还宿主，不再编码。浏览器只能报告是否发起下载，无法判断文件是否已保存。若启动失败，请检查下载设置后重新预览并确认。
 
 执行 `node --test tests/output*.test.mjs` 可单独运行文件结构、过期请求、下载重试和两个入口的输出测试。

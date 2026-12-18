@@ -1,7 +1,7 @@
 import type { Rect, SourceImage } from '../contracts/index.ts'
 import type { RenderAndVerify } from './index.ts'
 import { drawCard } from './card.ts'
-import { checkPng } from './structure.ts'
+import { normalizeCanvasPng } from './structure.ts'
 
 function bounds(rect: Rect, width: number, height: number): Rect {
   const { x, y, width: w, height: h } = rect
@@ -73,7 +73,7 @@ function verifyPixels(ctx: CanvasRenderingContext2D, copy: ImageBitmap, masks: r
 export const renderAndVerify: RenderAndVerify = async (input, signal) => {
   signal?.throwIfAborted()
   const canvas = document.createElement('canvas')
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
   if (!ctx) throw new Error('NO_CANVAS')
   try {
     let masks: readonly Rect[] = []
@@ -82,11 +82,10 @@ export const renderAndVerify: RenderAndVerify = async (input, signal) => {
     else throw new Error('UNSUPPORTED_MODE')
 
     signal?.throwIfAborted()
-    const output = await encodePng(canvas, input.mode === 'card' ? 'JustEnough-card.png' : 'JustEnough.png')
+    const encoded = await encodePng(canvas, input.mode === 'card' ? 'JustEnough-card.png' : 'JustEnough.png')
     signal?.throwIfAborted()
-    const bytes = await output.arrayBuffer()
+    const output = await normalizeCanvasPng(encoded, canvas.width, canvas.height, signal)
     signal?.throwIfAborted()
-    checkPng(bytes, canvas.width, canvas.height)
     const copy = await createImageBitmap(output)
     try {
       signal?.throwIfAborted()
