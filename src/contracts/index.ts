@@ -34,6 +34,10 @@ export interface Field {
   readonly id: string
   readonly kind: FieldKind
   readonly value: string
+  /** 只能确定姓名所在区域时 value 为空，不用猜测的文字生成信息卡。 */
+  readonly positionOnly?: 'name' | 'maskedName'
+  /** 同值合并后保留各处识别出的标准金额或时间名称。 */
+  readonly labels?: readonly string[]
   readonly occurrences: readonly {
     readonly id: string
     readonly rect: Rect | null

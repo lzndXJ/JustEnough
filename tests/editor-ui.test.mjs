@@ -28,7 +28,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     page.setDefaultTimeout(6000)
     await page.goto(new URL(embedded ? '/demo/after-sales' : '/', server.resolvedUrls.local[0]).href)
     if (embedded) await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
-    await page.getByRole('button', { name: '遮挡 收件人', exact: true }).waitFor()
+    await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).waitFor()
     return page
   }
 
@@ -60,7 +60,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     })
     const mark = await readMark()
     assert.deepEqual(mark, ['rgba(0, 0, 0, 0)', 'solid', 'rgb(22, 133, 84)'])
-    assert.equal(await page.locator('.guide').first().evaluate(el => getComputedStyle(el).borderStyle), 'dashed')
+    assert.equal(await page.locator('.guide').count(), 0)
 
     const bytes = await page.locator('.picture img').evaluate(async img => {
       const response = await fetch(img.src)
@@ -101,14 +101,16 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
 
   for (const embedded of [false, true]) {
     const entry = embedded ? '售后弹窗' : '独立页'
-    await t.test(entry + '切换焦点后只操作当前框，聚焦建议时不误删', async t => {
+    await t.test(entry + '切换焦点后只操作当前框，聚焦收件人时不误删手机号', async t => {
       const page = await open(t, false, embedded)
       const phone = page.getByRole('button', { name: '选中遮挡框 手机号码' })
       const address = page.getByRole('button', { name: '选中遮挡框 收货地址' })
       await phone.click()
       await page.keyboard.press('Shift+Tab')
       await page.keyboard.press('Backspace')
-      assert.ok(await page.getByRole('button', { name: '撤销' }).isDisabled())
+      assert.equal(await phone.count(), 1)
+      assert.equal(await page.getByRole('button', { name: '选中遮挡框 收件人' }).count(), 0)
+      await page.keyboard.press('Control+z')
       await phone.click()
       await page.keyboard.press('Tab')
       assert.ok(await address.evaluate(el => el === document.activeElement))
@@ -150,7 +152,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
       await touch('touchEnd')
       assert.ok((await page.locator('.picture').boundingBox()).width > image.width, '双指拉开仍可缩放')
       assert.equal(await phone.getAttribute('style'), initial)
-      assert.equal(await page.locator('.picture .mask').count(), 2)
+      assert.equal(await page.locator('.picture .mask').count(), embedded ? 3 : 4)
       assert.ok(await page.getByRole('button', { name: '撤销' }).isDisabled())
       await checkMaskedPreview(page, 316, 586, 250, 60)
     })
@@ -182,35 +184,36 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     }
   })
 
-  await t.test('单击建议遮挡，单击遮挡框只选中，取消和撤销会同步回字段', async t => {
+  await t.test('自动勾选遮挡，单击遮挡框只选中，取消和撤销会同步回字段', async t => {
     const page = await open(t)
     const field = page.getByRole('checkbox', { name: /收件人/ })
     await field.hover()
-    assert.equal(await page.locator('.guide.is-linked').count(), 1)
-    await page.getByRole('button', { name: '遮挡 收件人', exact: true }).click()
+    assert.equal(await page.locator('.mask.is-linked').count(), 1)
     assert.ok(await field.isChecked())
     await page.getByRole('button', { name: '选中遮挡框 收件人' }).click()
-    assert.equal(await page.locator('.mask').count(), 3)
+    assert.equal(await page.locator('.mask').count(), 4)
     await page.getByRole('button', { name: '取消遮挡', exact: true }).click()
     assert.equal(await field.isChecked(), false)
     await page.keyboard.press('Control+z')
     assert.ok(await field.isChecked())
   })
 
-  await t.test('同一用途下批量操作跳过明确保留的字段，预览仍可定位未处理字段', async t => {
+  await t.test('按用途自动勾选，手动重选的字段不会随自动勾选一起清除', async t => {
     const page = await open(t)
-    await page.getByRole('checkbox', { name: /收件人/ }).hover()
-    await page.getByRole('button', { name: '保留收件人' }).click()
-    await page.locator('.apply').click()
+    const order = page.getByRole('checkbox', { name: /订单编号/ })
+    assert.equal(await page.locator('.apply, .purpose-advice').count(), 0)
+    assert.equal(await page.locator('.mask').count(), 4)
+    await page.getByRole('radio', { name: '联系客服' }).check()
+    assert.equal(await order.isChecked(), false)
     assert.equal(await page.locator('.mask').count(), 3)
-    await page.keyboard.press('Control+z')
-    await page.getByRole('button', { name: '预览处理结果' }).click()
-    const dialog = page.getByRole('dialog')
-    await dialog.getByText('已按你的选择保留收件人。').waitFor()
-    await page.keyboard.press('Backspace')
-    await dialog.getByRole('button', { name: '订单编号' }).click()
-    assert.equal(await page.locator('.guide.is-linked').count(), 1)
-    assert.equal(await page.locator('.mask').count(), 2)
+    await page.getByRole('radio', { name: '公开晒单' }).check()
+    await order.click()
+    assert.equal(await order.isChecked(), false)
+    await order.click()
+    await page.getByRole('radio', { name: '自己选择' }).check()
+    assert.equal(await page.locator('.mask').count(), 1)
+    assert.ok(await order.isChecked())
+    await checkMaskedPreview(page, 316, 774, 312, 60)
   })
 
   await t.test('联系客服取消勾选订单号后改为公开晒单，旧许可不能撤销恢复，预览完整遮黑', async t => {
@@ -223,7 +226,6 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     await page.getByRole('radio', { name: '公开晒单' }).check()
     assert.ok(await page.getByRole('button', { name: '撤销' }).isDisabled())
     await page.keyboard.press('Control+z')
-    await page.locator('.apply').click()
     assert.ok(await order.isChecked())
     await checkMaskedPreview(page, 316, 774, 312, 60)
   })
@@ -248,13 +250,13 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     const footer = await page.locator('.panel-end').boundingBox()
     const last = await page.getByRole('checkbox', { name: /订单编号/ }).boundingBox()
     assert.ok(last.y + last.height <= footer.y && footer.y + footer.height <= 667)
-    await page.getByRole('button', { name: '遮挡 收件人', exact: true }).tap()
-    assert.equal(await page.locator('.mask').count(), 3)
+    await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).tap()
+    assert.equal(await page.locator('.mask').count(), 4)
     await page.locator('.compare').focus()
     await page.keyboard.down('Space')
     assert.equal(await page.locator('.mask').count(), 0)
     await page.keyboard.up('Space')
-    assert.equal(await page.locator('.mask').count(), 3)
+    assert.equal(await page.locator('.mask').count(), 4)
   })
 
   await t.test('手机修正后需重新授权，调整卡片顺序可撤销，切回原图后清空历史', async t => {

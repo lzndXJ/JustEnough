@@ -9,6 +9,7 @@ import type {
   Visibility,
 } from '../contracts/index.ts'
 import { getFieldMasks, visibilityOptions } from '../rules/index.ts'
+import { fieldTitle } from '../fieldLabels.ts'
 import type { EditorProps } from './index.ts'
 
 /** 字段种类的中文展示标签。 */
@@ -18,9 +19,14 @@ export const FIELD_KIND_LABELS: Readonly<Record<FieldKind, string>> = {
   address: '收货地址',
   order_id: '订单编号',
   product: '商品名称',
-  price: '金额价格',
-  date: '时间日期',
+  price: '金额',
+  date: '日期与时间',
   other: '其他字段',
+}
+
+export function fieldLabel(field: Field) {
+  if (field.positionOnly) return field.positionOnly === 'maskedName' ? '疑似打码姓名' : '疑似收件人'
+  return fieldTitle(field, FIELD_KIND_LABELS[field.kind])
 }
 
 /** 可见范围枚举的中文展示标签。 */

@@ -83,10 +83,9 @@
   align-items: center;
   gap: var(--space-2);
   min-height: 44px;
-  margin: var(--space-8) 0 var(--space-2);
+  margin: var(--space-4) 0 var(--space-2);
 }
-.purpose-change + .field-head { margin-top: var(--space-4); }
-.apply, .keep {
+.keep {
   min-height: 44px;
   min-width: 44px;
   white-space: nowrap;
@@ -95,21 +94,13 @@
   border-radius: var(--small-radius);
   color: var(--body);
 }
-.apply {
-  margin-left: auto;
-  padding-inline: var(--space-2);
-  color: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: var(--edge);
-  text-underline-offset: 4px;
-}
-.apply:hover, .apply:focus-visible { background: var(--hover); text-decoration-color: currentColor; }
 .keep:hover, .keep:focus-visible { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 .options { gap: 6px; }
 .field-row { min-height: 48px; }
 .field-row.is-linked { background: var(--selected); }
 .option {
   flex: 1;
+  min-width: 0;
   align-self: stretch;
   justify-content: flex-start;
   padding-inline: var(--space-3);
@@ -121,6 +112,17 @@
 .tick { border-radius: 4px; display: grid; place-items: center; }
 .tick svg { width: 14px; height: 14px; stroke-width: 2.5; }
 .is-checked .tick { border-color: var(--action); background: var(--action); color: var(--action-ink); }
+.field-copy { display: grid; min-width: 0; gap: 2px; padding-block: 6px; overflow-wrap: anywhere; }
+.field-detail, .invalid-notice {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--body);
+}
+.field-detail { font-variant-numeric: tabular-nums; }
+.option:disabled { opacity: 1; color: var(--muted); }
+.option:disabled .tick { opacity: .45; cursor: not-allowed; }
+.invalid-notice { grid-column: 1 / -1; padding-inline: var(--space-3); }
 .field-state { font-size: var(--text-label); color: var(--body); font-weight: 400; }
 .field-state.badge { color: var(--muted); }
 @media (hover: hover) and (pointer: fine) and (min-width: 881px) {
@@ -229,7 +231,7 @@
     font-weight: 500;
   }
   .purpose-compact svg { position: absolute; right: 4px; pointer-events: none; }
-  .field-head, .purpose-change + .field-head {
+  .field-head {
     grid-area: 1 / 2;
     margin: 0;
     flex-wrap: wrap;
@@ -238,7 +240,6 @@
   }
   .collapse-fields { display: flex; min-height: 44px; gap: 2px; font-weight: 600; }
   .collapse-fields[aria-expanded="true"] svg { rotate: 180deg; }
-  .apply { padding-inline: 4px; }
   .options {
     margin-top: 8px;
     grid-column: 1/-1;
@@ -251,7 +252,8 @@
   .collapsed .options { display: none; }
   .field-row { min-height: 44px; }
   .option { gap: 6px; padding-inline: 6px; flex-wrap: wrap; align-content: center; }
-  .field-row:has([aria-checked="mixed"]) { grid-column: 1/-1; }
+  .field-row:has([aria-checked="mixed"], .field-detail) { grid-column: 1/-1; }
+  .field-row:has(.field-detail) .option { flex-wrap: nowrap; }
   .field-row:has(.badge) .option { padding-right: 0; }
   .field-state.badge { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .field-row:has(.badge) .keep {
@@ -291,7 +293,7 @@
 @media (max-width: 374px) {
   .panel-controls { column-gap: 6px; padding-inline: 6px; }
   .field-head { gap: 2px; }
-  .purpose-change, .collapse-fields, .purpose-compact, .apply, .keep, .option { font-size: var(--text-sm); }
+  .purpose-change, .collapse-fields, .purpose-compact, .keep, .option { font-size: var(--text-sm); }
   .option { padding-inline: 4px; gap: 4px; }
   .field-state:not(.badge) { font-size: 0.6875rem; }
   .purpose-compact select { padding-left: 6px; }

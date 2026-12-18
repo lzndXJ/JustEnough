@@ -41,7 +41,7 @@ describe('浏览器编辑器交互回归', {
   test('单击缩放手柄中心不改变矩形、不增加撤销记录，拖动手柄时对边固定', async t => {
     const page = await openPage(t)
     const picture = page.locator('.picture')
-    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.picture .mask').first().waitFor()
     const picBox = await picture.boundingBox()
     assert.ok(picBox && picBox.width > 0 && picBox.height > 0)
 
@@ -126,7 +126,7 @@ describe('浏览器编辑器交互回归', {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
     t.after(() => page.close())
     await page.goto(server.resolvedUrls.local[0])
-    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.picture .mask').first().waitFor()
     await page.locator('.draw-tool').tap()
     const box = await page.locator('.picture').boundingBox()
     const client = await page.context().newCDPSession(page)
@@ -161,7 +161,7 @@ describe('浏览器编辑器交互回归', {
     // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
     const page = await openPage(t, '/')
     const picture = page.locator('.picture')
-    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.picture .mask').first().waitFor()
     const box = await picture.boundingBox()
     assert.ok(box)
 
@@ -197,7 +197,7 @@ describe('浏览器编辑器交互回归', {
     const servicePage = await openPage(t, '/demo/after-sales')
     await servicePage.getByRole('button', { name: '使用示例订单', exact: true }).click()
     const dialogPicture = servicePage.locator('dialog.embedded .picture')
-    await dialogPicture.locator('.guide').first().waitFor()
+    await dialogPicture.locator('.mask').first().waitFor()
     const dlgBox = await dialogPicture.boundingBox()
     assert.ok(dlgBox)
 
@@ -312,7 +312,9 @@ describe('浏览器编辑器交互回归', {
 
     const harness = page.locator('#unlocated-harness')
     const checkbox = harness.locator('[data-field="phone"] [role="checkbox"]')
-    assert.equal(await checkbox.getAttribute('aria-checked'), 'false', '缺坐标字段绝不能标成已遮挡')
+    assert.equal(await checkbox.count(), 0)
+    assert.equal(await harness.locator('[data-area-id^="spot:"]').count(), 0)
+    assert.match(await harness.locator('.manual').innerText(), /手动框选/)
 
     // 手动补画一个遮挡框
     const pic = harness.locator('.picture')
@@ -336,10 +338,7 @@ describe('浏览器编辑器交互回归', {
     await harness.getByRole('button', { name: '清除无效选择', exact: true }).click()
     assert.equal(await harness.locator('[data-area-id="manual-1"]').count(), 1, '清除无效选择不得丢失手动框')
 
-    // 尝试再次点击该缺坐标字段的快捷勾选（处于 aria-disabled 状态），强制点击也不得写入 hidden
-    assert.equal(await checkbox.isDisabled(), true)
-    await checkbox.click({ force: true })
-    assert.equal(await checkbox.getAttribute('aria-checked'), 'false')
+    assert.equal(await checkbox.count(), 0, '清除无效选择后仍不展示无法定位的字段')
 
     await harness.getByRole('button', { name: '预览处理结果' }).click()
     await page.waitForFunction(() => document.querySelector('#preview-result')?.textContent === 'OK')

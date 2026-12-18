@@ -18,4 +18,5 @@ export type EditorEmits = {
   preview: []
 }
 
+export { acceptSuggestions } from './fields.ts'
 export { fieldRows } from './fieldState.ts'
