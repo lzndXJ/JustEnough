@@ -89,14 +89,16 @@ export function checkCardText(kind: FieldKind, raw: string, visibility: Visibili
 }
 
 type CardReview = { row: CardRow } | {
-  issue: FormatError | 'MISSING_POSITION' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
+  issue: FormatError | 'MISSING_POSITION' | 'TEXT_REVIEW' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
 }
 
 function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
-  const corrected = choice.correctedValue !== undefined
+  const checked = choice.correctedValue !== undefined
+  const corrected = checked && choice.correctedValue !== field.value
   const rects = getFieldMasks(field)
   // 定位缺失时仅可在无手动框时使用明确修正值。
-  if (!rects && (!corrected || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
+  if (!rects && (!checked || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
+  if (field.needsTextReview && choice.visibility === 'full' && !checked) return { issue: 'TEXT_REVIEW' }
   if (rects?.some(rect => edits.masks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
   const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
   if (result.issue) return { issue: result.issue }

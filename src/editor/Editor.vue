@@ -7,7 +7,7 @@ import CanvasBoard from './CanvasBoard.vue'
 import { canvasAreas, chooseFields, editArea, fieldRows, keepVisible, type FieldRow } from './fieldState.ts'
 import CardLayout from './CardLayout.vue'
 import FieldDialog from './FieldDialog.vue'
-import { clearInvalidOriginalChoices, getFieldMasks, setFieldVisibility } from './fields.ts'
+import { clearInvalidOriginalChoices, getFieldMasks, manualReviewNotice, setFieldVisibility } from './fields.ts'
 import { buildCardLayoutItems, setEditorMode } from './card.ts'
 import { createHistory, isEditableTarget, matchHistoryShortcut, pushHistory, redoHistory, undoHistory } from './history.ts'
 import { addMask } from './masks.ts'
@@ -24,6 +24,7 @@ const card = computed(() => props.edits.mode === 'card')
 const cleaned = computed(() => clearInvalidOriginalChoices(props.edits, props.fields))
 const collapsed = ref(matchMedia('(max-width: 760px) and (max-height: 620px)').matches)
 const visibleFields = computed(() => card.value ? props.fields : props.fields.filter(field => getFieldMasks(field) !== null))
+const manualNotice = computed(() => manualReviewNotice(props.fields))
 const rows = computed(() => fieldRows({ fields: visibleFields.value, edits: props.edits, suggestions: props.suggestions }))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
 const included = computed(() => cardRows.value.filter(row => row.included).length)
@@ -240,6 +241,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
             <button class="icon edit-fields" type="button" aria-label="编辑字段" title="编辑字段"
               @click="editing = rows[0]?.id"><Pencil /></button>
           </div>
+          <p v-if="manualNotice" class="invalid-notice" role="status">{{ manualNotice }}</p>
           <div v-if="cleaned !== edits" class="invalid-notice">
             <p>有些勾选项无法自动遮挡。请清除无效选择，再手动框选。已画的框会保留。</p>
             <button type="button" class="invalid-choice" @click="commit(cleaned)">清除无效选择</button>
@@ -271,6 +273,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
       </div>
       <div v-else class="manual">
         <p v-if="recognition === 'loading'">正在检查图片，仍可手动框选</p>
+        <p v-else-if="manualNotice" role="status">{{ manualNotice }}</p>
         <p v-else-if="selected">拖动边缘调整大小</p>
         <p v-else-if="recognition === 'unavailable'">识别不可用，请手动框选</p>
         <p v-else-if="recognition === 'ready'">未识别到字段，请手动框选</p>

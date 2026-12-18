@@ -15,6 +15,7 @@ const dialog = ref<HTMLDialogElement>()
 const choice = computed(() => getFieldChoice(props.edits.choices, props.field.id))
 const value = computed(() => displayFieldText(props.field, choice.value))
 const unavailable = computed(() => props.edits.mode === 'original' && hasUnlocatedOccurrence(props.field))
+const needsCheck = computed(() => props.edits.mode === 'card' && props.field.needsTextReview && choice.value?.correctedValue === undefined)
 const draft = ref('')
 const invalid = ref(false)
 watch(value, current => {
@@ -54,18 +55,21 @@ onBeforeUnmount(() => dialog.value?.close())
     <template v-else>
       <div class="visibility-pills">
         <button v-for="item in visibilityOptionsFor(field.kind, edits.mode)" :key="item.value" type="button"
-          :aria-pressed="item.value === choice?.visibility" :disabled="draft !== value.text"
+          :aria-pressed="item.value === choice?.visibility" :disabled="draft !== value.text || (needsCheck && item.value === 'full')"
           @click="choose(item.value)">{{ item.label }}</button>
       </div>
       <p v-if="reason && edits.mode === 'original'" class="muted">{{ reason }}</p>
       <form @submit.prevent="correct(draft)">
         <p v-if="field.positionOnly">仅定位到疑似姓名区域。用于信息卡前，请手动填写并确认展示范围。</p>
+        <p v-if="needsCheck">部分地址文字识别不清。请对照原图确认或修正，再允许展示全文。</p>
         <label>识别内容<input v-model="draft" autocomplete="off" @input="invalid = false" /></label>
         <p class="muted">修正后将重新隐藏该字段，原图文字不会改变。</p>
         <p v-if="invalid" role="alert">请输入有效内容。</p>
         <div class="dialog-actions">
           <button v-if="value.corrected && field.value" type="button" class="btn secondary" @click="correct(field.value)">还原识别值</button>
-          <button type="submit" class="btn primary" :disabled="!draft.trim() || draft.trim() === value.text">保存修正</button>
+          <button type="submit" class="btn primary" :disabled="!draft.trim() || (!needsCheck && draft.trim() === value.text)">
+            {{ needsCheck && draft.trim() === value.text ? '确认文字无误' : '保存修正' }}
+          </button>
         </div>
       </form>
     </template>

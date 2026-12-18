@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Check, ChevronDown, Download, LoaderCircle } from '@lucide/vue'
 import type { ConfirmedFile, Edits, Purpose, SourceImage } from '../contracts/index.ts'
-import { Editor, acceptSuggestions, fieldRows } from '../editor/index.ts'
+import { Editor, acceptSuggestions, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
 import { basicRules } from '../rules/index.ts'
 import { download, renderAndVerify, type Preview } from '../output/index.ts'
@@ -297,6 +297,6 @@ onBeforeUnmount(() => {
   </Editor>
   <CopyPreview v-if="preview && !card" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
     :pending="pending" :review="review" :retained="retained"
-    :manual="!rows.length" @locate="locate"
+    :manual="!rows.length" :manual-notice="manualReviewNotice(state.fields)" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
 </template>

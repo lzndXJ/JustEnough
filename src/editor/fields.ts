@@ -29,6 +29,12 @@ export function fieldLabel(field: Field) {
   return fieldTitle(field, FIELD_KIND_LABELS[field.kind])
 }
 
+/** 提示只列字段名。任一位置缺失时，整项都不会自动遮挡。 */
+export function manualReviewNotice(fields: readonly Field[]) {
+  const labels = new Set(fields.filter(field => !getFieldMasks(field)).map(fieldLabel))
+  return labels.size ? [...labels].join('、') + '未能完整定位，请在原图逐处检查，用「框选」补遮。' : ''
+}
+
 /** 可见范围枚举的中文展示标签。 */
 export const VISIBILITY_LABELS: Readonly<Record<Visibility, string>> = {
   hidden: '隐藏遮挡',
@@ -280,7 +286,7 @@ export function setFieldVisibility(
  * 契约约束：
  * - 修正值发生改变后必须撤回旧的可见许可（重置为 hidden），由用户重新选择可见范围；
  * - 原图模式下若字段定位不完整（getFieldMasks 返回 null），禁止写入会导致 REVIEW_FIELD 的 hidden 选择；
- * - 若输入恢复为原始识别值，则清除 correctedValue。
+ * - 恢复原始识别值会清除 correctedValue，明确确认低置信度原文除外。
  */
 export function correctFieldValue(
   edits: Edits,
@@ -295,9 +301,11 @@ export function correctFieldValue(
   const prev = getFieldChoice(edits.choices, field.id)
   const prevEffective = prev?.correctedValue ?? field.value
 
-  if (normalized === prevEffective) return edits
+  // 地址可能定位可靠但原文需核对。确认无误也要先撤回展示许可。
+  const confirming = edits.mode === 'card' && field.needsTextReview && prev?.correctedValue === undefined
+  if (normalized === prevEffective && !confirming) return edits
 
-  const restoredToOriginal = normalized === field.value
+  const restoredToOriginal = normalized === field.value && !confirming
   const nextChoice = restoredToOriginal
     ? buildFieldChoice(field.id, 'hidden')
     : buildFieldChoice(field.id, 'hidden', normalized)

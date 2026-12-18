@@ -128,6 +128,7 @@ export function resetCardOrder(edits: Edits): Edits {
 const invalidFormat = ['格式不匹配', '（当前文本无法按所选粒度可靠脱敏，不写入信息卡）'] as const
 const blockMessages = {
   INVALID_FIELD_VALUE: invalidFormat,
+  TEXT_REVIEW: ['地址文字需核对', '（请核对地址文字后再允许展示全文）'],
   UNSUPPORTED_VISIBILITY: invalidFormat,
   MISSING_POSITION: ['需人工复核', '（位置缺失或存在手动遮挡框，需核对修正后且无手动框方可输出）'],
   MANUAL_MASK: ['手动框冲突', '（与原图手动画框区域重叠，已阻止写入信息卡）'],

@@ -298,6 +298,21 @@ test('无标签的地址按所在栏遮挡，不包含右侧付款明细或上�
   ])
 })
 
+test('门牌数字置信度低仍可整行遮挡，信息卡全文须先核对，重复命中保留复核标记', () => {
+  const line = (y, score) => [...'测试市示例路88号'].map((s, i) => word(s, 10 + i * 20, y, 20, i === 6 ? score : 95))
+  for (const lines of [[line(10, 5)], [line(10, 5), line(160, 95)], [line(10, 95), line(160, 5)]]) {
+    const fields = extractFields(lines, size)
+    assert.equal(fields[0].needsTextReview, true)
+    assert.equal(outputFor(fields, { address: 'hidden' }, 'original').extraMasks.length, lines.length)
+    assert.throws(() => outputFor(fields, { address: 'full' }), /REVIEW_FIELD/)
+    const data = context(fields, 'public_post', [{
+      fieldId: fields[0].id, visibility: 'full', correctedValue: '测试市示例路89号',
+    }])
+    data.edits.mode = 'card'
+    assert.deepEqual(basicRules.resolve(data).rows, [{ label: '收货地址', text: '测试市示例路89号', corrected: true }])
+  }
+})
+
 test('长地址内个别字置信度低可整行遮挡，两端不可靠或不在同一行时需手动定位', () => {
   const parts = ['北京', '市', '海淀', '区', '虚构', '路', '21', '号']
   const line = parts.map((s, i) => word(s, 10 + i * 36, 10, 32, i === 4 ? 10 : 95))

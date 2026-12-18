@@ -312,11 +312,14 @@ export function extractFields(
       if (label) labels.add(label)
       const id = previous?.id ?? hit.kind + '-' + batch + '-' + (groups.size + 1)
       const occurrences = [...(previous?.occurrences ?? [])]
+      const needsTextReview = previous?.needsTextReview ||
+        (hit.kind === 'address' && parts.some(part => part.some(word => word.confidence < 45)))
       for (const part of parts) {
         const rect = review ? null : locate(part, raster, source, hit)
         occurrences.push({ id: id + '-' + (occurrences.length + 1), rect })
       }
       groups.set(key, { id, kind: hit.kind, value, occurrences,
+        ...(needsTextReview ? { needsTextReview: true } : {}),
         ...(hit.positionOnly ? { positionOnly: hit.positionOnly } : {}),
         ...(labels.size ? { labels: [...labels] } : {}) })
     }
