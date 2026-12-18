@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { ChevronDown, LoaderCircle } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { Check, ChevronDown, Download, LoaderCircle } from '@lucide/vue'
 import type { ConfirmedFile, Edits, Purpose, SourceImage } from '../contracts/index.ts'
 import { Editor, fieldRows } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
@@ -35,6 +35,22 @@ let saved = state.value.edits
 const message = ref('')
 const busy = ref(false)
 const preview = shallowRef<Preview>()
+const card = computed(() => state.value.edits.mode === 'card')
+const cardUrl = ref('')
+const cardReady = ref(false)
+watch(preview, (shown, _, cleanup) => {
+  cardReady.value = false
+  cardUrl.value = ''
+  if (!shown || !card.value) return
+  try {
+    const url = URL.createObjectURL(shown.file)
+    cardUrl.value = url
+    cleanup(() => URL.revokeObjectURL(url))
+  } catch {
+    previewError()
+  }
+})
+
 const editor = ref<InstanceType<typeof Editor>>()
 const expanded = ref(!props.embedded)
 const purposeSelect = ref<HTMLSelectElement>()
@@ -53,6 +69,12 @@ const retained = computed(() => rows.value.filter(r => r.kept && r.handCovered +
 let closed = false
 
 function changed() {
+  // 会话已撤销旧文件，界面同步丢弃旧图片及仍在生成的请求。
+  if (card.value) {
+    generation++
+    preview.value = undefined
+    if (busy.value) finishRendering()
+  }
   message.value = ''
   state.value = session.editorProps()
   // 撤销回到初始或已下载的快照时，离开页面无需再确认。
@@ -131,16 +153,16 @@ function previewError() {
   message.value = '无法显示副本，编辑已保留。请重新预览。'
 }
 
-async function showPreview() {
+async function showPreview(keepMessage = false) {
   if (busy.value || preview.value) return
   const request = ++generation
   let result: Preview | undefined
-  message.value = ''
+  if (!keepMessage) message.value = ''
   busy.value = true
   emit('rendering', true)
   timer = window.setTimeout(() => {
     delayed.value = true
-    if (document.activeElement === document.body) void nextTick(() => editor.value?.focusPreview())
+    if (!card.value && document.activeElement === document.body) void nextTick(() => editor.value?.focusPreview())
   }, 200)
   try {
     result = await session.preview()
@@ -165,12 +187,12 @@ async function showPreview() {
   }
   await nextTick()
   if (closed || request !== generation) return
-  if (document.activeElement === document.body || result) editor.value?.focusPreview()
+  if (!card.value && (document.activeElement === document.body || result)) editor.value?.focusPreview()
   preview.value = result
 }
 
 function confirm() {
-  if (!preview.value) return
+  if (!preview.value || (card.value && !cardReady.value)) return
   let file: ConfirmedFile
   try {
     file = session.confirm(preview.value)
@@ -189,6 +211,7 @@ function confirm() {
     message.value = '已发起下载，请在浏览器中查看。'
     saved = state.value.edits
     emit('change', false)
+    if (card.value) void showPreview(true)
   } catch {
     message.value = '下载未能启动，请检查浏览器下载设置后重新预览。'
   }
@@ -203,8 +226,24 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview }"
-    @update:edits="update" @preview="showPreview">
+  <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview && !card }"
+    @update:edits="update" @preview="showPreview()">
+    <template #card-preview>
+      <template v-if="cardUrl">
+        <img :key="cardUrl" :src="cardUrl" alt="即将交付的处理副本" draggable="false"
+          @load="cardReady = true" @error="previewError" />
+        <p id="preview-guidance">请核对展示内容和人工修正项。信息卡仅供整理，不作为正式凭证。</p>
+      </template>
+      <p v-else class="card-empty" role="status">{{ busy ? '正在生成信息卡…' : '预览已暂停' }}</p>
+    </template>
+    <template #card-action>
+      <button v-if="!busy && !preview" class="btn secondary action" type="button" @click="showPreview()">重新生成</button>
+      <button v-else class="btn primary action" type="button" :disabled="!cardReady || busy"
+        aria-describedby="preview-guidance" @click="confirm">
+        <template v-if="embedded"><Check />确认并添加凭证</template>
+        <template v-else><Download />确认并下载</template>
+      </button>
+    </template>
     <template #purpose>
       <button v-if="!expanded" class="purpose-change" type="button" :title="purposes.find(item => item.id === purpose)?.note" @click="expandPurpose">
         发给客服 <span>· 更改</span>
@@ -233,8 +272,8 @@ onBeforeUnmount(() => {
       </button>
     </template>
   </Editor>
-  <CopyPreview v-if="preview" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
-    :card="state.edits.mode === 'card'" :pending="pending" :review="review" :retained="retained"
+  <CopyPreview v-if="preview && !card" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
+    :pending="pending" :review="review" :retained="retained"
     :manual="!rows.length" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
 </template>

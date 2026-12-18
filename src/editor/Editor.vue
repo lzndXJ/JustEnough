@@ -27,7 +27,6 @@ const rows = computed(() => fieldRows(props))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
 const included = computed(() => cardRows.value.filter(row => row.included).length)
 const blocked = computed(() => cardRows.value.find(row => row.blockedReason))
-const cardLabels = computed(() => new Map(cardRows.value.map(item => [item.field.id, item.visibilityLabel])))
 const areas = computed(() => canvasAreas(rows.value, props.edits))
 const pending = computed(() => rows.value.flatMap(r => r.pending))
 const count = computed(() => areas.value.filter(a => a.kind === 'mask').length)
@@ -75,7 +74,7 @@ function keydown(event: KeyboardEvent) {
 }
 
 async function switchMode() {
-  if (props.busy) return
+  if (props.busy && !card.value) return
   // 切换模式撤回展示许可，不允许通过撤销找回另一模式中的授权。
   emit('update:edits', setEditorMode(props, card.value ? 'original' : 'card'))
   await nextTick()
@@ -186,6 +185,10 @@ function fieldStatus(row: FieldRow) {
   return ''
 }
 
+watch(() => props.edits, () => {
+  if (card.value && included.value && !blocked.value) emit('preview')
+})
+
 watch(pending, list => {
   if (!list.length) batchHover.value = batchFocus.value = false
 })
@@ -213,7 +216,14 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         <button type="button" class="icon" aria-label="重做" :disabled="!history.future.length" @click="step('redo')"><Redo2 /></button>
       </div>
       <div class="board-view">
-        <CardLayout :rows="cardRows" :fields="fields" :edits="edits" @change="commit" @edit="editing = $event" />
+        <div class="card-stage" aria-label="信息卡预览" role="region" tabindex="0">
+          <div v-if="blocked || !included" class="card-empty">
+            <IdCard />
+            <h2>{{ blocked ? '有字段需要核对' : '选择要展示的字段' }}</h2>
+            <p>{{ blocked ? '修正或隐藏冲突项后，预览将自动更新。' : '点击「允许展示」或用铅笔选择脱敏方式，信息卡将在这里生成。' }}</p>
+          </div>
+          <slot v-else name="card-preview" />
+        </div>
       </div>
     </section>
     <CanvasBoard v-else ref="board" :image="image" :areas="areas" :highlight="highlight" :sample="!!sample"
@@ -227,12 +237,8 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
     <section class="panel" aria-label="遮挡设置">
       <div v-if="rows.length" class="panel-controls" ref="controls">
         <slot name="purpose" />
-        <div v-if="card" class="card-fields">
-          <h2>展示范围</h2>
-          <button v-for="row in rows" :key="row.id" type="button" :aria-label="'编辑' + row.label" @click="editing = row.id">
-            {{ row.label }}<span>{{ cardLabels.get(row.id) }}</span><Pencil />
-          </button>
-        </div>
+        <CardLayout v-if="card" :rows="cardRows" :fields="fields" :edits="edits"
+          @change="commit" @edit="editing = $event" />
         <template v-else>
           <div class="field-head">
             <h2 :title="sample ? '示例订单字段' : undefined">信息遮挡</h2>
@@ -287,7 +293,8 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         <p v-if="card" class="summary" aria-live="polite">将展示 <b>{{ included }}</b> 项</p>
         <p v-else class="summary" aria-live="polite" aria-atomic="true">将遮挡 <b>{{ count }}</b> 处</p>
         <slot name="progress">
-          <button type="button" class="btn primary action" aria-label="预览处理结果" :disabled="busy" @click="emit('preview')">
+          <slot v-if="card" name="card-action" />
+          <button v-else type="button" class="btn primary action" aria-label="预览处理结果" :disabled="busy" @click="emit('preview')">
             预览<ArrowRight />
           </button>
         </slot>
