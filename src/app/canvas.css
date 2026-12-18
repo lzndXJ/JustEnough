@@ -1,0 +1,246 @@
+.board {
+  /* 图上描边保持与截图的对比度，不随深色主题变浅。 */
+  --guide: #333;
+  --mask-outline: #168554;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas);
+}
+.toolbar, .zoom-controls, .area-tools {
+  display: flex;
+  align-items: center;
+  font-size: var(--text-sm);
+  color: var(--body);
+}
+.toolbar {
+  flex: none;
+  height: 52px;
+  padding-inline: 12px;
+  gap: 2px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.toolbar button, .area-tools button {
+  min-height: 44px;
+  min-width: 44px;
+  padding-inline: 10px;
+  gap: 6px;
+  font-weight: 500;
+  white-space: nowrap;
+  border-radius: var(--radius);
+}
+.toolbar button:focus-visible { outline-offset: -2px; }
+.toolbar button:hover:not(:disabled), .area-tools button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.toolbar button[aria-pressed="true"] {
+  background: var(--selected, var(--hover));
+  color: var(--ink);
+  font-weight: 600;
+}
+.toolbar svg { width: 18px; height: 18px; }
+.toolbar .divider { height: 18px; width: 1px; margin-inline: 8px; background: var(--line); }
+.zoom-controls { margin-left: auto; position: relative; }
+.toolbar .zoom-trigger { padding-inline: 6px; gap: 3px; font-variant-numeric: tabular-nums; }
+.zoom-trigger svg { width: 14px; height: 14px; }
+.zoom-options, .area-tools, .compare-note {
+  position: absolute;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px #0002, 0 1px 3px #0001;
+  background: var(--surface);
+}
+.zoom-options {
+  z-index: 10;
+  right: 0;
+  top: calc(100% + 4px);
+  width: 134px;
+  padding: 4px;
+}
+.zoom-options button { width: 100%; justify-content: space-between; }
+.toolbar .compare { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.toolbar .compare[aria-pressed="true"] { color: var(--ink); background: var(--selected); }
+
+/* 保留原图的完整滚动范围，缩放时由图片的实际边界定位各遮挡框。 */
+.board-view { flex: 1; min-height: 0; min-width: 0; position: relative; isolation: isolate; }
+.canvas-area {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+  padding: 20px 24px;
+  overflow-anchor: none;
+}
+.canvas-area:focus-visible { outline-offset: -3px; }
+.picture {
+  position: relative;
+  margin: auto;
+  flex: none;
+  box-shadow: var(--print-shadow);
+  background: #fff;
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+}
+.picture img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.picture.sample, .picture.sample img { border-radius: 4px; }
+.picture.scrolls { cursor: grab; touch-action: none; }
+.picture.scrolls:active { cursor: grabbing; }
+.picture.drawing { cursor: crosshair; touch-action: none; }
+.picture.comparing { cursor: default; }
+.picture :is(.mask, .guide, .field-outline, .draft, .resize-frame) {
+  position: absolute;
+  pointer-events: none;
+}
+.picture :is(.mask, .guide) {
+  pointer-events: auto;
+  touch-action: inherit;
+  transition: none;
+}
+.picture .guide {
+  border: 1.5px dashed var(--guide);
+  background: transparent;
+  box-shadow: 0 0 0 1px #fff;
+  border-radius: 3px;
+}
+.picture .guide:is(:hover, :focus-visible, .is-linked) {
+  border-width: 2px;
+  outline: none;
+}
+.picture .field-outline.is-linked {
+  outline: 2px solid var(--guide);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #fff;
+}
+/* 编辑时保留框内原图，预览和交付使用已遮黑的 PNG。 */
+.picture :is(.mask, .draft) {
+  background: transparent;
+  border-radius: 4px;
+  outline: 2px solid var(--mask-outline);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 2px #fff;
+}
+.picture .mask { z-index: 1; }
+.picture .mask:is(:hover, :focus-visible, .is-linked, .is-selected) {
+  outline-width: 3px;
+  box-shadow: 0 0 0 3px #fff;
+}
+.picture .mask.is-selected { z-index: 2; }
+.picture .mask.is-selected:has(~ .resize-frame) { cursor: move; touch-action: none; }
+.resize-frame { z-index: 3; }
+.resize-handle {
+  --grip: 8px;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: clamp(var(--grip), 28%, 18px);
+  height: clamp(var(--grip), 44%, 18px);
+  pointer-events: auto;
+  touch-action: none;
+}
+.resize-handle::after {
+  content: "";
+  box-sizing: border-box;
+  width: var(--grip);
+  height: var(--grip);
+  background: #fff;
+  border: 1.5px solid #282828;
+  border-radius: 2px;
+}
+/* 细框的手柄向外让开，中心至少留出一个手柄宽的移动区域。 */
+.resize-handle[data-edge*="n"] { top: min(0px, 50% - var(--grip)); cursor: ns-resize; }
+.resize-handle[data-edge*="s"] { top: max(100%, 50% + var(--grip)); cursor: ns-resize; }
+.resize-handle[data-edge*="w"] { left: min(0px, 50% - var(--grip)); cursor: ew-resize; }
+.resize-handle[data-edge*="e"] { left: max(100%, 50% + var(--grip)); cursor: ew-resize; }
+.resize-handle:is([data-edge="ne"], [data-edge="sw"]) { cursor: nesw-resize; }
+.resize-handle:is([data-edge="nw"], [data-edge="se"]) { cursor: nwse-resize; }
+.picture .draft { z-index: 4; }
+.area-tools { z-index: 5; animation: tools-in 150ms var(--ease); }
+@keyframes tools-in {
+  from { opacity: 0; transform: translateY(2px); }
+}
+.area-tools button { min-height: 38px; }
+.area-tools svg { width: 16px; height: 16px; }
+.area-tools :is(span, .remove-mask) { padding-inline: 12px; }
+.area-tools button:last-child { border-left: 1px solid var(--line); }
+.magnifier {
+  position: absolute;
+  z-index: 6;
+  width: 96px;
+  height: 96px;
+  pointer-events: none;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 10px #0003;
+}
+.compare-note {
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 760px) and (max-height: 720px) {
+  .board .canvas-area { padding-block: 10px; }
+}
+
+@media (pointer: coarse) {
+  .resize-handle { --grip: 10px; width: clamp(var(--grip), 30%, 30px); height: clamp(var(--grip), 50%, 30px); }
+  /* 朝遮挡框外侧扩大命中范围，细长框的中心仍可拖动。 */
+  .resize-handle::before { content: ""; position: absolute; inset: 0; }
+  .resize-handle[data-edge*="n"]::before { top: -8px; }
+  .resize-handle[data-edge*="s"]::before { bottom: -8px; }
+  .resize-handle[data-edge*="w"]::before { left: -8px; }
+  .resize-handle[data-edge*="e"]::before { right: -8px; }
+  .area-tools button { min-height: 44px; }
+}
+
+@container (max-width: 585px) {
+  .toolbar { height: 48px; padding-inline: 6px; gap: 0; }
+  .toolbar .divider { margin-inline: 4px; }
+  .toolbar :is(.draw-tool, .pan-tool) { padding-inline: 5px; }
+  .toolbar :is(.draw-tool, .pan-tool) svg { display: none; }
+  .canvas-area { padding: 16px; }
+}
+
+@container (max-width: 365px) {
+  .toolbar .compare svg, .toolbar .divider { display: none; }
+  .toolbar .compare { padding-inline: 4px; }
+  .toolbar { padding-inline: 3px; }
+}
+
+@container (max-width: 320px) {
+  .zoom-trigger svg { display: none; }
+  .toolbar .zoom-trigger { font-size: 0.75rem; padding-inline: 2px; }
+  .toolbar .compare { font-size: min(0.75rem, 16px); padding-inline: 2px; }
+}
+
+@container (max-width: 282px) {
+  .toolbar .compare svg { display: block; }
+  .toolbar .compare span { display: none; }
+  .toolbar { padding-inline: 0; }
+}
+
+@container (max-width: 650px) {
+  .toolbar .mode-switch span { display: none; }
+}
+@container (max-width: 560px) {
+  .toolbar:has(.mode-switch) .divider { display: none; }
+  .toolbar:has(.mode-switch) .compare span { display: none; }
+  .toolbar:has(.mode-switch) .compare svg { display: block; }
+  .toolbar:has(.mode-switch) { padding-inline: 4px; gap: 0; }
+}
+@container (max-width: 340px) {
+  .toolbar:has(.mode-switch) button { padding-inline: 3px; min-width: 0; flex: 1; }
+  .toolbar:has(.mode-switch) .zoom-trigger { padding-inline: 2px; }
+}

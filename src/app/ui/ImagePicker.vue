@@ -43,7 +43,7 @@ function drop(event: DragEvent) {
 
 function paste(event: ClipboardEvent) {
   if (!event.clipboardData?.files.length || !available()) return
-  if (event.target instanceof HTMLElement && event.target.closest('input,textarea,[contenteditable]')) return
+  if (event.target instanceof HTMLElement && event.target.closest('input:not([type=radio]),textarea,[contenteditable]')) return
   event.preventDefault()
   select(event.clipboardData.files)
 }
@@ -64,7 +64,7 @@ onBeforeUnmount(() => {
 
 <template>
   <input hidden type="file" accept="image/jpeg,image/png" ref="picker" @change="choose" />
-  <button type="button" class="btn secondary import" :disabled="loading || disabled" @click="picker?.click()">
+  <button type="button" class="btn secondary import" title="也可拖入或粘贴 JPEG、PNG，最大 15 MB" :disabled="loading || disabled" @click="picker?.click()">
     <LoaderCircle class="spin" v-if="loading" /><Upload v-else />
     {{ loading ? '读取中…' : label }}
   </button>

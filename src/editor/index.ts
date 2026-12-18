@@ -17,3 +17,5 @@ export type EditorEmits = {
   'update:edits': [next: Edits]
   preview: []
 }
+
+export { fieldRows } from './fieldState.ts'

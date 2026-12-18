@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>JustEnough 本地识别自测</title>
+  </head>
+  <body>
+    <h1>本地识别自测</h1>
+    <p>下面是程序绘制的虚构订单。测试会模拟勾选手机号，其他内容应保持原样。</p>
+    <p id="status" role="status">正在识别，请稍候…</p>
+    <figure style="display:inline-block;margin:0 16px 0 0">
+      <figcaption>原图</figcaption>
+      <canvas id="input" width="960" height="780" style="width:min(480px,95vw)"></canvas>
+    </figure>
+    <figure style="display:inline-block;margin:0">
+      <figcaption>确认后的副本</figcaption>
+      <canvas id="output" width="960" height="780" style="width:min(480px,95vw)"></canvas>
+    </figure>
+    <script type="module" src="./ocr-browser.ts"></script>
+  </body>
+</html>

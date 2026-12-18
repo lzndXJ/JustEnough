@@ -1,7 +1,7 @@
 import type { Edits, Purpose, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
-import { resetForPurpose, type RuleEngine } from '../rules/index.ts'
+import { getFieldMasks, resetForPurpose, type RuleEngine } from '../rules/index.ts'
 import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
 
 export { readImage } from './readImage.ts'
@@ -46,7 +46,22 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     ensureOpen()
     if (purpose === next) return
     purpose = next
-    update(resetForPurpose(edits))
+    // 只在当前原图会话沿用用户主动拒绝过的建议。历史 full、信息卡等仍由规则模块重新复核。
+    const explicit = (id: string) => edits.rejectedSuggestionIds.includes(id)
+    if (edits.mode === 'original' && edits.choices.every(c =>
+      c.visibility === 'hidden' || (c.visibility === 'full' && explicit(c.fieldId)))) {
+      output.invalidate()
+      return
+    }
+    const reset = resetForPurpose(edits)
+    if (edits.mode === 'card') return update(reset)
+    const keep = edits.choices.filter(c => c.visibility === 'full' && explicit(c.fieldId))
+    const kept = new Set(keep.map(c => c.fieldId))
+    update({
+      ...reset,
+      choices: [...reset.choices.filter(c => !kept.has(c.fieldId)), ...keep],
+      rejectedSuggestionIds: [...kept],
+    })
   }
 
   async function recognize() {
@@ -62,6 +77,24 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     try {
       const result = await services.recognizer.recognize(image, controller.signal)
       if (controller.signal.aborted) return
+      if (fields.length) {
+        // 字段 ID 只在当前批次内有效。保留已遮住的原图像素，旧许可不能转移给新内容。
+        const masks = [...edits.masks]
+        if (edits.mode === 'original') {
+          const hidden = new Set(edits.choices.filter(c => c.visibility === 'hidden').map(c => c.fieldId))
+          const ids = new Set(masks.map(mask => mask.id))
+          let serial = 0
+          for (const field of fields) {
+            if (!hidden.has(field.id)) continue
+            for (const rect of getFieldMasks(field) ?? []) {
+              if (masks.some(m => m.x === rect.x && m.y === rect.y && m.width === rect.width && m.height === rect.height)) continue
+              while (ids.has('prior-' + serial)) serial++
+              masks.push({ ...rect, id: 'prior-' + serial++ })
+            }
+          }
+        }
+        edits = { ...edits, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
+      }
       fields = result
       recognition = 'ready'
       // 新证据可能使卡片的字段需要重新核对，不能覆盖用户的编辑。

@@ -1,173 +1,297 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onUnmounted, watch } from 'vue'
-import { ArrowRight, Check, Eye, EyeOff, Hash, MapPin, Phone, Redo2, ScanLine, SquareDashed, Undo2, User } from '@lucide/vue'
-import type { Edits, Field, MaskRegion, Rect } from '../contracts/index.ts'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, IdCard, Minus, Pencil, Redo2, Undo2 } from '@lucide/vue'
+import type { Edits, Rect, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
+import CanvasBoard from './CanvasBoard.vue'
+import { applySuggestions, canvasAreas, chooseFields, editArea, fieldRows, keepVisible, type FieldRow } from './fieldState.ts'
+import CardLayout from './CardLayout.vue'
+import FieldDialog from './FieldDialog.vue'
+import { clearInvalidOriginalChoices, setFieldVisibility } from './fields.ts'
+import { buildCardLayoutItems, setEditorMode } from './card.ts'
+import { createHistory, isEditableTarget, matchHistoryShortcut, pushHistory, redoHistory, undoHistory } from './history.ts'
+import { addMask } from './masks.ts'
 
 const props = defineProps<EditorProps>()
 const emit = defineEmits<EditorEmits>()
-const source = URL.createObjectURL(props.image.file)
-const comparing = ref(false)
-const stage = ref<HTMLDivElement>()
-const draft = shallowRef<Rect>()
-const undo = shallowRef<Edits[]>([])
-const redo = shallowRef<Edits[]>([])
-const fields = {
-  recipient: { icon: User, label: '收件人' }, phone: { icon: Phone, label: '手机号码' },
-  address: { icon: MapPin, label: '收货地址' }, order_id: { icon: Hash, label: '订单编号' },
-}
-function info(field: Field) {
-  return fields[field.kind as keyof typeof fields] ?? { icon: ScanLine, label: '其他字段' }
-}
-
-const hidden = computed(() => new Set(props.edits.choices
-  .filter(choice => choice.visibility === 'hidden').map(choice => choice.fieldId)))
-const suggested = computed(() => new Set(props.suggestions
-  .filter(item => item.action === 'hide').map(item => item.fieldId)))
-const remaining = computed(() => [...suggested.value].filter(id => !hidden.value.has(id)))
-const masks = computed(() => [
-  ...props.edits.masks,
-  ...props.fields.filter(f => hidden.value.has(f.id))
-    .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])),
-])
-const outlines = computed(() => props.fields.filter(f => remaining.value.includes(f.id))
-  .flatMap(f => f.occurrences.flatMap(o => o.rect ? [o.rect] : [])))
+const root = ref<HTMLElement>()
+const board = ref<InstanceType<typeof CanvasBoard>>()
+const controls = ref<HTMLElement>()
+const history = shallowRef(createHistory())
+const editing = ref<string>()
+const currentField = computed(() => props.fields.find(f => f.id === editing.value))
+const card = computed(() => props.edits.mode === 'card')
+const cleaned = computed(() => clearInvalidOriginalChoices(props.edits, props.fields))
+const collapsed = ref(matchMedia('(max-width: 760px) and (max-height: 620px)').matches)
+const rows = computed(() => fieldRows(props))
+const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
+const cardLabels = computed(() => new Map(cardRows.value.map(item => [item.field.id, item.visibilityLabel])))
+const areas = computed(() => canvasAreas(rows.value, props.edits))
+const pending = computed(() => rows.value.flatMap(r => r.pending))
+const count = computed(() => areas.value.filter(a => a.kind === 'mask').length)
+const hovered = ref<string>()
+const selected = ref<string>()
+const fieldsHover = ref<string>()
+const fieldsFocus = ref<string>()
+const batchHover = ref(false)
+const batchFocus = ref(false)
+const linked = computed(() => areas.value.find(a => a.id === (hovered.value ?? selected.value))?.fieldId)
+const highlight = computed(() => {
+  if (batchHover.value || batchFocus.value) return pending.value.map(a => a.id)
+  const id = fieldsHover.value ?? fieldsFocus.value
+  return rows.value.find(r => r.id === id)?.areas.map(a => a.id) ?? []
+})
 
 function commit(next: Edits) {
-  undo.value = [...undo.value.slice(-49), props.edits]
-  redo.value = []
-  comparing.value = false
+  const change = pushHistory(history.value, props.edits, next)
+  if (!change.changed) return
+  history.value = change.state
   emit('update:edits', next)
 }
 
-function step(direction: 'undo' | 'redo') {
-  const [from, to] = direction === 'undo' ? [undo, redo] : [redo, undo]
-  const last = from.value.at(-1)
-  if (!last) return
-  from.value = from.value.slice(0, -1)
-  to.value = [...to.value, props.edits]
-  comparing.value = false
-  emit('update:edits', last)
+async function step(direction: 'undo' | 'redo') {
+  const applyStep = direction === 'undo' ? undoHistory : redoHistory
+  const result = applyStep(history.value, props.edits)
+  if (!result.target) return
+  history.value = result.state
+  board.value?.reset()
+  emit('update:edits', result.target)
+  await nextTick()
+  // 撤销后刚才的框可能已移除，焦点需要留在当前编辑器内。
+  if (document.activeElement === document.body) board.value?.focusCanvas()
 }
 
-function select(ids: string[], hide: boolean) {
-  const rest = props.edits.choices.filter(choice => !ids.includes(choice.fieldId))
-  commit({
-    ...props.edits,
-    choices: [...rest, ...ids.map(fieldId => ({ fieldId, visibility: hide ? 'hidden' as const : 'full' as const }))],
-  })
+function keydown(event: KeyboardEvent) {
+  const el = event.target
+  if (!(el instanceof HTMLElement) || event.isComposing || event.defaultPrevented) return
+  if (isEditableTarget(el) && !el.matches('input[type=radio]')) return
+  if (el.closest('dialog') !== root.value?.closest('dialog') || root.value?.closest('[inert]')) return
+  const action = matchHistoryShortcut(event)
+  if (!action) return
+  event.preventDefault()
+  void step(action)
 }
 
-function location(rect: Rect) {
-  const { width, height } = props.image
-  return { left: rect.x / width * 100 + '%', top: rect.y / height * 100 + '%',
-    width: rect.width / width * 100 + '%', height: rect.height / height * 100 + '%' }
+async function switchMode() {
+  if (props.busy) return
+  // 切换模式撤回展示许可，不允许通过撤销找回另一模式中的授权。
+  emit('update:edits', setEditorMode(props, card.value ? 'original' : 'card'))
+  await nextTick()
+  root.value?.querySelector<HTMLButtonElement>('.mode-switch')?.focus({ preventScroll: true })
 }
 
-let origin: { x: number; y: number; pointer: number } | undefined
-let maskId = 0
-function position(event: PointerEvent) {
-  const area = stage.value!.getBoundingClientRect()
-  const { width, height } = props.image
-  return {
-    x: Math.min(width, Math.max(0, Math.round((event.clientX - area.left) / area.width * width))),
-    y: Math.min(height, Math.max(0, Math.round((event.clientY - area.top) / area.height * height))),
+function setVisibility(visibility: Visibility) {
+  const field = currentField.value
+  if (!field) return
+  if (card.value) commit(setFieldVisibility(props.edits, field, visibility))
+  else {
+    const row = rows.value.find(item => item.id === field.id)
+    if (row && (visibility === 'hidden' || visibility === 'full')) {
+      commit(chooseFields(props.edits, [row], visibility === 'hidden'))
+    }
   }
 }
 
-function start(event: PointerEvent) {
-  if (event.button !== 0 || comparing.value || origin || !event.isPrimary) return
-  stage.value!.setPointerCapture(event.pointerId)
-  origin = { ...position(event), pointer: event.pointerId }
+function draw(rect: Rect) {
+  commit({ ...props.edits, masks: addMask(props.edits.masks, rect, props.image) })
 }
 
-function move(event: PointerEvent) {
-  if (!origin || origin.pointer !== event.pointerId) return
-  const point = position(event)
-  draft.value = {
-    x: Math.min(origin.x, point.x), y: Math.min(origin.y, point.y),
-    width: Math.abs(origin.x - point.x), height: Math.abs(origin.y - point.y),
+function edit(id: string, rect?: Rect) {
+  const area = areas.value.find(a => a.id === id)
+  if (area) commit(editArea(props, rows.value, area, rect))
+}
+
+function fieldButton(id: string) {
+  const list = controls.value?.querySelectorAll<HTMLElement>('.field-row')
+  return Array.from(list ?? []).find(el => el.dataset.field === id)?.querySelector('button')
+}
+
+function choose(row: FieldRow) {
+  if (!row.available) return
+  const manual = row.coveringMasks[0]
+  if (manual && !row.partial && !row.count) {
+    board.value?.locate(manual, true)
+    return
+  }
+  commit(chooseFields(props.edits, [row], row.partial || !row.count))
+}
+
+function keep(row: FieldRow) {
+  commit(keepVisible(props.edits, row))
+  fieldButton(row.id)?.focus({ preventScroll: true })
+}
+
+function apply() {
+  const first = rows.value.find(r => r.pending.length)
+  const focused = document.activeElement?.classList.contains('apply')
+  commit(applySuggestions(props.edits, rows.value))
+  if (first && focused) fieldButton(first.id)?.focus({ preventScroll: true })
+}
+
+function scrollToField(id: string) {
+  const button = fieldButton(id)
+  if (!button) return
+  const list = button.closest<HTMLElement>('.options')
+  const box = list && list.scrollHeight > list.clientHeight ? list : controls.value
+  if (box) {
+    const bounds = box.getBoundingClientRect()
+    const rect = button.getBoundingClientRect()
+    if (rect.top < bounds.top) box.scrollTop += rect.top - bounds.top
+    if (rect.bottom > bounds.bottom) box.scrollTop += rect.bottom - bounds.bottom
   }
 }
 
-function reset() {
-  draft.value = undefined
-  origin = undefined
+async function locate(id: string) {
+  collapsed.value = false
+  await nextTick()
+  const row = rows.value.find(r => r.id === id)
+  const area = row?.pending[0] ?? row?.areas[0]
+  fieldButton(id)?.focus({ preventScroll: true })
+  scrollToField(id)
+  if (area) board.value?.locate(area.id)
 }
 
-function finish(event: PointerEvent) {
-  if (origin?.pointer !== event.pointerId) return
-  move(event)
-  const box = draft.value
-  reset()
-  if (!box?.width || !box.height) return
-  const mask: MaskRegion = { ...box, id: 'manual-' + ++maskId }
-  commit({ ...props.edits, masks: [...props.edits.masks, mask] })
+async function toggleFields() {
+  collapsed.value = !collapsed.value
+  await nextTick()
+  if (!collapsed.value && matchMedia('(max-height: 620px)').matches) {
+    controls.value?.scrollIntoView({ block: 'nearest' })
+  }
 }
 
-watch(() => props.purpose, () => {
-  reset()
-  undo.value = []
-  redo.value = []
-  comparing.value = false
+function focusPreview() {
+  root.value?.querySelector<HTMLButtonElement>('.panel-end .action')?.focus({ preventScroll: true })
+}
+defineExpose({ locate, focusPreview })
+
+function onSelect(id?: string) {
+  selected.value = id
+  const field = areas.value.find(a => a.id === id)?.fieldId
+  if (field && !collapsed.value) scrollToField(field)
+}
+
+function focusVisible(event: FocusEvent) {
+  return event.target instanceof HTMLElement && event.target.matches(':focus-visible')
+}
+
+function fieldStatus(row: FieldRow) {
+  if (!row.available) return '需手动检查'
+  if (row.review) return '需核对'
+  if (row.partial) return '将遮挡 ' + (row.count + row.handCovered) + '/' + row.total + ' 处' + (row.kept ? '，其余已保留' : '')
+  if (row.handCovered && !row.pending.length && !row.kept) return '含手动遮挡'
+  if (row.kept) return '已保留'
+  if (row.pending.length) return '建议'
+  return ''
+}
+
+watch(pending, list => {
+  if (!list.length) batchHover.value = batchFocus.value = false
 })
-onUnmounted(() => URL.revokeObjectURL(source))
+watch([() => props.purpose, () => props.fields, () => props.edits, () => props.image],
+  ([purpose, fields, edits, image], [prevPurpose, prevFields, prevEdits, prevImage]) => {
+    // 首次识别期间只存在手动画框，保留进行中的拖动及其历史。
+    const changedSource = (fields !== prevFields && prevFields.length > 0) || image !== prevImage
+    if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
+    board.value?.reset()
+    editing.value = selected.value = fieldsHover.value = fieldsFocus.value = undefined
+    if (changedSource || edits.mode !== 'original' || edits !== prevEdits) {
+      history.value = createHistory()
+    }
+  })
+onMounted(() => window.addEventListener('keydown', keydown))
+onUnmounted(() => window.removeEventListener('keydown', keydown))
 </script>
 
 <template>
-  <div class="workspace">
-    <section class="board" aria-label="原图编辑">
+  <div ref="root" class="workspace" :class="{ 'manual-view': !rows.length, collapsed }">
+    <section v-if="card" class="board" aria-label="信息卡编辑">
       <div class="toolbar">
-        <span class="tool"><SquareDashed />框选遮挡</span>
+        <button type="button" class="mode-switch" @click="switchMode"><ArrowLeft />原图遮挡</button>
         <span class="divider"></span>
-        <button class="icon" title="撤销" aria-label="撤销" :disabled="!undo.length" @click="step('undo')"><Undo2 /></button>
-        <button class="icon" title="重做" aria-label="重做" :disabled="!redo.length" @click="step('redo')"><Redo2 /></button>
-        <button class="compare" :aria-pressed="comparing" @click="comparing = !comparing">
-          <EyeOff v-if="comparing" /><Eye v-else />{{ comparing ? '返回编辑' : '查看原图' }}
-        </button>
+        <button type="button" class="icon" aria-label="撤销" :disabled="!history.past.length" @click="step('undo')"><Undo2 /></button>
+        <button type="button" class="icon" aria-label="重做" :disabled="!history.future.length" @click="step('redo')"><Redo2 /></button>
       </div>
-      <div class="canvas-area" role="group" aria-label="截图画布" :tabindex="sample ? undefined : 0">
-        <div class="picture" ref="stage" :class="{ comparing, sample }"
-          @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="reset" @lostpointercapture="reset">
-          <img :src="source" alt="待处理的截图" draggable="false" />
-          <template v-if="!comparing">
-            <div v-for="(rect,i) in outlines" :key="'guide' + i" class="guide" :style="location(rect)"></div>
-            <div v-for="(rect,i) in masks" :key="'mask' + i" class="mask" :style="location(rect)"></div>
-            <div v-if="draft" class="mask draft" :style="location(draft)"></div>
-          </template>
-        </div>
-        <p class="canvas-tip">{{ comparing ? '原图对比中，点击「返回编辑」继续' : '在图上拖动即可添加遮挡框' }}</p>
+      <div class="board-view">
+        <CardLayout :rows="cardRows" :fields="fields" :edits="edits" @change="commit" @edit="editing = $event" />
       </div>
     </section>
+    <CanvasBoard v-else ref="board" :image="image" :areas="areas" :highlight="highlight" :sample="!!sample"
+      :can-undo="!!history.past.length" :can-redo="!!history.future.length" @undo="step('undo')" @redo="step('redo')"
+      @draw="draw" @adjust="edit" @remove="edit" @hide="edit" @select="onSelect" @hover="hovered = $event">
+      <template v-if="rows.length" #mode>
+        <button type="button" class="mode-switch" aria-label="信息卡" title="编辑信息卡布局" :disabled="busy"
+          @click="switchMode"><IdCard /><span>信息卡</span></button>
+      </template>
+    </CanvasBoard>
     <section class="panel" aria-label="遮挡设置">
-      <slot name="purpose" />
-      <div class="field-head">
-        <h2>{{ sample ? '隐私字段' : '手动处理' }}</h2>
-        <button v-if="remaining.length" class="apply" @click="select(remaining,true)">应用建议 ({{ remaining.length }})</button>
-      </div>
-      <template v-if="sample">
-        <p class="muted">示例预设字段，勾选即可遮挡</p>
-        <div class="options">
-          <button v-for="field in props.fields" :key="field.id" class="option" role="checkbox"
-            :aria-checked="hidden.has(field.id)" @click="select([field.id],!hidden.has(field.id))">
-            <component :is="info(field).icon" />{{ info(field).label }}
-            <span v-if="remaining.includes(field.id)" class="badge">建议</span>
-            <span class="tick"><Check v-if="hidden.has(field.id)" /></span>
+      <div v-if="rows.length" class="panel-controls" ref="controls">
+        <slot name="purpose" />
+        <div v-if="card" class="card-fields">
+          <h2>展示范围</h2>
+          <button v-for="row in rows" :key="row.id" type="button" :aria-label="'编辑' + row.label" @click="editing = row.id">
+            {{ row.label }}<span>{{ cardLabels.get(row.id) }}</span><Pencil />
           </button>
         </div>
-      </template>
-      <div class="manual" v-else>
-        <ScanLine />
-        <p>本地识别尚未接入。请直接框选要隐藏的姓名、电话或其他内容。</p>
-        <p class="muted">用途建议仅在示例图中提供。</p>
+        <template v-else>
+          <div class="field-head">
+            <h2 :title="sample ? '示例订单字段' : undefined">信息遮挡</h2>
+            <button class="collapse-fields" type="button" :aria-expanded="!collapsed" aria-controls="field-list"
+              @click="toggleFields">信息遮挡<ChevronDown /></button>
+            <button class="icon edit-fields" type="button" aria-label="编辑字段" title="编辑字段"
+              @click="editing = rows[0]?.id"><Pencil /></button>
+            <button v-if="pending.length" type="button" class="apply" @click="apply"
+              @pointerenter="batchHover = true" @pointerleave="batchHover = false"
+              @focus="batchFocus = focusVisible($event)" @blur="batchFocus = false">再遮 {{ pending.length }} 处</button>
+          </div>
+          <button v-if="cleaned !== edits" type="button" class="invalid-choice"
+            @click="commit(cleaned)">清除无效选择</button>
+          <div class="options" id="field-list">
+            <div v-for="row in rows" :key="row.id" class="field-row" :data-field="row.id"
+              :class="{ 'is-linked': linked === row.id, 'is-checked': row.count + row.handCovered > 0 }"
+              @pointerenter="fieldsHover = row.id" @pointerleave="fieldsHover = undefined"
+              @focusin="fieldsFocus = focusVisible($event) ? row.id : undefined" @focusout="fieldsFocus = undefined">
+              <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined" :disabled="!row.available"
+                :aria-checked="row.partial ? 'mixed' : row.count + row.handCovered > 0"
+                @click="choose(row)">
+                <span class="tick"><Minus v-if="row.partial" /><Check v-else-if="row.count || row.handCovered" /></span>
+                {{ row.label }}
+                <span v-if="fieldStatus(row)" class="field-state" :class="{ badge: row.pending.length && !row.partial }">
+                  {{ fieldStatus(row) }}
+                </span>
+              </button>
+              <button type="button" class="icon edit-row" :aria-label="'编辑' + row.label" :title="'编辑' + row.label"
+                @click="editing = row.id"><Pencil /></button>
+              <button v-if="row.pending.length" type="button" class="keep" :aria-label="'保留' + row.label + (row.partial ? '的其余位置' : '')"
+                @click="keep(row)">{{ row.partial ? '保留其余' : '保留' }}</button>
+            </div>
+          </div>
+        </template>
       </div>
-      <div class="panel-end">
+      <div v-else class="manual">
+        <p v-if="recognition === 'loading'">正在检查图片，仍可手动框选</p>
+        <p v-else-if="selected">拖动边缘调整大小</p>
+        <p v-else-if="recognition === 'unavailable'">识别不可用，请手动框选</p>
+        <p v-else-if="recognition === 'ready'">未识别到字段，请手动框选</p>
+        <p v-else>选择「框选」添加遮挡</p>
+        <button v-if="cleaned !== edits" type="button" class="invalid-choice"
+          @click="commit(cleaned)">清除无效选择</button>
+      </div>
+      <div v-if="card" class="panel-end card-note">
+        <p>信息卡暂不支持导出</p>
+        <button class="btn secondary" type="button" @click="switchMode">返回原图</button>
+      </div>
+      <div v-else class="panel-end">
         <p v-if="message" role="status" class="feedback">{{ message }}</p>
-        <p class="summary">已遮挡 <b>{{ masks.length }}</b> 处</p>
-        <button class="btn primary action" :disabled="busy" @click="emit('preview')">
-          {{ busy ? '正在生成…' : '预览处理结果' }}<ArrowRight />
-        </button>
+        <p class="summary" aria-live="polite" aria-atomic="true">将遮挡 <b>{{ count }}</b> 处</p>
+        <slot name="progress">
+          <button type="button" class="btn primary action" aria-label="预览处理结果" :disabled="busy" @click="emit('preview')">
+            预览<ArrowRight />
+          </button>
+        </slot>
       </div>
     </section>
+    <FieldDialog v-if="currentField" :field="currentField" :fields="fields" :edits="edits"
+      :reason="rows.find(row => row.id === editing && row.review)?.reviewReason"
+      @pick="editing = $event" @change="commit" @visibility="setVisibility" @close="editing = undefined" />
   </div>
 </template>

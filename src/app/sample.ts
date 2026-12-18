@@ -31,10 +31,11 @@ export async function sampleOrder() {
   ctx.fillRect(0, 0, 500, 492)
   ctx.fillStyle = '#ff7029'
   ctx.beginPath()
-  ctx.roundRect(28, 21, 28, 28, 9)
+  ctx.roundRect(28, 21, 28, 28, 6)
   ctx.fill()
-  ctx.fillStyle = '#fff'
-  ctx.fill(new Path2D('M42 24 Q43 34 53 35 Q43 36 42 46 Q41 36 31 35 Q41 34 42 24Z'))
+  ctx.strokeStyle = '#fff'
+  ctx.lineWidth = 2
+  ctx.stroke(new Path2D('M35 32h14l1 11H34Z M39 34v-4a3 3 0 0 1 6 0v4'))
   text('星河数码旗舰店', 66, 42, 18, ink, 650)
   text('交易成功', 408, 41, 16, orange, 550)
   line(67)

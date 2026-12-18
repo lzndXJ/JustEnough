@@ -1,0 +1,416 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { after, before, describe, test } from 'node:test'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+const executablePath = process.env.CHROMIUM_PATH || [
+  chromium.executablePath(),
+  ...(process.platform === 'win32' ? [
+    process.env['ProgramFiles(x86)'] + '/Microsoft/Edge/Application/msedge.exe',
+    process.env.ProgramFiles + '/Google/Chrome/Application/chrome.exe',
+    process.env.LOCALAPPDATA + '/Google/Chrome/Application/chrome.exe',
+  ] : []),
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(existsSync)
+
+describe('浏览器编辑器交互回归', {
+  skip: !executablePath && '未找到浏览器，请设置 CHROMIUM_PATH 或运行 npx playwright-core install chromium',
+}, () => {
+  let browser, server
+
+  before(async () => {
+    browser = await chromium.launch({ executablePath })
+    server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+    await server.listen()
+  })
+
+  after(async () => {
+    await Promise.all([browser?.close(), server?.close()])
+  })
+
+  async function openPage(t, path = '/') {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    t.after(() => page.close())
+    page.setDefaultTimeout(15_000)
+    await page.goto(new URL(path, server.resolvedUrls.local[0]).href)
+    return page
+  }
+
+  test('单击缩放手柄中心不改变矩形、不增加撤销记录，拖动手柄时对边固定', async t => {
+    const page = await openPage(t)
+    const picture = page.locator('.picture')
+    await page.locator('.picture .guide').first().waitFor()
+    const picBox = await picture.boundingBox()
+    assert.ok(picBox && picBox.width > 0 && picBox.height > 0)
+
+    // 在画布上拖出一个手动遮挡框（约占画布 40% × 20%）
+    const startX = picBox.x + picBox.width * 0.2
+    const startY = picBox.y + picBox.height * 0.2
+    const endX = picBox.x + picBox.width * 0.6
+    const endY = picBox.y + picBox.height * 0.4
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(endX, endY, { steps: 5 })
+    await page.mouse.up()
+
+    const mask = page.locator('[data-area-id="manual-1"]')
+    await mask.waitFor({ state: 'visible' })
+    await mask.click()
+    const initialStyle = await mask.getAttribute('style')
+    const initialBox = await mask.boundingBox()
+    assert.ok(initialStyle && initialBox)
+
+    // 单击右下角手柄中心，不移动鼠标直接松开
+    const seHandle = page.locator('.resize-frame [data-edge="se"]')
+    const seBox = await seHandle.boundingBox()
+    assert.ok(seBox)
+    await page.mouse.move(seBox.x + seBox.width / 2, seBox.y + seBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.up()
+
+    // 1. 矩形百分比样式与渲染边界完全不变
+    const afterClickStyle = await mask.getAttribute('style')
+    const afterClickBox = await mask.boundingBox()
+    assert.equal(afterClickStyle, initialStyle)
+    assert.deepEqual(afterClickBox, initialBox)
+
+    // 2. 未增加多余撤销记录：点击一次「撤销」即可直接撤掉刚画的框，随后撤销按钮重新禁用
+    const undoBtn = page.getByRole('button', { name: '撤销', exact: true })
+    const redoBtn = page.getByRole('button', { name: '重做', exact: true })
+    await undoBtn.click()
+    assert.equal(await mask.count(), 0)
+    assert.equal(await undoBtn.isDisabled(), true)
+
+    // 重做恢复该遮挡框并重新选中
+    await redoBtn.click()
+    await mask.click()
+
+    // 3. 拖动右下角手柄放大时，左上对边（left、top）严格固定不变
+    const seAfterRedo = await page.locator('.resize-frame [data-edge="se"]').boundingBox()
+    assert.ok(seAfterRedo)
+    await page.mouse.move(seAfterRedo.x + seAfterRedo.width / 2, seAfterRedo.y + seAfterRedo.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(
+      seAfterRedo.x + seAfterRedo.width / 2 + 40,
+      seAfterRedo.y + seAfterRedo.height / 2 + 30,
+      { steps: 5 },
+    )
+    await page.mouse.up()
+
+    const afterSeDragBox = await mask.boundingBox()
+    assert.ok(afterSeDragBox)
+    assert.ok(Math.abs(afterSeDragBox.x - initialBox.x) < 0.5, '拖动右下角时左边界应固定')
+    assert.ok(Math.abs(afterSeDragBox.y - initialBox.y) < 0.5, '拖动右下角时上边界应固定')
+    assert.ok(afterSeDragBox.width > initialBox.width + 30)
+    assert.ok(afterSeDragBox.height > initialBox.height + 20)
+
+    // 4. 拖动左上角手柄缩小时，右下对边（right、bottom）严格固定不变
+    const fixedRight = afterSeDragBox.x + afterSeDragBox.width
+    const fixedBottom = afterSeDragBox.y + afterSeDragBox.height
+    const nwBox = await page.locator('.resize-frame [data-edge="nw"]').boundingBox()
+    assert.ok(nwBox)
+    await page.mouse.move(nwBox.x + nwBox.width / 2, nwBox.y + nwBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(nwBox.x + nwBox.width / 2 + 25, nwBox.y + nwBox.height / 2 + 20, { steps: 5 })
+    await page.mouse.up()
+
+    const afterNwDragBox = await mask.boundingBox()
+    assert.ok(afterNwDragBox)
+    assert.ok(Math.abs(afterNwDragBox.x + afterNwDragBox.width - fixedRight) < 0.8, '拖动左上角时右边界应固定')
+    assert.ok(Math.abs(afterNwDragBox.y + afterNwDragBox.height - fixedBottom) < 0.8, '拖动左上角时下边界应固定')
+  })
+
+  test('触屏小框中心可移动，第二指在画布外按下时中止手势且不产生撤销记录', async t => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
+    t.after(() => page.close())
+    await page.goto(server.resolvedUrls.local[0])
+    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.draw-tool').tap()
+    const box = await page.locator('.picture').boundingBox()
+    const client = await page.context().newCDPSession(page)
+    const touch = (type, ...touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const point = (dx, dy, id = 1) => ({ x: Math.round(box.x + dx), y: Math.round(box.y + dy), id })
+    await touch('touchStart', point(80, 110))
+    await touch('touchMove', point(116, 132))
+    await touch('touchEnd')
+    const mask = page.locator('[data-area-id="manual-1"]')
+    await mask.waitFor()
+    await mask.tap()
+    const initial = await mask.boundingBox()
+
+    await touch('touchStart', point(98, 121))
+    await touch('touchMove', point(138, 151))
+    await touch('touchEnd')
+    const moved = await mask.boundingBox()
+    assert.ok(Math.abs(moved.x - initial.x - 40) < 1 && Math.abs(moved.y - initial.y - 30) < 1)
+    assert.equal(moved.width, initial.width)
+    assert.equal(moved.height, initial.height)
+
+    await touch('touchStart', point(138, 151))
+    await touch('touchMove', point(178, 171))
+    await touch('touchStart', point(178, 171), { x: 8, y: 80, id: 2 })
+    await touch('touchEnd')
+    assert.deepEqual(await mask.boundingBox(), moved)
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await mask.boundingBox(), initial)
+  })
+
+  test('独立页与售后弹窗画完框后立即按 Ctrl/Cmd+Z 可撤销、重做可恢复，编辑输入框时仅影响文本', async t => {
+    // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
+    const page = await openPage(t, '/')
+    const picture = page.locator('.picture')
+    await page.locator('.picture .guide').first().waitFor()
+    const box = await picture.boundingBox()
+    assert.ok(box)
+
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.42, { steps: 5 })
+    await page.mouse.up()
+
+    const mask = page.locator('[data-area-id="manual-1"]')
+    await mask.waitFor({ state: 'visible' })
+    const activeAfterDraw = await page.evaluate(() => document.activeElement?.getAttribute('data-area-id'))
+    assert.equal(activeAfterDraw, 'manual-1', '画完框后焦点应自动移至新遮挡框而非停留在 BODY')
+
+    // Ctrl+Z 立即撤销，Ctrl+Shift+Z 立即恢复
+    await page.keyboard.press('Control+z')
+    assert.equal(await mask.count(), 0)
+    await page.keyboard.press('Control+Shift+Z')
+    await mask.waitFor({ state: 'visible' })
+
+    // Cmd+Z / Cmd+Shift+Z 同样生效
+    await page.keyboard.press('Meta+z')
+    assert.equal(await mask.count(), 0)
+    await page.keyboard.press('Meta+Shift+Z')
+    await mask.waitFor({ state: 'visible' })
+
+    await mask.focus()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Delete')
+    assert.equal(await mask.count(), 1, '取消选中后不能误删已失焦的遮挡框')
+    assert.equal(await mask.getAttribute('aria-pressed'), 'false')
+
+    // 2. 模拟售后弹窗验证画完框立即快捷键撤销/重做，以及输入框焦点互不干扰
+    const servicePage = await openPage(t, '/demo/after-sales')
+    await servicePage.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    const dialogPicture = servicePage.locator('dialog.embedded .picture')
+    await dialogPicture.locator('.guide').first().waitFor()
+    const dlgBox = await dialogPicture.boundingBox()
+    assert.ok(dlgBox)
+
+    await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.2, dlgBox.y + dlgBox.height * 0.2)
+    await servicePage.mouse.down()
+    await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.5, dlgBox.y + dlgBox.height * 0.38, { steps: 5 })
+    await servicePage.mouse.up()
+
+    const dlgMask = servicePage.locator('dialog.embedded [data-area-id="manual-1"]')
+    await dlgMask.waitFor({ state: 'visible' })
+
+    await servicePage.keyboard.press('Control+z')
+    assert.equal(await dlgMask.count(), 0)
+    await servicePage.keyboard.press('Control+y')
+    await dlgMask.waitFor({ state: 'visible' })
+
+    // 在文本输入框聚焦时按 Ctrl+Z 只影响输入框自身，不撤销编辑器内的遮挡框
+    await servicePage.evaluate(() => {
+      const input = document.createElement('input')
+      input.id = 'temp-focus-input'
+      document.querySelector('dialog.embedded')?.appendChild(input)
+      input.focus()
+    })
+    await servicePage.keyboard.type('测试文字')
+    await servicePage.keyboard.press('Control+z')
+    assert.equal(await dlgMask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
+  })
+
+  test('原图模式隐藏部分脱敏选项，且对缺坐标字段拦截自动隐藏并支持清除无效选择后手动框预览', async t => {
+    const page = await openPage(t, '/')
+    await page.locator('.picture img').waitFor({ state: 'visible' })
+
+    // 1. 展开手机号码抽屉，原图模式仅可选择「隐藏遮挡」或「完整显示」
+    await page.getByRole('button', { name: '编辑手机号码', exact: true }).click()
+    const pills = page.locator('.field-dialog .visibility-pills button')
+    assert.deepEqual(await pills.allInnerTexts(), ['隐藏遮挡', '完整显示'])
+
+    await page.keyboard.press('Escape')
+
+    // 2. 在浏览器内挂载带「两处出现、一处 rect: null」字段及残留无效选择的真实 Editor + Session
+    await page.evaluate(async () => {
+      const { createApp, defineComponent, h, shallowRef, ref } = await import('/node_modules/.vite/deps/vue.js')
+      const { createSession } = await import('/src/app/index.ts')
+      const { Editor } = await import('/src/editor/index.ts')
+      const { basicRules } = await import('/src/rules/index.ts')
+      const { encodePng, renderAndVerify } = await import('/src/output/index.ts')
+
+      const canvas = document.createElement('canvas')
+      canvas.width = 400
+      canvas.height = 300
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, 400, 300)
+      const file = await encodePng(canvas, 'partial.png')
+      const image = { file, width: 400, height: 300 }
+
+      const unlocatedPhone = {
+        id: 'phone',
+        kind: 'phone',
+        value: '138 0000 0268',
+        occurrences: [
+          { id: 'p1', rect: { x: 40, y: 40, width: 120, height: 32 } },
+          { id: 'p2', rect: null },
+        ],
+      }
+
+      const session = createSession(image, 'public_post', {
+        rules: basicRules,
+        renderAndVerify,
+        recognizer: { async recognize() { return [unlocatedPhone] } },
+      })
+      await session.recognize()
+      // 注入一条残留的无效 hidden 选择，模拟异常或跨模式遗留状态
+      session.update({
+        ...session.editorProps().edits,
+        choices: [{ fieldId: 'phone', visibility: 'hidden' }],
+      })
+
+      const host = document.createElement('div')
+      host.id = 'unlocated-harness'
+      document.body.innerHTML = ''
+      document.body.appendChild(host)
+
+      const state = shallowRef(session.editorProps())
+      const previewState = ref('IDLE')
+
+      const Root = defineComponent({
+        setup() {
+          return () => h('div', [
+            h(Editor, {
+              ...state.value,
+              onPreview: async () => {
+                previewState.value = 'PENDING'
+                try {
+                  const res = await session.preview()
+                  previewState.value = res.file.size > 0 ? 'OK' : 'EMPTY'
+                } catch (err) {
+                  previewState.value = err instanceof Error ? err.message : String(err)
+                }
+              },
+              'onUpdate:edits': (next) => {
+                session.update(next)
+                state.value = session.editorProps()
+              },
+            }),
+            h('output', { id: 'preview-result' }, previewState.value),
+          ])
+        },
+      })
+      createApp(Root).mount(host)
+    })
+
+    const harness = page.locator('#unlocated-harness')
+    const checkbox = harness.locator('[data-field="phone"] [role="checkbox"]')
+    assert.equal(await checkbox.getAttribute('aria-checked'), 'false', '缺坐标字段绝不能标成已遮挡')
+
+    // 手动补画一个遮挡框
+    const pic = harness.locator('.picture')
+    const box = await pic.boundingBox()
+    assert.ok(box)
+    await page.mouse.move(box.x + 30, box.y + 30)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 180, box.y + 90, { steps: 4 })
+    await page.mouse.up()
+    await harness.locator('[data-area-id="manual-1"]').waitFor({ state: 'visible' })
+
+    // 未清除无效选择前预览会被规则层拦截为 REVIEW_FIELD
+    await harness.getByRole('button', { name: '预览处理结果' }).click()
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#preview-result')?.textContent
+      return text && text !== 'IDLE' && text !== 'PENDING'
+    })
+    assert.equal(await page.locator('#preview-result').innerText(), 'REVIEW_FIELD')
+
+    // 点击「清除无效选择」后，手动框仍保留，且再次点击预览正常生成 PNG
+    await harness.getByRole('button', { name: '清除无效选择', exact: true }).click()
+    assert.equal(await harness.locator('[data-area-id="manual-1"]').count(), 1, '清除无效选择不得丢失手动框')
+
+    // 尝试再次点击该缺坐标字段的快捷勾选（处于 aria-disabled 状态），强制点击也不得写入 hidden
+    assert.equal(await checkbox.isDisabled(), true)
+    await checkbox.click({ force: true })
+    assert.equal(await checkbox.getAttribute('aria-checked'), 'false')
+
+    await harness.getByRole('button', { name: '预览处理结果' }).click()
+    await page.waitForFunction(() => document.querySelector('#preview-result')?.textContent === 'OK')
+    assert.equal(await page.locator('#preview-result').innerText(), 'OK')
+  })
+
+  test('信息卡中的展示授权切回原图后自动撤回并清空历史，预览 PNG 手机号区域保持全黑；卡片工作台按脱敏文本与明确授权计数', async t => {
+    const page = await openPage(t, '/')
+    await page.locator('.picture img').waitFor({ state: 'visible' })
+    const button = (name) => page.getByRole('button', { name, exact: true })
+
+    // 辅助函数：将预览弹窗中的 PNG 图像绘制到离屏画布，断言示例订单手机号区域 (316, 586, 250, 60) 逐像素全黑
+    async function assertPhoneRegionAllBlack() {
+      const previewImg = page.getByAltText('即将交付的处理副本')
+      await previewImg.waitFor({ state: 'visible' })
+      const allBlack = await previewImg.evaluate(async (img) => {
+        await img.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = img.naturalWidth
+        canvas.height = img.naturalHeight
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0)
+        const { data } = ctx.getImageData(316, 586, 250, 60)
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0 || data[i + 3] !== 255) {
+            return false
+          }
+        }
+        return true
+      })
+      assert.equal(allBlack, true, '原图预览 PNG 中手机号矩形区域必须逐像素全黑')
+    }
+
+    // 1. 首次预览确认示例订单手机号区域已全黑
+    await button('预览处理结果').click()
+    await assertPhoneRegionAllBlack()
+    await button('返回修改').click()
+
+    // 2. 切到「信息卡」模式：切到「自己选择」且未授权任何字段时，工作台显示 0 / 4 项
+    await button('信息卡').click()
+    const cardHeadBadge = page.locator('.info-card-head .badge')
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    await page.getByRole('radio', { name: '自己选择' }).check()
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+
+    const sideText = page.locator('.card-fields')
+    assert.ok(!(await sideText.innerText()).includes('138 0000 0268'))
+
+    // 3. 展开手机号码选择「仅留后四位」，卡片行只显示 *******0268 而非 11 位数字，计数变为 1 / 4 项
+    await button('编辑手机号码').click()
+    await page.locator('.field-dialog .visibility-pills').getByRole('button', { name: '仅留后四位', exact: true }).click()
+    const phoneCardRowValue = page.locator('[data-card-field-id="phone"] .card-row-value')
+    assert.equal(await phoneCardRowValue.innerText(), '*******0268')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
+
+    // 4. 在信息卡中先点「隐藏」再点「允许展示」（全文授权），随后切回「原图遮挡」
+    const phoneCardRow = page.locator('[data-card-field-id="phone"]')
+    await phoneCardRow.getByRole('button', { name: '隐藏', exact: true }).click()
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    await phoneCardRow.getByRole('button', { name: '允许展示', exact: true }).click()
+    assert.equal(await phoneCardRowValue.innerText(), '138 0000 0268')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
+
+    await button('原图遮挡').click()
+
+    // 跨模式撤销历史已清空，撤销按钮不可用，按 Ctrl+Z 也不能恢复信息卡里的公开许可
+    assert.equal(await button('撤销').isDisabled(), true)
+    await page.keyboard.press('Control+z')
+
+    // 5. 切回原图后再次预览：手机号区域必须依然逐像素全黑
+    await button('预览处理结果').click()
+    await assertPhoneRegionAllBlack()
+  })
+})
