@@ -17,7 +17,12 @@ export interface Services {
 
 /** A 的页面和嵌入弹窗共用此会话。每次选图新建，退出时 close。 */
 export function createSession(image: SourceImage, purpose: Purpose, services: Services) {
-  const output = createOutput(services.renderAndVerify)
+  const output = createOutput(async (input, signal) => {
+    const file = await services.renderAndVerify(input, signal)
+    // 卡片渲染器不接收原图，只有会话能在此模式下排除误返回的原文件。
+    if (file === image.file) throw new Error('INVALID_OUTPUT')
+    return file
+  })
   let fields: EditorProps['fields'] = []
   let recognition: EditorProps['recognition'] = 'idle'
   let edits: Edits = {

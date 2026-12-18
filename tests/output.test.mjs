@@ -3,8 +3,9 @@ import { hash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { after, before, describe, test } from 'node:test'
-import { chromium } from 'playwright-core'
+import { chromium, firefox, webkit } from 'playwright-core'
 import { createServer } from 'vite'
+import { checkPng } from '../src/output/structure.ts'
 
 const executablePath = process.env.CHROMIUM_PATH || [
   chromium.executablePath(),
@@ -103,13 +104,17 @@ async function imageHash(image) {
   return Buffer.from(bytes).toString('hex')
 }
 
-describe('浏览器 PNG 输出', {
-  skip: !executablePath && '未找到浏览器，请设置 CHROMIUM_PATH 或运行 npx playwright-core install chromium',
-}, () => {
+for (const engine of [chromium, firefox, webkit]) {
+  const path = engine === chromium ? executablePath : engine.executablePath()
+  const skip = (!path || !existsSync(path)) && '请运行 npx playwright-core install ' + engine.name()
+  describe(engine.name() + ' PNG 输出', { skip }, () => outputTests(engine, path))
+}
+
+function outputTests(engine, browserPath) {
   let browser, server
 
   before(async () => {
-    browser = await chromium.launch({ executablePath })
+    browser = await engine.launch({ executablePath: browserPath })
     server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
     await server.listen()
   })
@@ -135,14 +140,14 @@ describe('浏览器 PNG 输出', {
       ])
       assert.equal(download.suggestedFilename(), 'JustEnough.png')
       const bytes = await readFile(await download.path())
-      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      checkPng(Uint8Array.from(bytes).buffer, fixture.expected[0].length, fixture.expected.length)
       assert.deepEqual(bytes, Buffer.from(preview))
     })
   }
 
   test('编码后的遮挡区有透明像素时拒绝交付，不能透出旧画布上的黑框', async t => {
     const page = await openPage(t)
-    await assert.rejects(page.evaluate(async () => {
+    const failure = await page.evaluate(async () => {
       const { encodePng, renderAndVerify } = await import('/src/output/index.ts')
       const canvas = document.createElement('canvas')
       canvas.width = 2
@@ -164,10 +169,209 @@ describe('浏览器 PNG 输出', {
           mode: 'original', source: { file, width: 2, height: 1 },
           masks: [{ x: 0, y: 0, width: 2, height: 1 }],
         })
+      } catch (error) {
+        return error.message
       } finally {
         HTMLCanvasElement.prototype.toBlob = original
       }
-    }), /MASK_FAILED/)
+    })
+    assert.equal(failure, 'MASK_FAILED')
+  })
+
+  test('信息卡按授权顺序完整换行，单独标记修正行和凭证性质', async t => {
+    const page = await openPage(t)
+    const title = '虚构商品长名称'.repeat(10)
+    const result = await page.evaluate(async title => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const rows = [
+        { label: '手机号', text: '*******0268', corrected: true },
+        { label: '商品名称', text: title, corrected: false },
+      ]
+      const drawn = []
+      const original = CanvasRenderingContext2D.prototype.fillText
+      CanvasRenderingContext2D.prototype.fillText = function (text, x, y) {
+        const metrics = this.measureText(text)
+        drawn.push({ text, left: x - metrics.actualBoundingBoxLeft, right: x + metrics.actualBoundingBoxRight, y })
+        original.call(this, text, x, y)
+      }
+      try {
+        const file = await renderAndVerify({ mode: 'card', rows })
+        const image = await createImageBitmap(file)
+        const { width, height } = image
+        image.close()
+        return { drawn, width, height }
+      } finally {
+        CanvasRenderingContext2D.prototype.fillText = original
+      }
+    }, title)
+    const { drawn, width, height } = result
+    const strings = drawn.map(item => item.text)
+    assert.equal(strings.filter(text => text === '人工修正').length, 1)
+    assert.ok(strings.includes('信息整理，非正式凭证'))
+    const lines = strings.slice(strings.indexOf('商品名称') + 1, strings.indexOf('信息整理，非正式凭证'))
+    assert.ok(lines.length > 1)
+    assert.equal(lines.join(''), title)
+    assert.ok(strings.indexOf('*******0268') > -1 && strings.indexOf('*******0268') < strings.indexOf('商品名称'))
+    assert.ok(drawn.every(item => item.left >= 0 && item.right <= width && item.y > 0 && item.y < height))
+  })
+
+  test('空卡、超长卡、编码失败、同尺寸空白替换均阻断，重试后只交付最新文件', async t => {
+    const page = await openPage(t)
+    const errors = await page.evaluate(async () => {
+      const { createOutput, renderAndVerify } = await import('/src/output/index.ts')
+      const output = createOutput(renderAndVerify)
+      const row = { label: '收件人', text: '林**', corrected: false }
+      const preview = (rows = [row]) => output.preview(() => ({ mode: 'card', rows }))
+      const results = []
+      const record = async job => {
+        try { await job() } catch (error) { results.push(error.message) }
+      }
+      const first = await preview()
+      await record(() => preview([]))
+      await record(() => output.confirm(first))
+      await record(() => preview([{ ...row, text: '地址'.repeat(7000) }]))
+      const draw = CanvasRenderingContext2D.prototype.fillText
+      try {
+        CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+          if (text !== '人工修正') draw.call(this, text, ...args)
+        }
+        await record(() => preview([{ ...row, corrected: true }]))
+      } finally {
+        CanvasRenderingContext2D.prototype.fillText = draw
+      }
+      const encode = HTMLCanvasElement.prototype.toBlob
+      try {
+        HTMLCanvasElement.prototype.toBlob = callback => callback(null)
+        await record(() => preview())
+        HTMLCanvasElement.prototype.toBlob = function (callback) {
+          const blank = document.createElement('canvas')
+          blank.width = this.width
+          blank.height = this.height
+          const ctx = blank.getContext('2d')
+          ctx.fillStyle = 'white'
+          ctx.fillRect(0, 0, blank.width, blank.height)
+          encode.call(blank, callback)
+        }
+        await record(() => preview())
+      } finally {
+        HTMLCanvasElement.prototype.toBlob = encode
+      }
+      const latest = await preview()
+      if (output.confirm(latest) !== latest.file) throw new Error('文件被替换')
+      return results
+    })
+    assert.deepEqual(errors, [
+      'EMPTY_CARD', 'STALE_PREVIEW', 'CARD_TOO_LARGE', 'CARD_TEXT_MISSING', 'ENCODE_FAILED', 'PIXEL_MISMATCH',
+    ])
+  })
+
+  async function previewPhoneCard(page) {
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('信息卡').click()
+    await button('编辑手机号码').click()
+    await button('仅留后四位').click()
+    await button('预览处理结果').click()
+    const image = page.getByAltText('即将交付的处理副本')
+    const actual = await imageHash(image)
+    assert.match(await page.locator('#preview-guidance').innerText(), /人工修正/)
+    // 和单行尾号卡独立成图对比，避免把整张示例、隐藏字段或完整号码交付出去。
+    const expected = await page.evaluate(async () => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const file = await renderAndVerify({ mode: 'card', rows: [
+        { label: '手机号', text: '*******0268', corrected: false },
+      ] })
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    })
+    assert.equal(actual, Buffer.from(expected).toString('hex'))
+    return actual
+  }
+
+  test('同时存在可展示行和冲突项时，核对并隐藏冲突项后才开放预览', async t => {
+    const page = await openPage(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('信息卡').click()
+    await button('编辑收件人').click()
+    await button('姓名脱敏').click()
+    await button('编辑手机号码').click()
+    await page.getByLabel('识别内容').fill('无效号码')
+    await button('保存修正').click()
+    await button('编辑手机号码').click()
+    await button('仅留后四位').click()
+    assert.equal(await button('预览处理结果').count(), 0)
+    await button('核对字段').click()
+    assert.equal(await page.getByLabel('选择字段').inputValue(), 'phone')
+    await button('隐藏遮挡').click()
+    await button('预览处理结果').click()
+    await page.getByAltText('即将交付的处理副本').waitFor()
+  })
+
+  test('取消编码后保留卡片编辑，迟到的旧回调不覆盖新预览', async t => {
+    const page = await openPage(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('信息卡').click()
+    await button('编辑手机号码').click()
+    await button('仅留后四位').click()
+    await page.evaluate(() => {
+      const encode = HTMLCanvasElement.prototype.toBlob
+      HTMLCanvasElement.prototype.toBlob = function (callback) {
+        HTMLCanvasElement.prototype.toBlob = encode
+        window.releaseFirst = () => new Promise(resolve => {
+          encode.call(this, blob => {
+            callback(blob)
+            resolve()
+          })
+        })
+      }
+    })
+    await button('预览处理结果').click()
+    await button('生成中 · 取消').click()
+    assert.equal(await page.locator('.card-row-value').innerText(), '*******0268')
+    await button('编辑收件人').click()
+    await button('姓名脱敏').click()
+    await button('预览处理结果').click()
+    const image = page.getByAltText('即将交付的处理副本')
+    const latest = await imageHash(image)
+    await page.evaluate(() => window.releaseFirst())
+    const [item] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await item.path())), latest)
+  })
+
+  test('独立页信息卡下载失败保留授权，重新预览并下载相同内容', async t => {
+    const page = await openPage(t)
+    const digest = await previewPhoneCard(page)
+    await page.evaluate(() => {
+      const click = HTMLAnchorElement.prototype.click
+      HTMLAnchorElement.prototype.click = function () {
+        HTMLAnchorElement.prototype.click = click
+        throw new Error('模拟下载被阻止')
+      }
+    })
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('确认并下载').click()
+    await page.getByText(/重新预览/).waitFor()
+    await button('预览处理结果').click()
+    const preview = page.getByAltText('即将交付的处理副本')
+    assert.equal(await imageHash(preview), digest)
+    const [width, height] = await preview.evaluate(img => [img.naturalWidth, img.naturalHeight])
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(download.suggestedFilename(), 'JustEnough-card.png')
+    const bytes = await readFile(await download.path())
+    checkPng(Uint8Array.from(bytes).buffer, width, height)
+    assert.equal(hash('sha256', bytes), digest)
+  })
+
+  test('模拟售后返回编辑不产生附件，确认后附件与尾号卡预览一致', async t => {
+    const page = await openPage(t, '/demo/after-sales')
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('使用示例订单').click()
+    const digest = await previewPhoneCard(page)
+    await button('返回修改').click()
+    const attachment = page.getByAltText('已确认的副本')
+    assert.equal(await attachment.count(), 0)
+    await button('预览处理结果').click()
+    await button('确认并添加凭证').click()
+    assert.equal(await imageHash(attachment), digest)
+    assert.ok(await button('模拟提交申请').isEnabled())
   })
 
   test('独立页修改遮挡后，实际下载与最新预览一致', async t => {
@@ -276,4 +480,4 @@ describe('浏览器 PNG 输出', {
     await page.reload()
     assert.deepEqual(prompts, ['beforeunload'])
   })
-})
+}

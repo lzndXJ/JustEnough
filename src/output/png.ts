@@ -1,37 +1,34 @@
-import type { Rect } from '../contracts/index.ts'
-import type { Download, RenderAndVerify } from './index.ts'
+import type { Rect, SourceImage } from '../contracts/index.ts'
+import type { RenderAndVerify } from './index.ts'
+import { drawCard } from './card.ts'
+import { normalizeCanvasPng } from './structure.ts'
 
 function bounds(rect: Rect, width: number, height: number): Rect {
   const { x, y, width: w, height: h } = rect
   if (![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || w <= 0 || h <= 0
-    || x + w > width || y + h > height) throw new Error('INVALID_RECT')
+    || x + w <= x || y + h <= y || x + w > width || y + h > height) throw new Error('INVALID_RECT')
   const left = Math.floor(x)
   const top = Math.floor(y)
   return { x: left, y: top, width: Math.ceil(x + w) - left, height: Math.ceil(y + h) - top }
 }
 
-export function encodePng(canvas: HTMLCanvasElement, name: string): Promise<File> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(blob => {
-      if (blob?.size) resolve(new File([blob], name, { type: 'image/png' }))
-      else reject(new Error('ENCODE_FAILED'))
-    }, 'image/png')
-  })
+export async function encodePng(canvas: HTMLCanvasElement, name: string): Promise<File> {
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+  if (!blob?.size || blob.type !== 'image/png') throw new Error('ENCODE_FAILED')
+  return new File([blob], name, { type: 'image/png' })
 }
 
-/** 基础原图路径。编辑器的标记、控件和原图元数据不进入输出。 */
-export const renderAndVerify: RenderAndVerify = async input => {
-  if (input.mode !== 'original') throw new Error('CARD_NOT_AVAILABLE')
-  const { file, width, height } = input.source
-  const masks = input.masks.map(rect => bounds(rect, width, height))
+async function drawOriginal(ctx: CanvasRenderingContext2D, source: SourceImage, regions: readonly Rect[], signal?: AbortSignal) {
+  const { file, width, height } = source
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
+    || Math.max(width, height) > 12000 || width * height > 12000000) throw new Error('INVALID_SIZE')
+  const masks = regions.map(rect => bounds(rect, width, height))
   if (!masks.length) throw new Error('EMPTY_MASKS')
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })
-  if (!ctx) throw new Error('NO_CANVAS')
+  ctx.canvas.width = width
+  ctx.canvas.height = height
   const original = await createImageBitmap(file)
   try {
+    signal?.throwIfAborted()
     if (original.width !== width || original.height !== height) throw new Error('INVALID_SIZE')
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, width, height)
@@ -41,30 +38,63 @@ export const renderAndVerify: RenderAndVerify = async input => {
   }
   ctx.fillStyle = '#000'
   for (const region of masks) ctx.fillRect(region.x, region.y, region.width, region.height)
-
-  const output = await encodePng(canvas, 'JustEnough.png')
-  const copy = await createImageBitmap(output)
-  try {
-    if (copy.width !== width || copy.height !== height) throw new Error('INVALID_SIZE')
-    // 直接读取文件中的 RGBA，避免透明像素与原有黑框叠加后通过校验。
-    ctx.globalCompositeOperation = 'copy'
-    ctx.drawImage(copy, 0, 0)
-    for (const region of masks) {
-      const { data } = ctx.getImageData(region.x, region.y, region.width, region.height)
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i] || data[i + 1] || data[i + 2] || data[i + 3] !== 255) throw new Error('MASK_FAILED')
-      }
-    }
-  } finally {
-    copy.close()
-  }
-  return output
+  return masks
 }
 
-export const download: Download = file => {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(file)
-  link.download = file.name
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 30_000)
+// 分条读取，避免一张大图再分配两份完整 RGBA 数组。解码结果必须覆盖旧像素，包括透明通道。
+function verifyPixels(ctx: CanvasRenderingContext2D, copy: ImageBitmap, masks: readonly Rect[]) {
+  const { width, height } = ctx.canvas
+  if (copy.width !== width || copy.height !== height) throw new Error('INVALID_SIZE')
+  const step = Math.max(1, Math.floor(262144 / width))
+  for (let top = 0; top < height; top += step) {
+    const rows = Math.min(step, height - top)
+    const expected = ctx.getImageData(0, top, width, rows).data
+    ctx.clearRect(0, top, width, rows)
+    ctx.drawImage(copy, 0, top, width, rows, 0, top, width, rows)
+    const actual = ctx.getImageData(0, top, width, rows).data
+    for (const mask of masks) {
+      const end = Math.min(top + rows, mask.y + mask.height)
+      for (let y = Math.max(top, mask.y); y < end; y++) {
+        const start = ((y - top) * width + mask.x) * 4
+        for (let i = start; i < start + mask.width * 4; i += 4) {
+          if (actual[i] || actual[i + 1] || actual[i + 2] || actual[i + 3] !== 255) throw new Error('MASK_FAILED')
+        }
+      }
+    }
+    for (let i = 0; i < actual.length; i += 4) {
+      if (actual[i + 3] !== 255 || actual[i] !== expected[i]
+        || actual[i + 1] !== expected[i + 1] || actual[i + 2] !== expected[i + 2]) {
+        throw new Error('PIXEL_MISMATCH')
+      }
+    }
+  }
+}
+
+export const renderAndVerify: RenderAndVerify = async (input, signal) => {
+  signal?.throwIfAborted()
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
+  if (!ctx) throw new Error('NO_CANVAS')
+  try {
+    let masks: readonly Rect[] = []
+    if (input.mode === 'card') drawCard(ctx, input.rows)
+    else if (input.mode === 'original') masks = await drawOriginal(ctx, input.source, input.masks, signal)
+    else throw new Error('UNSUPPORTED_MODE')
+
+    signal?.throwIfAborted()
+    const encoded = await encodePng(canvas, input.mode === 'card' ? 'JustEnough-card.png' : 'JustEnough.png')
+    signal?.throwIfAborted()
+    const output = await normalizeCanvasPng(encoded, canvas.width, canvas.height, signal)
+    signal?.throwIfAborted()
+    const copy = await createImageBitmap(output)
+    try {
+      signal?.throwIfAborted()
+      verifyPixels(ctx, copy, masks)
+      return output
+    } finally {
+      copy.close()
+    }
+  } finally {
+    canvas.width = canvas.height = 0
+  }
 }

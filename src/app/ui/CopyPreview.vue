@@ -10,6 +10,7 @@ interface PreviewField {
 
 const props = defineProps<{
   file: File
+  card?: boolean
   mode: 'download' | 'attach' | 'review'
   pending?: readonly PreviewField[]
   retained?: readonly PreviewField[]
@@ -88,7 +89,8 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <template v-if="mode !== 'review'">
-      <div class="note" id="preview-guidance" :class="{ caution: pending?.length }" role="status">
+      <p v-if="card" class="note" id="preview-guidance" role="status">请核对展示内容和人工修正项。信息卡仅供整理，不作为正式凭证。</p>
+      <div v-else class="note" id="preview-guidance" :class="{ caution: pending?.length }" role="status">
         <p v-if="pending?.length" class="pending-fields">
           <template v-for="(field, index) in pending" :key="field.id">
             <span v-if="index">、</span><button type="button" :title="'返回编辑并定位' + field.label"
