@@ -56,13 +56,15 @@ test('人民币区间按 500 元左闭右开；日期验证闰年，城市排除
   assert.equal(render('date', '2026/3/7', 'date_only'), '2026-03-07')
   assert.equal(render('address', '上海市嘉定区虚构路2号', 'city'), '上海市')
   assert.equal(render('address', '广西壮族自治区南宁市青秀区示例路6号', 'city'), '南宁市')
+  assert.equal(render('phone', '138****0268', 'last_four'), '*******0268')
+  assert.throws(() => render('product', '耳机 138****0268', 'full'), /REVIEW_FIELD/)
   assert.equal(render('phone', '（+86）１３８ ００００ １２３４', 'last_four'), '*******1234')
 })
 
 test('无法验证的值、非法粒度、未知或冲突的选择都不能回退到全文', () => {
   for (const args of [
     ['price', 'USD100', 'price_range'], ['price', '1,23元', 'price_range'], ['price', '-1', 'price_range'],
-    ['address', '某区示例路18号', 'city'], ['phone', '138****0268', 'last_four'], ['recipient', '张', 'masked_name'],
+    ['address', '某区示例路18号', 'city'], ['phone', '138****02**', 'last_four'], ['recipient', '张', 'masked_name'],
     ['date', '2025-02-29', 'date_only'], ['date', '2026-01-01 24:30', 'date_only'], ['product', ' ', 'full'],
   ]) assert.throws(() => render(...args), /INVALID_FIELD_VALUE/)
   assert.throws(() => render('price', '12345678901', 'last_four'), /UNSUPPORTED_VISIBILITY/)
@@ -80,12 +82,12 @@ test('用途区分隐藏、可选与建议保留，切换建议不会自动授�
     ['custom', []],
   ]) {
     const ctx = { ...data, purpose }
-    assert.deepEqual(basicRules.suggest(ctx).map(s => s.fieldId), expected)
+    assert.deepEqual(basicRules.suggest(ctx).filter(s => s.action === 'hide').map(s => s.fieldId), expected)
     assert.throws(() => rows(ctx), /EMPTY_CARD/)
   }
   assert.equal(getPurposeAdvice('customer_support', 'order_id'), 'keep')
   assert.equal(getPurposeAdvice('recommend', 'price'), 'keep')
-  assert.equal(getPurposeAdvice('public_post', 'price'), 'optional')
+  assert.equal(getPurposeAdvice('public_post', 'price'), 'hide')
   assert.equal(getPurposeAdvice('custom', 'phone'), 'custom')
 })
 

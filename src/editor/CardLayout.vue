@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { ChevronDown, ChevronUp, GripVertical, Pencil } from '@lucide/vue'
 import type { Edits, Field } from '../contracts/index.ts'
 import { type CardLayoutItem, moveCardField, reorderCardField, resetCardOrder } from './card.ts'
-import { FIELD_KIND_LABELS, setFieldVisibility } from './fields.ts'
+import { fieldLabel, setFieldVisibility } from './fields.ts'
 
 const props = defineProps<{ rows: readonly CardLayoutItem[]; fields: readonly Field[]; edits: Edits }>()
 const emit = defineEmits<{ change: [edits: Edits]; edit: [id: string] }>()
@@ -48,7 +48,7 @@ function drop(id: string) {
         @drop.prevent="drop(row.field.id)" @dragend="endDrag">
         <GripVertical v-if="rows.length > 1" class="grip" aria-hidden="true" />
         <div class="card-row-body">
-          <strong>{{ FIELD_KIND_LABELS[row.field.kind] }}</strong>
+          <strong>{{ fieldLabel(row.field) }}</strong>
           <span v-if="row.corrected" class="muted">已修正</span>
           <p v-if="row.included" class="card-range">{{ row.visibilityLabel }}<span class="card-row-value">{{ row.text }}</span></p>
           <p v-else-if="row.blockedReason" class="muted">{{ row.visibilityLabel }}，未展示</p>
@@ -56,11 +56,11 @@ function drop(id: string) {
         </div>
         <div class="card-controls">
           <template v-if="rows.length > 1">
-            <button type="button" class="icon" :aria-label="'上移' + FIELD_KIND_LABELS[row.field.kind]"
+            <button type="button" class="icon" :aria-label="'上移' + fieldLabel(row.field)"
               :disabled="index === 0" @click="emit('change', moveCardField(fields, edits, row.field.id, 'up'))">
               <ChevronUp />
             </button>
-            <button type="button" class="icon" :aria-label="'下移' + FIELD_KIND_LABELS[row.field.kind]"
+            <button type="button" class="icon" :aria-label="'下移' + fieldLabel(row.field)"
               :disabled="index === rows.length - 1" @click="emit('change', moveCardField(fields, edits, row.field.id, 'down'))">
               <ChevronDown />
             </button>
@@ -69,7 +69,7 @@ function drop(id: string) {
             @click="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))">
             {{ row.authorized ? '隐藏' : '允许展示' }}
           </button>
-          <button type="button" class="icon" :aria-label="'编辑' + FIELD_KIND_LABELS[row.field.kind]"
+          <button type="button" class="icon" :aria-label="'编辑' + fieldLabel(row.field)"
             @click="emit('edit', row.field.id)"><Pencil /></button>
         </div>
       </li>

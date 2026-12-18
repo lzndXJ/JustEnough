@@ -34,6 +34,12 @@ export interface Field {
   readonly id: string
   readonly kind: FieldKind
   readonly value: string
+  /** 只能确定姓名所在区域时 value 为空，不用猜测的文字生成信息卡。 */
+  readonly positionOnly?: 'name' | 'maskedName'
+  /** 位置可用不代表识别文字可靠。用于信息卡全文前要先核对。 */
+  readonly needsTextReview?: boolean
+  /** 同值合并后保留各处识别出的标准金额或时间名称。 */
+  readonly labels?: readonly string[]
   readonly occurrences: readonly {
     readonly id: string
     readonly rect: Rect | null
@@ -46,6 +52,7 @@ export type Visibility = 'hidden' | 'full' | 'last_four' | 'city' | 'masked_name
 export interface FieldChoice {
   readonly fieldId: string
   readonly visibility: Visibility
+  /** 明确修正或核对的文本。确认原文无误时可与 field.value 相同。 */
   readonly correctedValue?: string
 }
 

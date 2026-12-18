@@ -36,7 +36,9 @@ function dateOnly(value: string): string | undefined {
 function cityOnly(value: string): string | undefined {
   // 只返回本地行政区划表中的名称，不复制 OCR 中“市”前的任意文字。
   const address = value.replace(/^中国/, '')
-  const province = provinces.find(p => address.startsWith(p.name))
+  // 有些平台将直辖市同时填在省、市两栏，省栏会省略“市”。
+  const province = provinces.find(p => address.startsWith(p.name)
+    || (p.name.endsWith('市') && address.startsWith(p.name.slice(0, -1) + p.name)))
   if (province?.name.endsWith('市')) return province.name
   const place = address.slice(province?.name.length ?? 0)
   return cities.find(city => city.name.endsWith('市') && place.startsWith(city.name)
@@ -54,11 +56,11 @@ export function displayText(kind: FieldKind, raw: string, visibility: Visibility
   switch (visibility) {
     case 'last_four': {
       const number = value.replace(/\p{Dash}/gu, '-').replace(/^(?:\(\+?86\)|\+?86)-?/, '')
-      if (/^1[3-9]\d-?\d{4}-?\d{4}$/.test(number)) return '*******' + number.slice(-4)
+      if (/^1[3-9]\d-?(?:\d{4}|\*{2,6})-?\d{4}$/.test(number)) return '*******' + number.slice(-4)
       break
     }
     case 'masked_name': {
-      if (/^\p{Script=Han}[\p{Script=Han}·]{1,19}$/u.test(value)) {
+      if (/^\p{Script=Han}[\p{Script=Han}·*]{1,19}$/u.test(value)) {
         const chars = Array.from(value)
         return chars[0] + '*'.repeat(chars.length - 1)
       }
@@ -70,11 +72,11 @@ export function displayText(kind: FieldKind, raw: string, visibility: Visibility
       break
     }
     case 'price_range': {
-      const amount = /^(?:¥|CNY|人民币)?(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?元?$/i.exec(value)
+      const amount = /^(?:-?(?:¥|CNY|人民币))?(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?元?$/i.exec(value)
       if (!amount) break
       // 人民币区间左闭右开。只需整数元，避免浮点舍入跨过边界。
       const start = Math.floor(Number(amount[1]!.replaceAll(',', '')) / 500) * 500
-      return '¥' + start + '–' + (start + 500)
+      return (value.startsWith('-') ? '减免 ¥' : '¥') + start + '–' + (start + 500)
     }
     case 'date_only': {
       const date = dateOnly(value)
