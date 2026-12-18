@@ -140,6 +140,40 @@ test('误归到商品名的号码、隐藏姓名或订单号不能通过另一�
   }
 })
 
+test('手动修正的号码使用不同横线时仍能按尾号展示，其他行不能夹带完整号码', () => {
+  const data = context([select('product', 'full')])
+  data.edits = correctField(data, 'phone', '+86–139‑0000−3742')
+  data.edits = setFieldVisibility(data, 'phone', 'last_four')
+  assert.equal(rows(data)[0].text, '*******3742')
+  data.fields = fields.map(f => f.kind === 'product' ? { ...f, value: '耳机 139–0000–3742' } : f)
+  assert.throws(() => rows(data), /REVIEW_FIELD/)
+  assert.throws(() => render('product', '耳机 138‑0000‑0268', 'full'), /REVIEW_FIELD/)
+})
+
+test('地址不能夹带隐藏商品的原名或修正名，即使商品字段没有加入卡片', () => {
+  const data = context([select('address', 'full')])
+  const corrected = correctField(data, 'product', '无线耳机')
+  for (const name of ['蓝牙耳机', '无线耳机']) {
+    data.fields = fields.map(f => f.kind === 'address' ? { ...f, value: '北京市海淀区虚构路2号商品：' + name } : f)
+    if (name === '蓝牙耳机') assert.throws(() => rows(data), /REVIEW_FIELD/)
+    assert.throws(() => rows({ ...data, edits: corrected }), /REVIEW_FIELD/)
+  }
+})
+
+test('金额中夹有空格也要保护原价和修正价，并保留不同的型号数字', () => {
+  for (const visibility of ['hidden', 'price_range']) {
+    const data = context([select('product', 'full'), { ...select('price', visibility), correctedValue: '1,649.99元' }])
+    const withName = value => ({ ...data, fields: fields.map(f => f.kind === 'product' ? { ...f, value } : f) })
+    for (const value of [
+      '耳机 实付6 49元', '耳机 1,649 . 99 元', '耳机 ￥１，６４９．９ ９', '耳机 1 6 49.99元',
+      '耳机 Pro2 1 6 49.99 元', '耳机 Pro2 1,649 . 9 9 元', '耳机 支付金额：649', '耳机 CNY 649',
+    ]) {
+      assert.throws(() => rows(withName(value)), /REVIEW_FIELD/, value)
+    }
+    assert.equal(rows(withName('耳机 Pro6490 版'))[0].text, '耳机 Pro6490 版')
+  }
+})
+
 test('绕过 OCR 直接传入混合文本时，卡片也不能带出未授权的价格和时间', () => {
   for (const [kind, visibility, value] of [
     ['price', 'hidden', '耳机 合计：649元'],

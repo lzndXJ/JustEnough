@@ -10,21 +10,30 @@ export interface OcrWord {
 type Size = { width: number; height: number }
 type Candidate = { kind: FieldKind; value: string; start: number; end: number; review: boolean }
 
-const phone = /(?:(?:\(\+?86\)|\+?86)-?)?1[3-9]\d-?\d{4}-?\d{4}/g
-const phoneRun = new RegExp(`(?<![a-zA-Z0-9])(?:${phone.source})+(?![a-zA-Z0-9])`, 'g')
+// OCR 可能把分隔符读成不换行连字符、短横线或减号。匹配原字符以保留词框位置。
+const phone = /(?:(?:\(\+?86\)|\+?86)\p{Dash}?)?1[3-9]\d\p{Dash}?\d{4}\p{Dash}?\d{4}/gu
+const phoneRun = new RegExp(`(?<![a-zA-Z0-9])(?:${phone.source})+(?![a-zA-Z0-9])`, phone.flags)
+const phoneSuffix = new RegExp(`^(?:${phone.source})+(?![a-zA-Z0-9])`, 'u')
 const unclearPhone = /(?:电话|手机号码|手机号|手机):?([1Il][0-9OoIl*]{10})(?![0-9OoIl*])/g
-const order = /(?:订单编号|订单号码|订单号|订单ID|交易单号|交易号|OrderID|OrderNo\.?)[:#]?([a-z0-9][a-z0-9-]{5,39})(?![a-z0-9-])/gi
+const order = /(?:订单编号|订单号码|订单号|订单ID|交易单号|交易号|OrderID|OrderNo\.?)[:#]?([a-z0-9][a-z0-9-]{5,})/gi
 const recipient = /(?:收件人|收货人|联系人|姓名)(?:姓名)?:?([\p{Script=Han}·]{2,8}?)(?=电话|联系|手机|收货地址|地址|[+0-9,(]|$)/gu
-const address = /(?:收货地址|收件地址|配送地址|送货地址|详细地址|地址):?(.*?)(?=订单|交易单号|联系电话|手机号|收件人|商品名|下单时间|实付|$)/g
+const productLabel = /商品名称|商品名|商品标题|产品名称|宝贝名称|品名|商品(?=:)/
+const phoneLabel = /(?:备用|联系)?(?:电话|手机号码|手机号|手机)(?=[:+(0-9])/
 // 商品名与金额共用同一套边界，避免识别出金额却仍把原文拼进商品。
 const priceLabel = /订单金额|支付金额|总金额|订单总额|合计|商品价格|价格|单价|售价|实付金额|实付款?/
 const currency = /¥|CNY|人民币/
 const amount = /(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.\d{1,2})?元?(?![\d.,])/
 const dateLabel = /(?:购买|下单|付款|支付|成交|创建|交易|订单)?(?:日期|时间)(?=:|\d)/
 const calendar = /(?:19|20)\d{2}(?:年\d{1,2}月\d{1,2}日|[-./]\d{1,2}[-./]\d{1,2})/
+const addressEnd = new RegExp(
+  `订单|交易单号|收件人|${phoneLabel.source}|${productLabel.source}|${priceLabel.source}|${dateLabel.source}`,
+)
+const address = new RegExp(
+  `(?:收货地址|收件地址|配送地址|送货地址|详细地址|地址):?(.*?)(?=${addressEnd.source}|$)`, 'g',
+)
 const product = new RegExp(
-  '(?:商品名称|商品名|商品标题|产品名称|宝贝名称|品名|商品(?=:)):?(.+?)'
-  + `(?=订单|收件人|收货地址|联系电话|手机号|数量|${priceLabel.source}|${currency.source}|${dateLabel.source}|${calendar.source}|$)`,
+  `(?:${productLabel.source}):?(.+?)`
+  + `(?=订单|收件人|收货地址|${phoneLabel.source}|数量|${priceLabel.source}|${currency.source}|${dateLabel.source}|${calendar.source}|$)`,
   'gi',
 )
 const price = new RegExp(
@@ -42,17 +51,33 @@ function candidates(text: string, wordStarts: ReadonlySet<number>): Candidate[] 
     const end = match.index + match[0].length
     result.push({ kind, start: end - raw.length, end, value, review })
   }
-  for (const match of text.matchAll(order)) {
-    const value = match[1]!
-    if (value.replace(/\D/g, '').length >= 4) add('order_id', match, value)
-  }
-  // 数字订单号、带连字符的订单号可能与手机号或日期重叠，优先采信订单标签。
-  const inOrder = (start: number) => result.some(c => c.kind === 'order_id' && start >= c.start && start < c.end)
+  // 先分离订单号后的独立电话。只在电话扫描副本中留等长空白，不改变原词框索引。
+  const uncertainPhones = new Set<number>()
+  const phoneText = text.replace(order, (all: string, raw: string, index: number) => {
+    const start = index + all.length - raw.length
+    let length = raw.length
+    for (let i = 6; i < raw.length && i <= 40; i++) {
+      if (!phoneSuffix.test(text.slice(start + i))) continue
+      // 优先使用真实词框分界，避免把订单号末尾的 86 当成区号。
+      if (wordStarts.has(start + i)) {
+        length = i
+        break
+      }
+      if (length === raw.length) length = i
+    }
+    const value = raw.slice(0, length)
+    if (length > 40 || value.replace(/\D/g, '').length < 4) return all
+    const end = start + length
+    const review = length < raw.length && !wordStarts.has(end)
+    if (review) uncertainPhones.add(end)
+    result.push({ kind: 'order_id', value, start, end, review })
+    return ' '.repeat(end - index) + raw.slice(length)
+  })
   // 先在紧凑文本中找完整号码串，再按原词框验证每个分界。单个号码可跨多个词。
-  for (const run of text.matchAll(phoneRun)) {
-    if (inOrder(run.index)) continue
+  for (const run of phoneText.matchAll(phoneRun)) {
     const numbers = [...run[0].matchAll(phone)]
-    const review = numbers.some(n => n.index > 0 && !wordStarts.has(run.index + n.index))
+    const review = uncertainPhones.has(run.index)
+      || numbers.some(n => n.index > 0 && !wordStarts.has(run.index + n.index))
     for (const number of numbers) {
       const start = run.index + number.index
       const value = number[0].replace(/\D/g, '').slice(-11)
@@ -76,7 +101,7 @@ function candidates(text: string, wordStarts: ReadonlySet<number>): Candidate[] 
   }
   for (const match of text.matchAll(price)) add('price', match, match[1]!)
   for (const match of text.matchAll(date)) {
-    if (inOrder(match.index)) continue
+    if (result.some(c => c.kind === 'order_id' && match.index >= c.start && match.index < c.end)) continue
     const value = match[2] ? match[1] + ' ' + match[2] : match[1]!
     add('date', match, match[0], value)
   }
@@ -134,14 +159,25 @@ function lineOf(words: readonly OcrWord[]) {
 
 type Line = ReturnType<typeof lineOf>
 
-function continuesAddress(previous: Line, next: Line): boolean {
-  if (next.hits.length || !next.text || next.text.length > 60 || /[:¥]|快递|物流|订单|商品|备注/.test(next.text)) return false
-  if (!/[省市区县镇村街路巷弄号楼栋幢层室座]|单元|小区|大厦/.test(next.text)) return false
+function addressPrefix(previous: Line, next: Line) {
   const a = previous.spans[0]?.word.bbox
   const b = next.spans[0]?.word.bbox
-  if (!a || !b) return false
+  if (!a || !b || b.y0 <= a.y0) return
   const height = Math.max(a.y1 - a.y0, b.y1 - b.y0)
-  return b.y0 > a.y0 && b.y0 - a.y1 <= 2 * height
+  if (b.y0 - a.y1 > 2 * height) return
+
+  // 命中位置指向字段值，标签通常更靠前。续行只取两者之前的独立词框。
+  const label = next.text.search(addressEnd)
+  const end = Math.min(label < 0 ? next.text.length : label, next.hits[0]?.start ?? next.text.length)
+  const text = next.text.slice(0, end)
+  if (!text || /快递|物流|订单|商品|备注/.test(text)) return
+  const partial = end < next.text.length
+  if (!/[省市区县镇村街路巷弄号楼栋幢层室座]|单元|小区|大厦/.test(text)) {
+    return partial && /^[A-Za-z\d-]*\d[A-Za-z\d-]*$/.test(text) ? 'review' : undefined
+  }
+  const spans = next.spans.filter(s => s.start < end)
+  if (text.length > 60 || /[:¥]/.test(text) || spans.at(-1)?.end !== end) return 'review'
+  return { text, words: spans.map(s => s.word), partial }
 }
 
 export function extractFields(
@@ -163,13 +199,18 @@ export function extractFields(
         // 分行保留矩形，避免把短行右侧或两行之间的内容一并遮住。
         if (hit.end === line.text.length) {
           for (let i = index + 1; i < rows.length && i <= index + 3; i++) {
-            const next = rows[i]!
-            if (!continuesAddress(rows[i - 1]!, next)) break
-            value += next.text
-            parts.push(next.spans.map(s => s.word))
+            const prefix = addressPrefix(rows[i - 1]!, rows[i]!)
+            if (!prefix) break
+            if (prefix === 'review') {
+              review = true
+              break
+            }
+            value += prefix.text
+            parts.push(prefix.words)
+            if (prefix.partial) break
           }
         }
-        review = value.length < 5 || !/[省市区县乡镇街路村]/.test(value)
+        review ||= value.length < 5 || !/[省市区县乡镇街路村]/.test(value)
           || /[=�…]|\.{2}|[省市区县街路村]$/.test(value)
       }
       if (!value) continue

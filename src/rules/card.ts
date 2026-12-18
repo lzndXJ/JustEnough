@@ -12,20 +12,34 @@ function comparable(value: string) {
     // 空格移除后，单数字的日不能把紧随其后的小时首位算进去。
     .replace(/(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?(?=\d{2}:|\D|$)/g,
       (_, year, month, day) => year + month.padStart(2, '0') + day.padStart(2, '0'))
-    .replace(/[()\-]/g, '')
+    .replace(/[()\p{Dash}]/gu, '')
 }
 
-// 金额按完整数字比较，避免因货币符号、小数位不同而漏过，也不把 6490 当成 649。
-function amountsIn(text: string) {
-  const numbers = text.normalize('NFKC').match(/\d+(?:,\d{3})*(?:\.\d+)?/g) ?? []
-  return new Set(numbers.map(n => Number(n.replaceAll(',', ''))))
+// 只有金额字段、金额标签或货币单位能说明数字是价格。月份、门牌和型号可与价格同数。
+function amountsIn(text: string, kind: FieldKind) {
+  const value = text.normalize('NFKC').replace(/\s+/g, ' ').replace(/ ?([.,]) ?/g, '$1')
+  const amounts = new Set<number>()
+  for (const match of value.matchAll(/\d+(?:[ .,]\d+)*/g)) {
+    const before = value.slice(0, match.index).trimEnd()
+    const labeled = kind === 'price' || /(?:金额|总额|合计|价格|单价|售价|实付款?|¥|CNY|人民币) ?:?$/i.test(before)
+    const yuan = /^ ?元/.test(value.slice(match.index + match[0].length))
+    if (!labeled && !yuan) continue
+    // 从金额标记一侧合并拆散的数字，保留另一侧可能存在的独立型号数字。
+    const parts = match[0].replaceAll(',', '').split(' ')
+    // 价格最多九位整数、两位小数。
+    for (let count = 1; count <= Math.min(parts.length, 11); count++) {
+      if (labeled) amounts.add(Number(parts.slice(0, count).join('')))
+      if (yuan) amounts.add(Number(parts.slice(-count).join('')))
+    }
+  }
+  return amounts
 }
 
 // 同时保护识别原文和修正值，避免借另一个字段的全文授权带出隐藏内容。
 function protectedValues({ fields }: EditContext, choices: ReadonlyMap<string, FieldChoice>) {
   const protectedText: { fieldId: string; key: string | number }[] = []
   for (const field of fields) {
-    if (field.kind === 'product' || field.kind === 'other') continue
+    if (field.kind === 'other') continue
     const choice = choices.get(field.id)
     const current = choice?.correctedValue ?? field.value
     for (const raw of [field.value, choice?.correctedValue]) {
@@ -47,7 +61,7 @@ function protectedValues({ fields }: EditContext, choices: ReadonlyMap<string, F
         }
         if (choice?.visibility === 'date_only' && raw === current) continue
       }
-      if (key.length > 1) protectedText.push({ fieldId: field.id, key })
+      if (key.length >= (field.kind === 'product' ? 1 : 2)) protectedText.push({ fieldId: field.id, key })
     }
   }
   return protectedText
@@ -71,7 +85,7 @@ export function cardRows(context: EditContext, choices: ReadonlyMap<string, Fiel
     const text = displayText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
     const normalized = comparable(text)
     // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
-    const amounts = choice.visibility === 'full' ? amountsIn(text) : undefined
+    const amounts = choice.visibility === 'full' ? amountsIn(text, field.kind) : undefined
     if (restricted.some(s => s.fieldId !== field.id && (typeof s.key === 'number'
       ? amounts?.has(s.key)
       : normalized.includes(s.key)))) {

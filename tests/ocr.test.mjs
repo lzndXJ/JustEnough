@@ -258,6 +258,131 @@ test('同一词框内无法区分的相邻号码不能只遮挡另一行', () =>
   assert.throws(() => outputFor(fields, { phone: 'hidden' }, 'original'), /REVIEW_FIELD/)
 })
 
+test('不同横线和分组方式混排时，三个号码位置都要遮挡，卡片只交付一次尾号', () => {
+  const number = '13800000268'
+  const variants = [
+    [number], ['138-0000-0268'], ['138', '0000', '0268'], ['(+86)', '138', '0000', '0268'],
+    ['86', number], ['138 0000 0268'], ['+86-138-0000-0268'], ['138‑0000‑0268'], ['138–0000–0268'],
+  ]
+  const tokens = (parts, start) => parts.map((text, i) => word(text, start + i * 50, 10, 45))
+  for (const first of variants) {
+    for (const second of variants) {
+      const fields = extractFields([
+        [word('电话：'), ...tokens(first, 100), ...tokens(second, 380)],
+        [word('备用电话：', 10, 60), word(number, 100, 60, 120)],
+      ], size)
+      assert.deepEqual(outputFor(fields, { phone: 'hidden' }, 'original').extraMasks, [
+        { x: 97, y: 7, width: 50 * first.length + 1, height: 26 },
+        { x: 377, y: 7, width: 50 * second.length + 1, height: 26 },
+        { x: 97, y: 57, width: 126, height: 26 },
+      ], first.join(' ') + ' / ' + second.join(' '))
+      assert.deepEqual(outputFor(fields, { phone: 'last_four' }).rows, [
+        { label: '手机号', text: '*******0268', corrected: false },
+      ])
+    }
+  }
+})
+
+test('订单号后独立的手机号与下一行同号一起遮挡，单行卡片也只展示订单号', () => {
+  const first = [word('订单号：JE202612081036', 10, 10, 200), word('13800000268', 240, 10, 120)]
+  const fields = extractFields([first, [word('电话：', 10, 55), word('13800000268', 110, 55, 120)]], size)
+  assert.deepEqual(outputFor(fields, { phone: 'hidden' }, 'original').extraMasks, [
+    { x: 237, y: 7, width: 126, height: 26 }, { x: 107, y: 52, width: 126, height: 26 },
+  ])
+  assert.deepEqual(outputFor(extractFields([first], size), { order_id: 'full' }).rows, [
+    { label: '订单编号', text: 'JE202612081036', corrected: false },
+  ])
+})
+
+test('11 位纯数字订单号可以单独授权，也可以与紧随其后的分组电话分开', () => {
+  const first = [word('订单号：'), word('13800000268', 100, 10, 120)]
+  const orderOnly = extractFields([first], size)
+  assert.deepEqual(orderOnly.map(f => f.kind), ['order_id'])
+  const both = extractFields([[...first, word('139', 280), word('0000', 370), word('3742', 460)]], size)
+  for (const fields of [orderOnly, both]) {
+    assert.deepEqual(outputFor(fields, { order_id: 'full' }).rows, [
+      { label: '订单编号', text: '13800000268', corrected: false },
+    ])
+  }
+  assert.deepEqual(outputFor(both, { phone: 'hidden' }, 'original').extraMasks, [
+    { x: 277, y: 7, width: 266, height: 26 },
+  ])
+})
+
+test('订单号末尾的 86 不并入下一词框的手机号码', () => {
+  const fields = extractFields([[
+    word('订单号：JE202612081086', 10, 10, 200), word('138-0000-0268', 240, 10, 140),
+  ]], size)
+  assert.deepEqual(outputFor(fields, { order_id: 'full', phone: 'last_four' }).rows, [
+    { label: '订单编号', text: 'JE202612081086', corrected: false },
+    { label: '手机号', text: '*******0268', corrected: false },
+  ])
+  assert.deepEqual(outputFor(fields, { phone: 'hidden' }, 'original').extraMasks, [
+    { x: 237, y: 7, width: 146, height: 26 },
+  ])
+})
+
+test('订单号与疑似电话号码挤在一个词框时需复核，不能放出整串或漏遮', () => {
+  const fields = extractFields([
+    [word('订单号：JE20261208103613800000268')],
+    [word('电话：13800000268', 10, 55)],
+  ], size)
+  assert.throws(() => outputFor(fields, { order_id: 'full' }), /REVIEW_FIELD/)
+  assert.throws(() => outputFor(fields, { phone: 'hidden' }, 'original'), /REVIEW_FIELD/)
+})
+
+test('地址在各类商品标签前结束，隐藏商品后不把商品文字和位置交给地址行', () => {
+  for (const label of ['商品', '商品名称', '商品名', '商品标题', '产品名称', '宝贝名称', '品名']) {
+    const fields = extractFields([[
+      word('收货地址：北京市海淀区虚构路2号', 10, 10, 250), word(label + '：蓝牙耳机', 300, 10, 160),
+    ]], size)
+    assert.deepEqual(outputFor(fields, { address: 'full', product: 'hidden' }).rows, [
+      { label: '收货地址', text: '北京市海淀区虚构路2号', corrected: false },
+    ], label)
+    assert.deepEqual(outputFor(fields, { address: 'hidden' }, 'original').extraMasks, [
+      { x: 7, y: 7, width: 256, height: 26 },
+    ])
+  }
+})
+
+for (const [line, kind, label, text, price] of [
+  ['购买日期：2026-12-08', 'date', '购买日期', '2026-12-08', '12元'],
+  ['商品名称：iPhone 16', 'product', '商品名称', 'iPhone 16', '16元'],
+]) {
+  test('隐藏金额不会误拦同数字的' + text, () => {
+    const fields = extractFields([[word(line)], [word('价格：' + price, 10, 55)]], size)
+    assert.deepEqual(outputFor(fields, { [kind]: 'full', price: 'hidden' }).rows, [
+      { label, text, corrected: false },
+    ])
+  })
+}
+
+test('地址续行与电话同排时，分别遮挡首行、楼栋房间号、电话，卡片地址不带出电话', () => {
+  const fields = extractFields([
+    [word('收货地址：杭州市西湖区示例路28号', 10, 10, 270)],
+    [word('4栋306室', 10, 45, 100), word('电话：', 140, 45, 60), word('13800000268', 220, 45, 120)],
+  ], size)
+  assert.deepEqual(outputFor(fields, { address: 'hidden', phone: 'hidden' }, 'original').extraMasks, [
+    { x: 7, y: 7, width: 276, height: 26 }, { x: 7, y: 42, width: 106, height: 26 },
+    { x: 217, y: 42, width: 126, height: 26 },
+  ])
+  assert.deepEqual(outputFor(fields, { address: 'full', phone: 'hidden' }).rows, [
+    { label: '收货地址', text: '杭州市西湖区示例路28号4栋306室', corrected: false },
+  ])
+})
+
+test('续行房间号归属或定位不可靠时不能仅遮挡地址首行', () => {
+  for (const second of [
+    [word('4栋306室电话：13800000268', 10, 45, 300)],
+    [word('4栋306室', 10, 45, 100, 25), word('电话：13800000268', 140, 45, 200)],
+    [word('A-306', 10, 45), word('电话：13800000268', 140, 45, 200)],
+  ]) {
+    const fields = extractFields([[word('收货地址：杭州市西湖区示例路28号', 10, 10, 270)], second], size)
+    assert.throws(() => outputFor(fields, { address: 'hidden' }, 'original'), /REVIEW_FIELD/)
+    assert.throws(() => outputFor(fields, { address: 'full' }), /REVIEW_FIELD/)
+  }
+})
+
 for (const address of ['小林 北京市海淀区虚构路2号', '星河超市东门1号楼', '浙江省南宁市虚构路2号']) {
   test('城市无法可靠确认时不交付卡片行：' + address, () => {
     const fields = extractFields([[word('收货地址：'), word(address, 120, 10, 280)]], size)

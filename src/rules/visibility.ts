@@ -53,7 +53,7 @@ export function displayText(kind: FieldKind, raw: string, visibility: Visibility
   const value = text.normalize('NFKC').replace(/\s/g, '')
   switch (visibility) {
     case 'last_four': {
-      const number = value.replace(/^(?:\(\+?86\)|\+?86)-?/, '')
+      const number = value.replace(/\p{Dash}/gu, '-').replace(/^(?:\(\+?86\)|\+?86)-?/, '')
       if (/^1[3-9]\d-?\d{4}-?\d{4}$/.test(number)) return '*******' + number.slice(-4)
       break
     }
