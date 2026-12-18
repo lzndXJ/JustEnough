@@ -1,20 +1,13 @@
 import type {
-  EditContext,
   Edits,
   Field,
-  FieldChoice,
   FieldKind,
-  Mode,
-  Rect,
   Visibility,
 } from '../contracts/index.ts'
-import {
-  VISIBILITY_LABELS,
-  allowedVisibilities,
-  buildFieldChoice,
-  getFieldChoice,
-  getFieldMasks,
-} from './fields.ts'
+import { checkCardText, reviewCardFields } from '../rules/index.ts'
+import { VISIBILITY_LABELS } from './fields.ts'
+
+export { rectsOverlap } from '../rules/index.ts'
 
 /** 信息卡单行在编辑器布局视图中的展示状态（与规则模块授权与脱敏输出保持一致）。 */
 export interface CardLayoutItem {
@@ -34,138 +27,15 @@ export interface CardLayoutItem {
  * - 撤回所有跨模式的展示许可（重置为 hidden）并清空已忽略建议；
  * - 切回原图模式时，所有已识别字段均保守设为 hidden，防止因缺少选择而恢复原图像素。
  */
-export function setEditorMode(
-  { fields, edits }: Pick<EditContext, 'fields' | 'edits'>,
-  mode: Mode,
-): Edits {
-  if (edits.mode === mode) return edits
-  const resetChoices = edits.choices.map(choice => (
-    buildFieldChoice(choice.fieldId, 'hidden', choice.correctedValue)
-  ))
-  if (mode === 'card') {
-    return {
-      ...edits,
-      mode,
-      rejectedSuggestionIds: [],
-      choices: resetChoices,
-    }
-  }
-  const known = new Map(resetChoices.map(choice => [choice.fieldId, choice]))
-  return {
-    ...edits,
-    mode,
-    rejectedSuggestionIds: [],
-    choices: fields.map(field => known.get(field.id) ?? buildFieldChoice(field.id, 'hidden')),
-  }
-}
+export { changeMode as setEditorMode } from '../rules/index.ts'
 
-/** 判断两个原图矩形是否存在面积重叠（仅边缘贴合不算重叠）。 */
-export function rectsOverlap(a: Rect, b: Rect): boolean {
-  return (
-    a.x < b.x + b.width
-    && b.x < a.x + a.width
-    && a.y < b.y + b.height
-    && b.y < a.y + a.height
-  )
-}
-
-function cleanText(raw: string): string | undefined {
-  const text = raw.trim()
-  if (!text || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) return undefined
-  return text
-}
-
-function formatDateOnly(value: string): string | undefined {
-  const match = /^(\d{4})([-./年])(\d{1,2})([-./月])(\d{1,2})(日)?(?:[T ]?(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?$/.exec(value)
-  if (!match) return undefined
-  const [, year, first, month, second, day, suffix] = match
-  if (first === '年' ? second !== '月' : first !== second || suffix) return undefined
-  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)))
-  if (
-    date.getUTCFullYear() !== Number(year)
-    || date.getUTCMonth() !== Number(month) - 1
-    || date.getUTCDate() !== Number(day)
-  ) {
-    return undefined
-  }
-  return date.toISOString().slice(0, 10)
-}
-
-function formatCityOnly(value: string): string | undefined {
-  const place = value
-    .replace(/^中国/, '')
-    .replace(/^(?:\p{Script=Han}{2,4}省|内蒙古自治区|新疆维吾尔自治区|广西壮族自治区|宁夏回族自治区|西藏自治区)/u, '')
-  const city = /^(\p{Script=Han}{2,7}?市)/u.exec(place)?.[1]
-  if (!city || /[省区县镇村街路巷弄号楼栋室]/.test(city)) return undefined
-  return city
-}
-
-/**
- * 按指定可见粒度格式化信息卡展示文本。
- * 只有明确选择 full 才返回清洁全文；解析或格式校验失败时返回 undefined，绝不回退为原文。
- */
+/** 保留编辑器的可选返回值接口，解析失败时不回退到原文。 */
 export function formatCardDisplayText(
   kind: FieldKind,
   raw: string,
   visibility: Visibility,
 ): string | undefined {
-  if (visibility === 'hidden' || !allowedVisibilities(kind, 'card').includes(visibility)) {
-    return undefined
-  }
-  const cleaned = cleanText(raw)
-  if (!cleaned) return undefined
-  if (visibility === 'full') return cleaned
-
-  const normalized = cleaned.normalize('NFKC').replace(/\s/g, '')
-  switch (visibility) {
-    case 'last_four': {
-      const number = normalized.replace(/^(?:\(\+?86\)|\+?86)-?/, '')
-      if (/^1[3-9]\d-?\d{4}-?\d{4}$/.test(number)) {
-        return '*******' + number.slice(-4)
-      }
-      return undefined
-    }
-    case 'masked_name': {
-      if (/^\p{Script=Han}[\p{Script=Han}·]{1,19}$/u.test(normalized)) {
-        const chars = Array.from(normalized)
-        return (chars[0] ?? '') + '*'.repeat(chars.length - 1)
-      }
-      return undefined
-    }
-    case 'city':
-      return formatCityOnly(normalized)
-    case 'price_range': {
-      const amount = /^(?:¥|CNY|人民币)?(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?元?$/i.exec(normalized)
-      if (!amount?.[1]) return undefined
-      const start = Math.floor(Number(amount[1].replaceAll(',', '')) / 500) * 500
-      return '¥' + start + '–' + (start + 500)
-    }
-    case 'date_only':
-      return formatDateOnly(normalized)
-  }
-}
-
-function comparableText(value: string): string {
-  return value.normalize('NFKC').replace(/[\s()\-]/g, '').toLowerCase()
-}
-
-function collectProtectedSnippets(
-  fields: readonly Field[],
-  choiceById: ReadonlyMap<string, FieldChoice>,
-): readonly { readonly fieldId: string; readonly key: string }[] {
-  const protectedList: { readonly fieldId: string; readonly key: string }[] = []
-  for (const field of fields) {
-    if (!['phone', 'address', 'recipient', 'order_id'].includes(field.kind)) continue
-    const choice = choiceById.get(field.id)
-    const allowedFull = choice?.visibility === 'full' ? (choice.correctedValue ?? field.value) : undefined
-    for (const candidate of [field.value, choice?.correctedValue]) {
-      if (!candidate || candidate === allowedFull) continue
-      const text = comparableText(candidate)
-      const key = field.kind === 'phone' ? text.replace(/^\+?86(?=1\d{10}$)/, '') : text
-      if (key.length > 1) protectedList.push({ fieldId: field.id, key })
-    }
-  }
-  return protectedList
+  return checkCardText(kind, raw, visibility).text
 }
 
 /**
@@ -255,6 +125,16 @@ export function resetCardOrder(edits: Edits): Edits {
   return { ...edits, cardOrder: [] }
 }
 
+const invalidFormat = ['格式不匹配', '（当前文本无法按所选粒度可靠脱敏，不写入信息卡）'] as const
+const blockMessages = {
+  INVALID_FIELD_VALUE: invalidFormat,
+  UNSUPPORTED_VISIBILITY: invalidFormat,
+  MISSING_POSITION: ['需人工复核', '（位置缺失或存在手动遮挡框，需核对修正后且无手动框方可输出）'],
+  MANUAL_MASK: ['手动框冲突', '（与原图手动画框区域重叠，已阻止写入信息卡）'],
+  PROTECTED_VALUE: ['含受保护内容', '（包含未获准公开的敏感内容，已阻止写入信息卡）'],
+  REVIEW_FIELD: ['需人工复核', '（字段或选择存在冲突，请重新核对）'],
+} as const
+
 /**
  * 构建信息卡布局工作台的数据项：
  * - 未明确选择或忽略建议均不算授权（空卡片纳入数为 0）；
@@ -264,18 +144,13 @@ export function buildCardLayoutItems(
   fields: readonly Field[],
   edits: Edits,
 ): readonly CardLayoutItem[] {
-  const choiceById = new Map<string, FieldChoice>()
-  for (const field of fields) {
-    const choice = getFieldChoice(edits.choices, field.id)
-    if (choice) choiceById.set(field.id, choice)
-  }
-  const protectedSnippets = collectProtectedSnippets(fields, choiceById)
-
+  const reviews = reviewCardFields(fields, edits)
+  const choices = new Map(edits.choices.map(choice => [choice.fieldId, choice]))
   return orderedFieldsForCard(fields, edits.cardOrder).map(field => {
-    const choice = choiceById.get(field.id)
+    const choice = choices.get(field.id)
     const corrected = choice?.correctedValue !== undefined && choice.correctedValue !== field.value
-
-    if (!choice || choice.visibility === 'hidden') {
+    const review = reviews.get(field.id)
+    if (!review || !choice || choice.visibility === 'hidden') {
       return {
         field,
         text: '（未授权展示，不写入信息卡）',
@@ -287,78 +162,21 @@ export function buildCardLayoutItems(
       }
     }
 
-    const rects = getFieldMasks(field)
-    if (!rects && (choice.correctedValue === undefined || edits.masks.length > 0)) {
+    const visibility = choice.visibility
+    if ('issue' in review) {
+      const reason = blockMessages[review.issue]
       return {
-        field,
-        text: '（位置缺失或存在手动遮挡框，需核对修正后且无手动框方可输出）',
-        corrected,
-        authorized: true,
-        visibility: choice.visibility,
-        visibilityLabel: '需人工复核',
-        included: false,
-        blockedReason: 'REVIEW_FIELD',
+        field, corrected, visibility, authorized: true, included: false,
+        visibilityLabel: reason[0],
+        text: reason[1],
+        blockedReason: review.issue === 'INVALID_FIELD_VALUE' || review.issue === 'UNSUPPORTED_VISIBILITY'
+          ? 'INVALID_FIELD_VALUE' : 'REVIEW_FIELD',
       }
     }
-
-    if (rects?.some(rect => edits.masks.some(mask => rectsOverlap(rect, mask)))) {
-      return {
-        field,
-        text: '（与原图手动画框区域重叠，已阻止写入信息卡）',
-        corrected,
-        authorized: true,
-        visibility: choice.visibility,
-        visibilityLabel: '手动框冲突',
-        included: false,
-        blockedReason: 'REVIEW_FIELD',
-      }
-    }
-
-    const formatted = formatCardDisplayText(
-      field.kind,
-      choice.correctedValue ?? field.value,
-      choice.visibility,
-    )
-    if (formatted === undefined) {
-      return {
-        field,
-        text: '（当前文本无法按所选粒度可靠脱敏，不写入信息卡）',
-        corrected,
-        authorized: true,
-        visibility: choice.visibility,
-        visibilityLabel: '格式不匹配',
-        included: false,
-        blockedReason: 'INVALID_FIELD_VALUE',
-      }
-    }
-
-    const normalized = comparableText(formatted)
-    const leaksProtected = protectedSnippets.some(s => s.fieldId !== field.id && normalized.includes(s.key))
-    const leaksPhoneInFreeText = (
-      (field.kind === 'product' || field.kind === 'other')
-      && /1[3-9]\d{9}/.test(normalized)
-    )
-    if (leaksProtected || leaksPhoneInFreeText) {
-      return {
-        field,
-        text: '（包含未获准公开的敏感内容，已阻止写入信息卡）',
-        corrected,
-        authorized: true,
-        visibility: choice.visibility,
-        visibilityLabel: '含受保护内容',
-        included: false,
-        blockedReason: 'REVIEW_FIELD',
-      }
-    }
-
     return {
-      field,
-      text: formatted,
-      corrected,
-      authorized: true,
-      visibility: choice.visibility,
-      visibilityLabel: VISIBILITY_LABELS[choice.visibility],
-      included: true,
+      field, corrected, visibility, authorized: true, included: true,
+      text: review.row.text,
+      visibilityLabel: VISIBILITY_LABELS[visibility],
     }
   })
 }

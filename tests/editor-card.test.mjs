@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
+import { basicRules } from '../src/rules/index.ts'
 import {
   buildCardLayoutItems,
   formatCardDisplayText,
@@ -126,4 +127,87 @@ test('未明确选择或忽略建议都不算授权（空卡片为 0 项），�
   const preview2 = await session.preview()
   session.update(moveCardField(sampleFields, session.editorProps().edits, 'phone', 'up'))
   assert.throws(() => session.confirm(preview2), /STALE_PREVIEW/)
+})
+
+const card = { mode: 'card', choices: [], masks: [], cardOrder: [], rejectedSuggestionIds: [] }
+const full = fieldId => ({ fieldId, visibility: 'full' })
+const resolve = (fields, edits) => basicRules.resolve({ fields, edits, purpose: 'custom' }).rows
+
+test('编辑器与规则使用同一份城市、金额及号码脱敏结果，无法核实的城市不含原文', () => {
+  for (const [kind, value, visibility, expected] of [
+    ['address', '广西壮族自治区南宁市示例路', 'city', '南宁市'],
+    ['price', '￥１，０００．００', 'price_range', '¥1000–1500'],
+    ['phone', '+86–138‑0000−0268', 'last_four', '*******0268'],
+    ['address', '小明上海市示例路', 'city', undefined],
+    ['address', '浙江省南京市示例路', 'city', undefined],
+  ]) {
+    const fields = [{ ...sampleFields[0], id: kind, kind, value }]
+    const edits = { ...card, choices: [{ fieldId: kind, visibility }] }
+    const [item] = buildCardLayoutItems(fields, edits)
+    assert.equal(formatCardDisplayText(kind, value, visibility), expected)
+    if (expected) {
+      assert.equal(item.text, expected)
+      assert.equal(item.text, resolve(fields, edits)[0].text)
+    } else {
+      assert.equal(item.included, false)
+      assert.equal(item.blockedReason, 'INVALID_FIELD_VALUE')
+      assert.ok(!item.text.includes(value))
+      assert.throws(() => resolve(fields, edits), /INVALID_FIELD_VALUE/)
+    }
+  }
+})
+
+test('手动遮挡、缺坐标或格式异常的全文许可不会放行其他行，独立的安全行仍可编辑', () => {
+  const [recipient, phone, , order] = sampleFields
+  for (const [field, masks] of [
+    [phone, [{ id: 'manual', ...phone.occurrences[0].rect }]],
+    [{ ...phone, occurrences: [] }, []],
+    [{ ...phone, value: '138\u200b0000 0268' }, []],
+  ]) {
+    const fields = [order, field, recipient]
+    const edits = { ...card, masks, choices: [
+      { ...full(order.id), correctedValue: '编号 138.0000.0268' }, full(phone.id), full(recipient.id),
+    ] }
+    const [alias, blocked, safe] = buildCardLayoutItems(fields, edits)
+    assert.equal(alias.included, false)
+    assert.equal(alias.visibilityLabel, '含受保护内容')
+    assert.equal(blocked.included, false)
+    assert.equal(safe.included, true)
+    assert.throws(() => resolve(fields, edits), /REVIEW_FIELD|INVALID_FIELD_VALUE/)
+  }
+})
+
+test('点号、间隔号和全角符号不能让其他行夹带未授权号码、订单号或姓名', () => {
+  for (const [kind, value] of [
+    ['order_id', 'JE138.0000.0268'], ['address', '号码 １３８／００００／０２６８'],
+    ['product', '耳机 139·0000·3742'], ['other', '备注 JE.2026_1208/1036'], ['address', '林·晓然'],
+  ]) {
+    const fields = [...sampleFields, { ...sampleFields[0], id: 'extra', kind, value }]
+    const edits = { ...card, choices: [full('extra')] }
+    assert.equal(buildCardLayoutItems(fields, edits).at(-1).included, false)
+    assert.throws(() => resolve(fields, edits), /REVIEW_FIELD/)
+  }
+})
+
+test('因夹带隐藏金额被拦截的商品行也不能给其他行授权，结果与顺序无关', () => {
+  const product = { ...sampleFields[0], id: 'product', kind: 'product', value: '耳机 实付649' }
+  const price = { ...sampleFields[1], id: 'price', kind: 'price', value: '￥649.00' }
+  const alias = { ...sampleFields[2], value: '耳机 实·付649' }
+  const edits = { ...card, choices: [full(product.id), full(alias.id)] }
+  for (const fields of [[product, price, alias], [alias, product, price]]) {
+    const items = buildCardLayoutItems(fields, edits)
+    assert.deepEqual(items.filter(item => item.included), [])
+    assert.throws(() => resolve(fields, edits), /REVIEW_FIELD/)
+    const allowed = { ...edits, choices: [...edits.choices, full(price.id)] }
+    assert.deepEqual(buildCardLayoutItems(fields, allowed).map(item => item.text), resolve(fields, allowed).map(row => row.text))
+  }
+})
+
+test('原图已有许可及冲突的卡片选择都不能计入卡片展示', () => {
+  for (const edits of [
+    baseEdits, { ...card, choices: [full('phone'), full('phone')] },
+    { ...card, choices: [full('phone'), full('missing')] },
+  ]) {
+    assert.equal(buildCardLayoutItems(sampleFields, edits).some(item => item.included), false)
+  }
 })

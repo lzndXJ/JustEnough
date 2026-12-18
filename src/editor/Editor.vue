@@ -130,7 +130,6 @@ const fieldNotice = ref('')
 const draft = shallowRef<Rect>()
 const activeMask = shallowRef<MaskRegion>()
 const history = shallowRef<HistoryState>(createHistory())
-const activePointers = new Set<number>()
 let interaction: Interaction | undefined
 let resizeObserver: ResizeObserver | undefined
 
@@ -157,11 +156,8 @@ const actionableHideSuggestions = computed(() => activeSuggestions.value.filter(
   return Boolean(target && (isCardMode.value || getFieldMasks(target) !== null))
 }))
 
-const invalidOriginalFields = computed(() => (
-  !isCardMode.value
-    ? props.fields.filter(field => hasInvalidOriginalChoice(field, props.edits))
-    : []
-))
+const invalidChoiceCount = computed(() =>
+  props.edits.choices.length - clearInvalidOriginalChoices(props.edits, props.fields).choices.length)
 
 /** 原图画布仅对定位完整的已隐藏字段绘制黑框，避免把部分缺坐标字段伪装成已完整覆盖。 */
 const fieldMasks = computed(() => props.fields.flatMap(field => {
@@ -221,11 +217,12 @@ function syncStageBox(): StageBox {
 }
 
 function isCompactMask(mask: MaskRegion): boolean {
-  return isCompactMaskOnStage(mask, stageBox.value, props.image)
+  // 两侧各有 28px 的触控手柄，中间至少留出 16px 用于移动。
+  return isCompactMaskOnStage(mask, stageBox.value, props.image, 72)
 }
 
 function isNearTopEdge(mask: MaskRegion): boolean {
-  return mask.y / props.image.height < 0.12
+  return mask.y / props.image.height * stageBox.value.height < 62
 }
 
 /** 将键盘焦点移至指定手动遮挡框，若目标不存在则回落到可聚焦的工作区容器。 */
@@ -277,6 +274,8 @@ function switchMode(mode: Mode) {
   if (props.edits.mode === mode) return
   resetInteraction()
   comparing.value = false
+  editingFieldId.value = undefined
+  correctionDraft.value = ''
   fieldNotice.value = ''
   const next = setEditorMode({ fields: props.fields, edits: props.edits }, mode)
   history.value = clearHistory()
@@ -349,17 +348,11 @@ function fieldVisibility(fieldId: string): Visibility {
   return isCardMode.value ? 'hidden' : 'full'
 }
 
-/** 获取指定字段当前的展示文本（卡片模式下若已授权部分脱敏则展示脱敏结果）。 */
+// 信息卡侧栏与工作台共用审核结果。只有主动打开编辑时才回填原值。
 function fieldTextInfo(field: Field) {
-  const choice = getFieldChoice(props.edits.choices, field.id)
-  const raw = displayFieldText(field, choice)
-  if (isCardMode.value && choice && choice.visibility !== 'hidden' && choice.visibility !== 'full') {
-    const formatted = formatCardDisplayText(field.kind, raw.text, choice.visibility)
-    if (formatted !== undefined) {
-      return { text: formatted, corrected: raw.corrected }
-    }
-  }
-  return raw
+  if (!isCardMode.value) return displayFieldText(field, getFieldChoice(props.edits.choices, field.id))
+  const item = cardItems.value.find(row => row.field.id === field.id)
+  return { text: item?.included ? item.text : '未展示', corrected: !!item?.corrected }
 }
 
 /** 获取字段原始/修正后的编辑基准文本（供修正输入框回填）。 */
@@ -505,21 +498,16 @@ function resetInteraction() {
   interaction = undefined
 }
 
-function releasePointer(pointerId: number) {
-  activePointers.delete(pointerId)
-  if (interaction?.pointer === pointerId) resetInteraction()
+// 第二根手指即使落在画布外，也要先放弃第一根手指尚未提交的操作。
+function interruptGesture(event: PointerEvent) {
+  if (interaction && interaction.pointer !== event.pointerId) resetInteraction()
 }
 
-/** 记录指针类型并防护多指手势冲突：双指触控时安全回滚未提交的单指草稿。 */
 function trackPointerDown(event: PointerEvent): boolean {
+  if (!event.isPrimary || event.button !== 0 || comparing.value || interaction) return false
   if (event.pointerType === 'touch') touchMode.value = true
   else if (event.pointerType === 'mouse') touchMode.value = false
-  activePointers.add(event.pointerId)
-  if (activePointers.size > 1) {
-    resetInteraction()
-    return false
-  }
-  return event.button === 0 && !comparing.value && !interaction && event.isPrimary
+  return true
 }
 
 /** 在空白画布上按下指针，开始绘制新的手动遮挡框。 */
@@ -559,10 +547,6 @@ function startResize(mask: MaskRegion, handle: ResizeHandle, event: PointerEvent
 /** 随指针移动实时更新画框草稿、平移预览或缩放预览。 */
 function onPointerMove(event: PointerEvent) {
   if (!interaction || interaction.pointer !== event.pointerId) return
-  if (activePointers.size > 1) {
-    resetInteraction()
-    return
-  }
   const point = position(event)
   if (interaction.kind === 'draw') {
     draft.value = createRectFromDrag(interaction.origin, point, props.image, interaction.minExtent)
@@ -579,7 +563,6 @@ function onPointerMove(event: PointerEvent) {
 
 /** 释放指针时结束交互，并在坐标确有变更时提交一次不可变快照。 */
 function onPointerUp(event: PointerEvent) {
-  activePointers.delete(event.pointerId)
   if (interaction?.pointer !== event.pointerId) return
   onPointerMove(event)
   const current = interaction
@@ -606,7 +589,7 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onPointerCancel(event: PointerEvent) {
-  releasePointer(event.pointerId)
+  if (interaction?.pointer === event.pointerId) resetInteraction()
 }
 
 /** 删除指定手动遮挡框，并支持通过撤销恢复。 */
@@ -631,7 +614,7 @@ function hasBlockingModal(): boolean {
 
 /** 处理 Ctrl/Cmd+Z 撤销与重做快捷键，保留原生输入框自身的撤销行为。 */
 function onGlobalKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || isEditableTarget(event.target) || hasBlockingModal()) return
+  if (event.isComposing || event.defaultPrevented || isEditableTarget(event.target) || hasBlockingModal()) return
   const action = matchHistoryShortcut(event)
   if (!action) return
   event.preventDefault()
@@ -649,7 +632,9 @@ function onMaskKeydown(mask: MaskRegion, event: KeyboardEvent) {
   }
   if (event.key === 'Escape') {
     event.preventDefault()
+    resetInteraction()
     selectedId.value = undefined
+    workspaceEl.value?.focus({ preventScroll: true })
     return
   }
   const distance = event.shiftKey ? 1 : 10
@@ -679,16 +664,18 @@ watch(() => props.edits.masks, masks => {
   }
 })
 
-watch(() => props.fields, list => {
-  if (editingFieldId.value && !list.some(f => f.id === editingFieldId.value)) {
-    editingFieldId.value = undefined
-    correctionDraft.value = ''
-  }
+watch(() => props.fields, (_, previous) => {
+  // 不把上一批的修正草稿和授权记录带入新字段。首次返回保留在途的手动操作。
+  if (!previous.length) return
+  resetInteraction()
+  editingFieldId.value = undefined
+  correctionDraft.value = ''
+  fieldNotice.value = ''
+  history.value = clearHistory()
 })
 
 watch(() => props.purpose, () => {
   resetInteraction()
-  activePointers.clear()
   selectedId.value = undefined
   fieldNotice.value = ''
   history.value = clearHistory()
@@ -700,7 +687,6 @@ watch(() => props.image, (next, prev) => {
   URL.revokeObjectURL(source.value)
   source.value = URL.createObjectURL(next.file)
   resetInteraction()
-  activePointers.clear()
   selectedId.value = undefined
   editingFieldId.value = undefined
   fieldNotice.value = ''
@@ -711,6 +697,7 @@ watch(() => props.image, (next, prev) => {
 onMounted(() => {
   syncStageBox()
   window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('pointerdown', interruptGesture, true)
   if (typeof ResizeObserver !== 'undefined' && stage.value) {
     resizeObserver = new ResizeObserver(() => syncStageBox())
     resizeObserver.observe(stage.value)
@@ -719,6 +706,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('pointerdown', interruptGesture, true)
   resizeObserver?.disconnect()
   URL.revokeObjectURL(source.value)
 })
@@ -892,10 +880,10 @@ onUnmounted(() => {
         <span>{{ recognitionStatus.text }}</span>
       </div>
 
-      <div v-if="invalidOriginalFields.length" class="invalid-choice-banner" role="alert">
+      <div v-if="invalidChoiceCount" class="invalid-choice-banner" role="alert">
         <div class="invalid-banner-text">
           <AlertTriangle />
-          <span>存在 {{ invalidOriginalFields.length }} 项原图无法自动处理的字段选择，需清除并改用手动画框后才能预览。</span>
+          <span>存在 {{ invalidChoiceCount }} 项原图无法自动处理的字段选择，需清除并改用手动画框后才能预览。</span>
         </div>
         <button type="button" class="mini-btn primary-mini" @click="clearAllInvalidChoices">
           清除无效选择
@@ -1129,13 +1117,13 @@ onUnmounted(() => {
 }
 
 .manual-mask.compact .mask-remove {
-  top: -28px;
+  top: -42px;
   right: 0;
 }
 
 .manual-mask.compact.near-top .mask-remove {
   top: auto;
-  bottom: -28px;
+  bottom: -42px;
 }
 
 .mask-remove:hover {
@@ -1148,7 +1136,10 @@ onUnmounted(() => {
   height: 13px;
 }
 
+/* 每侧最多占框内四分之一，窄框的中心始终可拖动。 */
 .handle {
+  --grip: 14px;
+  --edge: min(0px, calc(25% - var(--grip)));
   position: absolute;
   width: 14px;
   height: 14px;
@@ -1167,14 +1158,14 @@ onUnmounted(() => {
   border: 1px solid #141619;
 }
 
-.handle-nw { top: 0; left: 0; cursor: nwse-resize; }
-.handle-n { top: 0; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
-.handle-ne { top: 0; right: 0; cursor: nesw-resize; }
-.handle-e { top: 50%; right: 0; transform: translateY(-50%); cursor: ew-resize; }
-.handle-se { bottom: 0; right: 0; cursor: nwse-resize; }
-.handle-s { bottom: 0; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
-.handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
-.handle-w { top: 50%; left: 0; transform: translateY(-50%); cursor: ew-resize; }
+.handle-nw { top: var(--edge); left: var(--edge); cursor: nwse-resize; }
+.handle-n { top: var(--edge); left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.handle-ne { top: var(--edge); right: var(--edge); cursor: nesw-resize; }
+.handle-e { top: 50%; right: var(--edge); transform: translateY(-50%); cursor: ew-resize; }
+.handle-se { bottom: var(--edge); right: var(--edge); cursor: nwse-resize; }
+.handle-s { bottom: var(--edge); left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.handle-sw { bottom: var(--edge); left: var(--edge); cursor: nesw-resize; }
+.handle-w { top: 50%; left: var(--edge); transform: translateY(-50%); cursor: ew-resize; }
 
 .card-stage {
   align-items: stretch;
@@ -1648,6 +1639,7 @@ onUnmounted(() => {
 }
 
 .touch-mode .handle {
+  --grip: 28px;
   width: 28px;
   height: 28px;
 }
@@ -1664,12 +1656,12 @@ onUnmounted(() => {
 }
 
 .touch-mode .manual-mask.compact .mask-remove {
-  top: -34px;
+  top: -62px;
 }
 
 .touch-mode .manual-mask.compact.near-top .mask-remove {
   top: auto;
-  bottom: -34px;
+  bottom: -62px;
 }
 
 @media (max-width: 760px) {
@@ -1701,6 +1693,7 @@ onUnmounted(() => {
 
 @media (pointer: coarse) {
   .handle {
+    --grip: 28px;
     width: 28px;
     height: 28px;
   }

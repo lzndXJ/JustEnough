@@ -8,6 +8,7 @@ import type {
   Suggestion,
   Visibility,
 } from '../contracts/index.ts'
+import { getFieldMasks, visibilityOptions } from '../rules/index.ts'
 import type { EditorProps } from './index.ts'
 
 /** 字段种类的中文展示标签。 */
@@ -33,22 +34,11 @@ export const VISIBILITY_LABELS: Readonly<Record<Visibility, string>> = {
   date_only: '仅留日期',
 }
 
-/** 信息卡模式下支持部分脱敏粒度的字段种类映射。 */
-const PARTIAL_VISIBILITY: Partial<Readonly<Record<FieldKind, Visibility>>> = {
-  recipient: 'masked_name',
-  phone: 'last_four',
-  address: 'city',
-  price: 'price_range',
-  date: 'date_only',
-}
+export { getFieldMasks }
 
-/**
- * 获取指定字段种类在当前编辑模式下允许选择的可见范围值列表。
- * 原图输出仅支持整项隐藏或完整保留，禁止在原图模式提供或写入部分脱敏粒度。
- */
+/** 可见范围与最终交付共用一套规则，原图仅支持整项遮挡或保留。 */
 export function allowedVisibilities(kind: FieldKind, mode: Mode = 'original'): readonly Visibility[] {
-  const partial = mode === 'card' ? PARTIAL_VISIBILITY[kind] : undefined
-  return partial ? ['hidden', partial, 'full'] : ['hidden', 'full']
+  return visibilityOptions(kind, mode)
 }
 
 /** 获取指定字段种类在当前模式下可展示的可见范围选项及标签。 */
@@ -60,29 +50,6 @@ export function visibilityOptionsFor(kind: FieldKind, mode: Mode = 'original'): 
     value,
     label: VISIBILITY_LABELS[value],
   }))
-}
-
-/**
- * 提取同一字段所有出现位置的合法原图矩形。
- * 只要无出现记录或任一处坐标缺失/非法，返回 null，原图模式只能引导用户逐处手动画框。
- */
-export function getFieldMasks(field: Field): readonly Rect[] | null {
-  if (!field.occurrences.length) return null
-  const masks: Rect[] = []
-  for (const { rect } of field.occurrences) {
-    if (
-      !rect
-      || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
-      || rect.x < 0
-      || rect.y < 0
-      || rect.width <= 0
-      || rect.height <= 0
-    ) {
-      return null
-    }
-    masks.push(rect)
-  }
-  return masks
 }
 
 /** 判断字段是否存在缺失或不可靠的坐标位置。 */
