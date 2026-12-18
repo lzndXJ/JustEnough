@@ -197,6 +197,17 @@ test('相似型号和已授权的日期不会被当作受保护的金额或时�
   assert.deepEqual(rows(data).map(row => row.text), [value, '¥500–1000', '2026-12-08'])
 })
 
+test('商品修正文本夹带促销价时，卡片层独立拦截隐藏或区间授权的金额', () => {
+  for (const visibility of ['hidden', 'price_range']) {
+    const data = context([select('price', visibility)])
+    for (const value of ['耳机 到手价：649.00', '耳机 券后价 649', '耳机 折后价: ６４９', '耳机 优 惠 价 649']) {
+      data.edits = correctField(data, 'product', value)
+      data.edits = setFieldVisibility(data, 'product', 'full')
+      assert.throws(() => rows(data), /REVIEW_FIELD/, value)
+    }
+  }
+})
+
 test('隐藏非补零的日期时不能在商品行改用另一种日期格式', () => {
   const data = context([select('product', 'full'), select('date', 'hidden')])
   const values = { product: '耳机 2026年3月7日', date: '2026/3/7 10:05:30' }

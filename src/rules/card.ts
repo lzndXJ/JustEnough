@@ -1,4 +1,5 @@
 import type { CardRow, EditContext, FieldChoice, FieldKind } from '../contracts/index.ts'
+import { currency, priceLabel } from '../priceLabels.ts'
 import { getFieldMasks, overlaps } from './positions.ts'
 import { displayText } from './visibility.ts'
 
@@ -15,13 +16,15 @@ function comparable(value: string) {
     .replace(/[()\p{Dash}]/gu, '')
 }
 
+const pricePrefix = new RegExp(`(?:${priceLabel.source}|金额|总额|${currency.source}):?$`, 'i')
+
 // 只有金额字段、金额标签或货币单位能说明数字是价格。月份、门牌和型号可与价格同数。
 function amountsIn(text: string, kind: FieldKind) {
   const value = text.normalize('NFKC').replace(/\s+/g, ' ').replace(/ ?([.,]) ?/g, '$1')
   const amounts = new Set<number>()
   for (const match of value.matchAll(/\d+(?:[ .,]\d+)*/g)) {
-    const before = value.slice(0, match.index).trimEnd()
-    const labeled = kind === 'price' || /(?:金额|总额|合计|价格|单价|售价|实付款?|¥|CNY|人民币) ?:?$/i.test(before)
+    const before = value.slice(0, match.index).replace(/\s/g, '')
+    const labeled = kind === 'price' || pricePrefix.test(before)
     const yuan = /^ ?元/.test(value.slice(match.index + match[0].length))
     if (!labeled && !yuan) continue
     // 从金额标记一侧合并拆散的数字，保留另一侧可能存在的独立型号数字。

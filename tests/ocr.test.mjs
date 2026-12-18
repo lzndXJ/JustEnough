@@ -233,6 +233,30 @@ test('商品名与无标签金额或时刻粘连时必须先核对', () => {
   }
 })
 
+test('促销价与商品同排时单独定位，完整商品行不能带出隐藏或仅按区间展示的金额', () => {
+  for (const label of ['到手价', '券后价', '优惠价', '折后价', '活动价']) {
+    const fields = extractFields([
+      [word('商品名称：蓝牙耳机', 10, 10, 180), word(label + '：649.00', 240, 10, 140)],
+      [word('实付金额：649.00', 40, 60, 180)],
+    ], size)
+    const product = { label: '商品名称', text: '蓝牙耳机', corrected: false }
+    assert.deepEqual(outputFor(fields, { product: 'full', price: 'hidden' }).rows, [product], label)
+    assert.deepEqual(outputFor(fields, { product: 'full', price: 'price_range' }).rows, [
+      product, { label: '价格', text: '¥500–1000', corrected: false },
+    ], label)
+    assert.deepEqual(outputFor(fields, { price: 'hidden' }, 'original').extraMasks, [
+      { x: 237, y: 7, width: 146, height: 26 }, { x: 37, y: 57, width: 186, height: 26 },
+    ], label)
+  }
+})
+
+test('促销用词没有后接金额时仍属于商品名', () => {
+  const fields = extractFields([[word('商品名称：蓝牙耳机特价版'), word('到手价￥649', 190)]], size)
+  assert.deepEqual(outputFor(fields, { product: 'full', price: 'hidden' }).rows, [
+    { label: '商品名称', text: '蓝牙耳机特价版', corrected: false },
+  ])
+})
+
 for (const second of [['138-0000-0268'], ['138', '0000', '0268'], ['+86', '138', '0000', '0268']]) {
   test('并排的不同格式及下一行的重复号码全部遮挡：' + second.join(' '), () => {
     const fields = extractFields([
@@ -331,6 +355,36 @@ test('订单号与疑似电话号码挤在一个词框时需复核，不能放�
   assert.throws(() => outputFor(fields, { phone: 'hidden' }, 'original'), /REVIEW_FIELD/)
 })
 
+test('手机号后的独立英文词框不影响订单号分界、重复遮挡与尾号授权', () => {
+  for (const parts of [['13800000268'], ['138', '0000', '0268'], ['+86', '138–0000–0268']]) {
+    const first = [
+      word('订单号：JE202612081036', 10, 10, 200),
+      ...parts.map((s, i) => word(s, 240 + i * 80, 10, 70)),
+      word('VIP', 520),
+    ]
+    const single = extractFields([first], size)
+    assert.deepEqual(outputFor(single, { order_id: 'full' }).rows, [
+      { label: '订单编号', text: 'JE202612081036', corrected: false },
+    ])
+    const repeated = extractFields([first, [word('电话：13800000268', 50, 55, 150)]], size)
+    assert.deepEqual(outputFor(repeated, { phone: 'hidden' }, 'original').extraMasks, [
+      { x: 237, y: 7, width: 80 * parts.length - 4, height: 26 },
+      { x: 47, y: 52, width: 156, height: 26 },
+    ])
+    assert.equal(outputFor(repeated, { phone: 'last_four' }).rows[0].text, '*******0268')
+  }
+})
+
+test('混在同一词框的订单、手机号和英文后缀需复核，独立型号仍不识别成电话', () => {
+  const fields = extractFields([
+    [word('订单号：JE20261208103613800000268VIP')],
+    [word('电话：13800000268', 10, 55)],
+  ], size)
+  assert.throws(() => outputFor(fields, { order_id: 'full' }), /REVIEW_FIELD/)
+  assert.throws(() => outputFor(fields, { phone: 'hidden' }, 'original'), /REVIEW_FIELD/)
+  assert.deepEqual(extractFields([[word('型号：ZX13800000268C')]], size), [])
+})
+
 test('地址在各类商品标签前结束，隐藏商品后不把商品文字和位置交给地址行', () => {
   for (const label of ['商品', '商品名称', '商品名', '商品标题', '产品名称', '宝贝名称', '品名']) {
     const fields = extractFields([[
@@ -373,6 +427,10 @@ test('地址续行与电话同排时，分别遮挡首行、楼栋房间号、�
 
 test('续行房间号归属或定位不可靠时不能仅遮挡地址首行', () => {
   for (const second of [
+    [word('A-306', 10, 45)],
+    [word('A–306', 10, 45)],
+    [word('A-', 10, 45), word('306', 100, 45)],
+    [word('306', 10, 45)],
     [word('4栋306室电话：13800000268', 10, 45, 300)],
     [word('4栋306室', 10, 45, 100, 25), word('电话：13800000268', 140, 45, 200)],
     [word('A-306', 10, 45), word('电话：13800000268', 140, 45, 200)],
