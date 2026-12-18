@@ -37,15 +37,18 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     return (type, ...touchPoints) => session.send('Input.dispatchTouchEvent', { type, touchPoints })
   }
 
-  async function checkPhonePreview(page) {
+  async function checkMaskedPreview(page, x, y, width, height) {
     await page.getByRole('button', { name: '预览处理结果' }).click()
-    const black = await page.getByAltText('即将交付的处理副本').evaluate(async img => {
+    const black = await page.getByAltText('即将交付的处理副本').evaluate(async (img, [x, y, w, h]) => {
       await img.decode()
-      const ctx = document.createElement('canvas').getContext('2d')
-      ctx.drawImage(img, 316, 586, 250, 60, 0, 0, 250, 60)
-      return ctx.getImageData(0, 0, 250, 60).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0))
-    })
-    assert.ok(black, '示例手机号在预览文件中应保持不透明纯黑')
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, -x, -y)
+      return ctx.getImageData(0, 0, w, h).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0))
+    }, [x, y, width, height])
+    assert.ok(black, '预览文件的整个指定区域应为不透明纯黑')
   }
 
   await t.test('示例和上传图片共用空心绿框，预览遮黑，返回编辑后恢复绿框', async t => {
@@ -119,7 +122,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
       await page.keyboard.press('Delete')
       assert.equal(await address.count(), 0)
       assert.equal(await phone.count(), 1)
-      await checkPhonePreview(page)
+      await checkMaskedPreview(page, 316, 586, 250, 60)
     })
 
     await t.test(entry + '第二指落在画布留白时取消单指移动，保留原遮挡和历史', async t => {
@@ -149,7 +152,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
       assert.equal(await phone.getAttribute('style'), initial)
       assert.equal(await page.locator('.picture .mask').count(), 2)
       assert.ok(await page.getByRole('button', { name: '撤销' }).isDisabled())
-      await checkPhonePreview(page)
+      await checkMaskedPreview(page, 316, 586, 250, 60)
     })
   }
 
@@ -194,12 +197,10 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await field.isChecked())
   })
 
-  await t.test('明确保留跨用途和批量操作生效，预览仍可定位未处理字段', async t => {
+  await t.test('同一用途下批量操作跳过明确保留的字段，预览仍可定位未处理字段', async t => {
     const page = await open(t)
     await page.getByRole('checkbox', { name: /收件人/ }).hover()
     await page.getByRole('button', { name: '保留收件人' }).click()
-    await page.getByRole('radio', { name: '联系客服' }).check()
-    await page.getByRole('radio', { name: '公开晒单' }).check()
     await page.locator('.apply').click()
     assert.equal(await page.locator('.mask').count(), 3)
     await page.keyboard.press('Control+z')
@@ -210,6 +211,35 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     await dialog.getByRole('button', { name: '订单编号' }).click()
     assert.equal(await page.locator('.guide.is-linked').count(), 1)
     assert.equal(await page.locator('.mask').count(), 2)
+  })
+
+  await t.test('联系客服取消勾选订单号后改为公开晒单，旧许可不能撤销恢复，预览完整遮黑', async t => {
+    const page = await open(t)
+    const order = page.getByRole('checkbox', { name: /订单编号/ })
+    await page.getByRole('radio', { name: '联系客服' }).check()
+    await order.click()
+    await order.click()
+    assert.equal(await order.isChecked(), false)
+    await page.getByRole('radio', { name: '公开晒单' }).check()
+    assert.ok(await page.getByRole('button', { name: '撤销' }).isDisabled())
+    await page.keyboard.press('Control+z')
+    await page.locator('.apply').click()
+    assert.ok(await order.isChecked())
+    await checkMaskedPreview(page, 316, 774, 312, 60)
+  })
+
+  await t.test('用途切换时即使当前只有隐藏选项，也不能重做旧的公开许可', async t => {
+    const page = await open(t)
+    const phone = page.getByRole('checkbox', { name: /手机号码/ })
+    const redo = page.getByRole('button', { name: '重做' })
+    await phone.click()
+    await page.keyboard.press('Control+z')
+    assert.ok(await phone.isChecked())
+    assert.ok(await redo.isEnabled())
+    await page.getByRole('radio', { name: '推荐朋友' }).check()
+    assert.ok(await redo.isDisabled())
+    await page.keyboard.press('Control+Shift+z')
+    assert.ok(await phone.isChecked())
   })
 
   await t.test('手机浏览默认不画框，首屏可触达字段与预览，按住原图后恢复', async t => {

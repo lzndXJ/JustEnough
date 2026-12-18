@@ -67,31 +67,37 @@ test('批量采纳跳过明确保留项，撤销和重做快照同时恢复建�
   assert.deepEqual(edits().rejectedSuggestionIds, [])
 })
 
-test('切换用途只更新建议并使旧预览失效，明确保留、字段遮挡和手动框不变', async () => {
-  const { session, rows, edits } = await start([address, phone, order])
-  const kept = chooseFields({ ...edits(), masks: [manual] }, [rows()[0]], false)
-  session.update(chooseFields(kept, [rows()[1]], true))
-  const before = structuredClone(edits())
-  const preview = await session.preview()
+test('客服勾选再取消的订单号不能随公开晒单放行，批量操作后订单号与手动框均被遮挡', async () => {
+  const { session, rows, edits, rendered } = await start([address, order])
   session.changePurpose('customer_support')
-  assert.throws(() => session.confirm(preview), /STALE_PREVIEW/)
-  assert.deepEqual(rows().map(row => row.pending.length), [0, 0, 0])
+  session.update(chooseFields({ ...edits(), masks: [manual] }, [rows()[1]], true))
+  session.update(chooseFields(edits(), [rows()[1]], false))
+  const previous = await session.preview()
+  assert.deepEqual(rendered(), rects([manual]))
+
   session.changePurpose('public_post')
-  assert.deepEqual(rows().map(row => row.pending.length), [0, 0, 1])
-  assert.deepEqual(edits(), before)
+  assert.throws(() => session.confirm(previous), /STALE_PREVIEW/)
+  session.update(applySuggestions(edits(), rows()))
+  await session.preview()
+  assert.deepEqual(rendered(), rects([manual, order.occurrences[0].rect, address.occurrences[0].rect]))
+  assert.equal(rows()[1].kept, false)
+  assert.equal(rows()[1].hidden, true)
+  assert.deepEqual(edits().rejectedSuggestionIds, [])
 })
 
-test('原图中单独的旧 full 不随用途沿用，也不抹掉其他字段的明确保留；信息卡仍需复核', async () => {
-  const { session, rows, edits } = await start([address, order])
+test('切换用途后撤回保留和完整展示许可，保留修正值与已有遮挡', async () => {
+  const { session, rows, edits } = await start([address, order, phone])
   const kept = chooseFields(edits(), [rows()[0]], false)
-  session.update({ ...kept, choices: [...kept.choices, { fieldId: order.id, visibility: 'full' }] })
-  assert.equal(rows()[1].kept, false)
+  session.update({ ...kept, choices: [
+    ...kept.choices, { fieldId: order.id, visibility: 'full', correctedValue: '修正编号' },
+    { fieldId: phone.id, visibility: 'hidden' },
+  ] })
   session.changePurpose('recommend')
-  assert.equal(rows()[0].kept, true)
-  assert.equal(rows()[1].hidden, true)
-  session.update({ ...edits(), mode: 'card' })
-  session.changePurpose('customer_support')
   assert.ok(rows().every(row => row.hidden && !row.kept))
+  assert.equal(edits().choices[1].correctedValue, '修正编号')
+  session.update({ ...edits(), mode: 'card', choices: [{ fieldId: order.id, visibility: 'full' }] })
+  session.changePurpose('customer_support')
+  assert.equal(rows()[1].hidden, true)
 })
 
 test('同一字段单处遮挡可撤回，整项隐藏后不能通过局部删除或移动绕开', async () => {
@@ -180,16 +186,57 @@ test('重新识别后同一位置编号坐标改变，原框留在原处，新�
   assert.deepEqual(rendered(), [phone.occurrences[0].rect])
 })
 
-test('保留其余位置仅拒绝未处理建议，不揭开已经遮好的位置', async () => {
+test('保留其余只对当时可见的位置生效，移动第一处后批量只补第一处', async () => {
+  const { session, rows, edits, rendered } = await start([phone])
+  const [first, second] = phone.occurrences.map(o => o.rect)
+  session.update(editArea(session.editorProps(), rows(), rows()[0].pending[0]))
+  session.update(keepVisible(edits(), rows()[0]))
+  assert.ok(rows()[0].partial && rows()[0].kept)
+  assert.equal(applySuggestions(edits(), rows()), edits())
+  await session.preview()
+  assert.deepEqual(rendered(), [first])
+
+  session.update(editArea(session.editorProps(), rows(), rows()[0].areas[0], manual))
+  const exposed = rows()[0]
+  session.update(applySuggestions(edits(), rows()))
+  await session.preview()
+  assert.deepEqual(rendered(), [...rects([manual]), first])
+  assert.deepEqual(exposed.pending.map(a => a.rect), [first])
+  assert.equal(exposed.kept, false)
+  assert.deepEqual(rows()[0].areas.filter(a => a.kind === 'clear').map(a => a.rect), [second])
+  assert.equal(rows()[0].kept, true)
+  assert.equal(applySuggestions(edits(), rows()), edits())
+})
+
+test('保留其余后删除手动框，仅对应位置恢复建议，整项改选会清除位置决定', async () => {
+  const { session, rows, edits, rendered } = await start([phone])
+  const hand = { ...phone.occurrences[0].rect, id: 'hand' }
+  session.update({ ...edits(), masks: [hand] })
+  const oldGuide = rows()[0].pending[0]
+  session.update(keepVisible(edits(), rows()[0]))
+  const area = canvasAreas(rows(), edits()).find(a => a.id === hand.id)
+  session.update(editArea(session.editorProps(), rows(), area))
+  assert.deepEqual(rows()[0].pending.map(a => a.rect), [phone.occurrences[0].rect])
+  assert.equal(editArea(session.editorProps(), rows(), oldGuide), edits())
+  session.update(editArea(session.editorProps(), rows(), rows()[0].pending[0]))
+  await session.preview()
+  assert.deepEqual(rendered(), [phone.occurrences[0].rect])
+  session.update(chooseFields(edits(), rows(), true))
+  assert.deepEqual(edits().rejectedSuggestionIds, [])
+  await session.preview()
+  assert.deepEqual(rendered(), phone.occurrences.map(o => o.rect))
+})
+
+test('保留其余后切换用途，保留单处遮挡，其他位置需重新核对', async () => {
   const { session, rows, edits, rendered } = await start([phone])
   session.update(editArea(session.editorProps(), rows(), rows()[0].pending[0]))
   session.update(keepVisible(edits(), rows()[0]))
   session.changePurpose('recommend')
-  assert.ok(rows()[0].partial && rows()[0].kept)
-  assert.equal(rows()[0].pending.length, 0)
-  assert.equal(applySuggestions(edits(), rows()), edits())
+  assert.equal(rows()[0].kept, false)
+  assert.deepEqual(rows()[0].pending.map(a => a.rect), [phone.occurrences[1].rect])
+  session.update(applySuggestions(edits(), rows()))
   await session.preview()
-  assert.deepEqual(rects(rendered()), [phone.occurrences[0].rect])
+  assert.deepEqual(rendered(), phone.occurrences.map(o => o.rect))
 })
 
 test('手动遮住一处显示部分遮挡，批量操作只补其余位置', async () => {

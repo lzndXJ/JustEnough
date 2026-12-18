@@ -194,9 +194,8 @@ watch([() => props.purpose, () => props.fields, () => props.edits, () => props.i
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
     editing.value = selected.value = fieldsHover.value = fieldsFocus.value = undefined
-    if (changedSource || edits.mode !== 'original' || edits !== prevEdits) {
-      history.value = createHistory()
-    }
+    // 即使当前快照不变，旧用途下的撤销和重做记录也可能包含展示许可。
+    history.value = createHistory()
   })
 onMounted(() => window.addEventListener('keydown', keydown))
 onUnmounted(() => window.removeEventListener('keydown', keydown))

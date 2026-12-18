@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { CircleAlert, CircleCheck, Eye, Trash2, X } from '@lucide/vue'
 import type { ConfirmedFile, SourceImage } from '../contracts/index.ts'
 import { createJustEnough, type OpenResult } from './index.ts'
@@ -11,6 +12,7 @@ const attachment = shallowRef<ConfirmedFile>()
 const thumbnail = ref('')
 const dialog = ref<HTMLDialogElement>()
 const discardDialog = ref<HTMLDialogElement>()
+const resolveLeave = shallowRef<(leave: boolean) => void>()
 const dirty = ref(false)
 const actions = ref<HTMLDivElement>()
 const sample = ref(false)
@@ -55,9 +57,36 @@ function cancel() {
   else finish({ status: 'cancelled' })
 }
 
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true
+  const confirmation = discardDialog.value
+  if (!confirmation || confirmation.open || resolveLeave.value) return false
+  const decision = new Promise<boolean>(resolve => { resolveLeave.value = resolve })
+  await nextTick()
+  if (resolveLeave.value) confirmation.showModal()
+  return decision
+})
+
+function closeDiscard(leave: boolean) {
+  if (discardDialog.value?.open) discardDialog.value.close()
+  resolveLeave.value?.(leave)
+  resolveLeave.value = undefined
+}
+
+function warnBeforeLeaving(event: BeforeUnloadEvent) {
+  event.preventDefault()
+  event.returnValue = true
+}
+
+watch(dirty, (changed, _, onCleanup) => {
+  if (!changed) return
+  window.addEventListener('beforeunload', warnBeforeLeaving)
+  onCleanup(() => window.removeEventListener('beforeunload', warnBeforeLeaving))
+})
+
 function finish(result: OpenResult) {
   dirty.value = false
-  discardDialog.value?.close()
+  closeDiscard(false)
   dialog.value?.close()
   settle?.(result)
 }
@@ -208,12 +237,17 @@ onBeforeUnmount(() => {
     <Workspace v-if="source" :image="source" :sample="sample" embedded initial-purpose="customer_support"
       @change="dirty = $event" @attach="file => finish({ status: 'confirmed', file })" />
   </dialog>
-  <dialog class="dialog replace-dialog" ref="discardDialog" aria-labelledby="discard-title" aria-describedby="discard-copy">
-    <div class="dialog-head"><h2 id="discard-title">放弃本次编辑？</h2></div>
-    <p id="discard-copy">关闭后会清空本次修改。{{ attachment ? '已添加的凭证会保留。' : '' }}</p>
+  <dialog class="dialog replace-dialog" ref="discardDialog" aria-labelledby="discard-title" aria-describedby="discard-copy"
+    @cancel.prevent="closeDiscard(false)" @close="!discardDialog?.open && closeDiscard(false)">
+    <div class="dialog-head"><h2 id="discard-title">{{ resolveLeave ? '离开售后页？' : '放弃本次编辑？' }}</h2></div>
+    <p id="discard-copy">
+      <template v-if="resolveLeave">离开后会清空本次修改{{ attachment ? '和已添加的凭证' : '' }}。</template>
+      <template v-else>关闭后会清空本次修改。{{ attachment ? '已添加的凭证会保留。' : '' }}</template>
+    </p>
     <div class="dialog-actions">
-      <button type="button" class="btn primary" autofocus @click="discardDialog?.close()">继续编辑</button>
-      <button type="button" class="btn secondary discard" @click="finish({ status: 'cancelled' })">放弃编辑</button>
+      <button type="button" class="btn primary" autofocus @click="closeDiscard(false)">继续编辑</button>
+      <button v-if="resolveLeave" type="button" class="btn secondary discard" @click="closeDiscard(true)">放弃并离开</button>
+      <button v-else type="button" class="btn secondary discard" @click="finish({ status: 'cancelled' })">放弃编辑</button>
     </div>
   </dialog>
   <CopyPreview v-if="reviewing && attachment" :file="attachment" mode="review"

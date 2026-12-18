@@ -46,22 +46,9 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     ensureOpen()
     if (purpose === next) return
     purpose = next
-    // 只在当前原图会话沿用用户主动拒绝过的建议。历史 full、信息卡等仍由规则模块重新复核。
-    const explicit = (id: string) => edits.rejectedSuggestionIds.includes(id)
-    if (edits.mode === 'original' && edits.choices.every(c =>
-      c.visibility === 'hidden' || (c.visibility === 'full' && explicit(c.fieldId)))) {
-      output.invalidate()
-      return
-    }
-    const reset = resetForPurpose(edits)
-    if (edits.mode === 'card') return update(reset)
-    const keep = edits.choices.filter(c => c.visibility === 'full' && explicit(c.fieldId))
-    const kept = new Set(keep.map(c => c.fieldId))
-    update({
-      ...reset,
-      choices: [...reset.choices.filter(c => !kept.has(c.fieldId)), ...keep],
-      rejectedSuggestionIds: [...kept],
-    })
+    // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
+    const needsReset = edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
+    update(needsReset ? resetForPurpose(edits) : edits)
   }
 
   async function recognize() {

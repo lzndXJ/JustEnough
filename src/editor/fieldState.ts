@@ -18,19 +18,21 @@ function spotId(field: string, occurrence: string, rect: Rect) {
 export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fields' | 'edits' | 'suggestions'>) {
   const choices = new Map(edits.choices.map(c => [c.fieldId, c.visibility]))
   const suggested = new Map(suggestions.map(s => [s.fieldId, s]))
-  const masks = new Map(edits.masks.map(m => [m.id, m]))
+  const masks = new Set(edits.masks.map(m => m.id))
+  const rejected = new Set(edits.rejectedSuggestionIds)
   return fields.map(field => {
     const id = field.id
     const label = FIELD_KIND_LABELS[field.kind]
     const choice = choices.get(id)
-    const kept = choice === 'full' && edits.rejectedSuggestionIds.includes(id)
+    const keepAll = choice === 'full' && rejected.has(id)
     const suggestion = suggested.get(id)
     const total = field.occurrences.length
     const complete = getFieldMasks(field)
     const available = complete !== null
     const positions = new Set(complete ?? knownFieldRects(field))
     const hidden = choice === 'hidden' && available
-    const suggestedHide = !kept && suggestion?.action === 'hide' && available
+    const suggestedHide = suggestion?.action === 'hide' && available
+    let keptCount = 0
     const areas: Area[] = []
     const coveringMasks: string[] = []
     for (const occurrence of field.occurrences) {
@@ -40,17 +42,21 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
       const masked = hidden || masks.has(key)
       const covered = !masked && edits.masks.find(m => covers(m, rect))
       if (covered) coveringMasks.push(covered.id)
+      const retained = keepAll || rejected.has(key)
+      if (retained && !masked && !covered) keptCount++
       areas.push({
         id: key, fieldId: id, rect, label,
-        kind: masked ? 'mask' : suggestedHide && !covered ? 'guide' : 'clear',
+        kind: masked ? 'mask' : suggestedHide && !covered && !retained ? 'guide' : 'clear',
         locked: hidden && total > 1,
       })
     }
     const handCovered = coveringMasks.length
     const count = areas.filter(a => a.kind === 'mask').length
     const pending = areas.filter(a => a.kind === 'guide')
+    // 仍有其他位置待核对时，不能将整行标记为已保留。
+    const kept = keptCount > 0 && !pending.length
     return {
-      id, label, available, kept, hidden, total, count, handCovered, coveringMasks, areas, pending,
+      id, label, available, kept, keptCount, hidden, total, count, handCovered, coveringMasks, areas, pending,
       partial: count + handCovered > 0 && count + handCovered < total,
       reviewReason: suggestion?.action === 'review' ? suggestion.reason : undefined,
       review: !kept && !hidden && !!suggestion && (!available || suggestion.action === 'review'),
@@ -69,7 +75,7 @@ export function canvasAreas(rows: readonly FieldRow[], edits: Edits): Area[] {
   }))]
 }
 
-/** 显式保留同时记录 full 和拒绝建议，单独的 full 不代表跨用途授权。 */
+/** 整项改选覆盖该字段此前的所有位置选择，仅对当前用途生效。 */
 export function chooseFields(edits: Edits, rows: readonly FieldRow[], hide: boolean): Edits {
   const ids = new Set(rows.filter(row => row.available).map(row => row.id))
   if (!ids.size) return edits
@@ -77,6 +83,7 @@ export function chooseFields(edits: Edits, rows: readonly FieldRow[], hide: bool
   // 原地替换已有键，重复选择同一范围不应改变数组顺序或清空重做历史。
   const choices = new Map(edits.choices.map(c => [c.fieldId, c]))
   const rejected = new Set(edits.rejectedSuggestionIds)
+  for (const spot of spots) rejected.delete(spot)
   for (const fieldId of ids) {
     choices.set(fieldId, buildFieldChoice(fieldId, hide ? 'hidden' : 'full', choices.get(fieldId)?.correctedValue))
     if (hide) rejected.delete(fieldId)
@@ -91,15 +98,19 @@ export function chooseFields(edits: Edits, rows: readonly FieldRow[], hide: bool
 /** “保留其余”只拒绝未处理的建议，不撤销已选择的单个位置。 */
 export function keepVisible(edits: Edits, row: FieldRow): Edits {
   if (!row.pending.length) return edits
-  const next = chooseFields(edits, [row], false)
-  return { ...next, masks: edits.masks }
+  if (row.pending.length === row.total) return chooseFields(edits, [row], false)
+  // 用位置建议的 ID 而非字段 ID，移开其他框时，新露出的位置仍能收到建议。
+  const rejected = new Set(edits.rejectedSuggestionIds)
+  for (const area of row.pending) rejected.add(area.id)
+  return { ...edits, rejectedSuggestionIds: [...rejected] }
 }
 
 export function applySuggestions(edits: Edits, rows: readonly FieldRow[]) {
-  const pending = rows.filter(row => !row.kept && row.pending.length)
-  // 已经手动遮住的位置保留原框，只给尚未覆盖的位置补框。
-  const next = chooseFields(edits, pending.filter(row => !row.handCovered), true)
-  const additions = pending.filter(row => row.handCovered).flatMap(r => r.pending)
+  const pending = rows.filter(row => row.pending.length)
+  // 有手动覆盖或逐处保留时只补待处理位置，不能用整项隐藏覆盖用户的决定。
+  const selective = (row: FieldRow) => row.handCovered > 0 || row.keptCount > 0
+  const next = chooseFields(edits, pending.filter(row => !selective(row)), true)
+  const additions = pending.filter(selective).flatMap(row => row.pending)
   if (!additions.length) return next
   return { ...next, masks: [...next.masks, ...additions.map(a => ({ ...a.rect, id: a.id }))] }
 }
@@ -114,7 +125,7 @@ export function editArea(state: Pick<EditorProps, 'edits' | 'image'>, rows: read
     return { ...edits, masks }
   }
   if (area.kind === 'guide') {
-    if (row.kept || row.hidden || !row.available) return edits
+    if (!row.pending.some(item => item.id === area.id)) return edits
     if (row.total === 1) return chooseFields(edits, [row], true)
     // OCR 坐标可能含小数，保留边界到 PNG 编码时统一向外取整。
     return { ...edits, masks: [...edits.masks, { ...area.rect, id: area.id }] }

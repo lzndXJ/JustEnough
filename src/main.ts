@@ -17,7 +17,8 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
 })
 
-router.afterEach(to => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return
   document.title = to.meta.title + ' · JustEnough'
 })
 
