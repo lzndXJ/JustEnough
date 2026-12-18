@@ -6,6 +6,9 @@
     "node": ">=24"
   },
   "scripts": {
+    "prepare:ocr": "node src/ocr/prepare-assets.mjs",
+    "predev": "npm run prepare:ocr",
+    "prebuild": "npm run prepare:ocr",
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
     "test": "npm run typecheck && node --test tests/*.test.mjs",
@@ -14,6 +17,12 @@
   },
   "dependencies": {
     "@lucide/vue": "1.94.0",
+    "@province-city-china/city": "9.0.0",
+    "@province-city-china/province": "9.0.0",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0",
     "vue": "3.5.47",
     "vue-router": "4.6.4"
   },
