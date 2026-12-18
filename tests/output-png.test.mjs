@@ -39,6 +39,33 @@ test('移除 Firefox 私有块和 WebKit 色彩块，保留连续 IDAT 原字节
   }
 })
 
+test('macOS WebKit 画布的尺寸和 sRGB 元数据只在规范化时识别，交付前完全移除', async () => {
+  // 1 × 1 虚构画布，主目录只指向 Exif 子目录，子目录只含色域、宽、高。
+  const metadata = Buffer.from(
+    '4d4d002a00000008000187690004000000010000001a00000000' +
+    '0003a00100030000000100010000a00200040000000100000001a0030004000000010000000100000000', 'hex')
+  const exif = chunk('eXIf', metadata)
+  const rgb = chunk('sRGB', [0])
+  const raw = png(header, rgb, exif, data, end)
+  assert.throws(() => checkPng(raw, 1, 1), /INVALID_PNG/)
+  const clean = await normalizeCanvasPng(file(raw), 1, 1)
+  assert.deepEqual(await clean.arrayBuffer(), png(header, rgb, data, end))
+
+  const broken = Buffer.from(exif)
+  broken[9] ^= 1
+  for (const invalid of [
+    png(header, rgb, broken, data, end), png(header, rgb, exif, exif, data, end),
+    png(header, rgb, data, exif, end), png(header, rgb, chunk('eXIf', metadata.subarray(0, 64)), data, end),
+  ]) await assert.rejects(normalizeCanvasPng(file(invalid), 1, 1), /INVALID_PNG/)
+  // 逐字节篡改后重算 CRC，目录、标签、长度、色域或尺寸有任何差异都不得放行。
+  for (let i = 0; i < metadata.length; i++) {
+    const altered = Buffer.from(metadata)
+    altered[i] ^= 1
+    const invalid = png(header, rgb, chunk('eXIf', altered), data, end)
+    await assert.rejects(normalizeCanvasPng(file(invalid), 1, 1), /INVALID_PNG/)
+  }
+})
+
 test('规范化仍检查被移除块的 CRC、位置、格式和重复，禁止拼接不连续 IDAT', async () => {
   const badCrc = Buffer.from(debug)
   badCrc[8] ^= 1
