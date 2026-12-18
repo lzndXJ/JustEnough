@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "@lucide/vue": "1.94.0",
+    "@province-city-china/city": "9.0.0",
+    "@province-city-china/province": "9.0.0",
     "@tesseract.js-data/chi_sim": "1.0.0",
     "@tesseract.js-data/eng": "1.0.0",
     "tesseract.js": "7.0.0",

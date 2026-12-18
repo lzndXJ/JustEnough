@@ -140,6 +140,45 @@ test('误归到商品名的号码、隐藏姓名或订单号不能通过另一�
   }
 })
 
+test('绕过 OCR 直接传入混合文本时，卡片也不能带出未授权的价格和时间', () => {
+  for (const [kind, visibility, value] of [
+    ['price', 'hidden', '耳机 合计：649元'],
+    ['price', 'hidden', '耳机Pro2 649元'],
+    ['price', 'price_range', '耳机 ¥649.00'],
+    ['date', 'date_only', '耳机 2026-12-08 14:30:25'],
+    ['date', 'date_only', '耳机 成交时间：14:30:25'],
+    ['date', 'date_only', '耳机 14:30'],
+    ['date', 'hidden', '耳机 2026年12月8日'],
+  ]) {
+    const data = context([select('product', 'full'), select(kind, visibility)])
+    data.fields = fields.map(field => field.id === 'product' ? { ...field, value } : field)
+    assert.throws(() => rows(data), /REVIEW_FIELD/)
+  }
+})
+
+test('相似型号和已授权的日期不会被当作受保护的金额或时刻', () => {
+  const data = context([select('product', 'full'), select('date', 'date_only'), select('price', 'price_range')])
+  const value = '耳机 Pro6490 2026年12月8日'
+  data.fields = fields.map(field => field.id === 'product' ? { ...field, value } : field)
+  assert.deepEqual(rows(data).map(row => row.text), [value, '¥500–1000', '2026-12-08'])
+})
+
+test('隐藏非补零的日期时不能在商品行改用另一种日期格式', () => {
+  const data = context([select('product', 'full'), select('date', 'hidden')])
+  const values = { product: '耳机 2026年3月7日', date: '2026/3/7 10:05:30' }
+  data.fields = fields.map(field => ({ ...field, value: values[field.id] ?? field.value }))
+  assert.throws(() => rows(data), /REVIEW_FIELD/)
+})
+
+test('原金额和修正金额都不能通过其他行绕过仅显示区间的选择', () => {
+  const data = context([{ ...select('price', 'price_range'), correctedValue: '799元' }])
+  for (const value of ['耳机 实付649元', '耳机 ¥799.00']) {
+    const edited = correctField(data, 'product', value)
+    const choices = setFieldVisibility({ ...data, edits: edited }, 'product', 'full')
+    assert.throws(() => rows({ ...data, edits: choices }), /REVIEW_FIELD/)
+  }
+})
+
 test('跨模式、换用途保留手动画框并撤销全文与局部授权，切回原图也保护未选项', () => {
   const mask = { id: 'a', x: 5, y: 0, width: 10, height: 10 }
   const ctx = context([select('phone', 'full')], { mode: 'original', masks: [mask], rejectedSuggestionIds: ['price'] })

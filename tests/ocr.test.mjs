@@ -196,3 +196,71 @@ test('重新识别后同一行换了号码，不能沿用上一次的完整展�
   assert.notEqual(data.fields[0].id, first[0].id)
   assert.throws(() => basicRules.resolve(data), /REVIEW_FIELD/)
 })
+
+function outputFor(fields, selections, mode = 'card') {
+  const choices = Object.entries(selections).map(([kind, visibility]) => {
+    const field = fields.find(item => item.kind === kind)
+    assert.ok(field, '缺少字段 ' + kind)
+    return { fieldId: field.id, visibility }
+  })
+  const data = context(fields, 'public_post', choices)
+  data.edits.mode = mode
+  return basicRules.resolve(data)
+}
+
+for (const [suffix, selection, extra] of [
+  ['支付金额：649元', { price: 'price_range' }, [{ label: '价格', text: '¥500–1000', corrected: false }]],
+  ['合计：649元', { price: 'hidden' }, []],
+  ['购买日期：2026-12-08 14:30:25', { date: 'date_only' }, [{ label: '购买日期', text: '2026-12-08', corrected: false }]],
+  ['购买时间：2026年12月8日 14:30:25', { date: 'hidden' }, []],
+  ['2026/12/08 14:30:25', { date: 'date_only' }, [{ label: '购买日期', text: '2026-12-08', corrected: false }]],
+]) {
+  test('同一行的商品名称不带出' + suffix, () => {
+    const fields = extractFields([[word('商品名称：蓝牙耳机', 10, 10, 180), word(suffix, 210, 10, 300)]], size)
+    assert.deepEqual(outputFor(fields, { product: 'full', ...selection }).rows, [
+      { label: '商品名称', text: '蓝牙耳机', corrected: false }, ...extra,
+    ])
+    assert.deepEqual(outputFor(fields, { product: 'hidden' }, 'original').extraMasks, [
+      { x: 7, y: 7, width: 186, height: 26 },
+    ])
+  })
+}
+
+test('商品名与无标签金额或时刻粘连时必须先核对', () => {
+  for (const suffix of ['649元', '14:30:25']) {
+    const fields = extractFields([[word('商品名称：耳机Pro2' + suffix)]], size)
+    assert.throws(() => outputFor(fields, { product: 'full' }), /REVIEW_FIELD/)
+  }
+})
+
+for (const second of [['138-0000-0268'], ['138', '0000', '0268'], ['+86', '138', '0000', '0268']]) {
+  test('并排的不同格式及下一行的重复号码全部遮挡：' + second.join(' '), () => {
+    const fields = extractFields([
+      [word('电话：'), word('13800000268', 100, 10, 120), ...second.map((s, i) => word(s, 250 + i * 60, 10, 50))],
+      [word('备用电话：', 10, 60), word('13800000268', 100, 60, 120)],
+    ], size)
+    assert.deepEqual(fields.map(f => f.value), ['13800000268'])
+    assert.equal(fields[0].occurrences.length, 3)
+    assert.deepEqual(outputFor(fields, { phone: 'hidden' }, 'original').extraMasks, [
+      { x: 97, y: 7, width: 126, height: 26 },
+      { x: 247, y: 7, width: 56 + (second.length - 1) * 60, height: 26 },
+      { x: 97, y: 57, width: 126, height: 26 },
+    ])
+  })
+}
+
+test('同一词框内无法区分的相邻号码不能只遮挡另一行', () => {
+  const fields = extractFields([
+    [word('电话：13800000268138-0000-0268')],
+    [word('备用电话：13800000268', 10, 60)],
+  ], size)
+  assert.equal(basicRules.suggest(context(fields))[0].action, 'review')
+  assert.throws(() => outputFor(fields, { phone: 'hidden' }, 'original'), /REVIEW_FIELD/)
+})
+
+for (const address of ['小林 北京市海淀区虚构路2号', '星河超市东门1号楼', '浙江省南宁市虚构路2号']) {
+  test('城市无法可靠确认时不交付卡片行：' + address, () => {
+    const fields = extractFields([[word('收货地址：'), word(address, 120, 10, 280)]], size)
+    assert.throws(() => outputFor(fields, { address: 'city' }), /INVALID_FIELD_VALUE|REVIEW_FIELD/)
+  })
+}

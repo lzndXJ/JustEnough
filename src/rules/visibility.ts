@@ -1,3 +1,5 @@
+import cities from '@province-city-china/city'
+import provinces from '@province-city-china/province'
 import type { FieldKind, Mode, Visibility } from '../contracts/index.ts'
 
 const partial: Partial<Record<FieldKind, Visibility>> = {
@@ -32,11 +34,13 @@ function dateOnly(value: string): string | undefined {
 }
 
 function cityOnly(value: string): string | undefined {
-  // 只截取开头的行政区，不向后搜索街道、市场或小区名中的“市”。
-  const place = value.replace(/^中国/, '').replace(/^(?:\p{Script=Han}{2,4}省|内蒙古自治区|新疆维吾尔自治区|广西壮族自治区|宁夏回族自治区|西藏自治区)/u, '')
-  const city = /^(\p{Script=Han}{2,7}?市)/u.exec(place)?.[1]
-  if (!city || /[省区县镇村街路巷弄号楼栋室]/.test(city)) return
-  return city
+  // 只返回本地行政区划表中的名称，不复制 OCR 中“市”前的任意文字。
+  const address = value.replace(/^中国/, '')
+  const province = provinces.find(p => address.startsWith(p.name))
+  if (province?.name.endsWith('市')) return province.name
+  const place = address.slice(province?.name.length ?? 0)
+  return cities.find(city => city.name.endsWith('市') && place.startsWith(city.name)
+    && (!province || city.province === province.province))?.name
 }
 
 /** 只有明确选择 full 才能返回全文。解析失败时禁止回退到输入值。 */

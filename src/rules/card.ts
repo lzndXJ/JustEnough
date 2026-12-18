@@ -8,20 +8,45 @@ const labels: Record<FieldKind, string> = {
 }
 
 function comparable(value: string) {
-  return value.normalize('NFKC').replace(/[\s()\-]/g, '').toLowerCase()
+  return value.normalize('NFKC').replace(/\s/g, '').toLowerCase()
+    // 空格移除后，单数字的日不能把紧随其后的小时首位算进去。
+    .replace(/(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?(?=\d{2}:|\D|$)/g,
+      (_, year, month, day) => year + month.padStart(2, '0') + day.padStart(2, '0'))
+    .replace(/[()\-]/g, '')
 }
 
-// 一行 OCR 可能同时包含商品和联系方式。其他字段获准展示也不能带出被保护的原文。
+// 金额按完整数字比较，避免因货币符号、小数位不同而漏过，也不把 6490 当成 649。
+function amountsIn(text: string) {
+  const numbers = text.normalize('NFKC').match(/\d+(?:,\d{3})*(?:\.\d+)?/g) ?? []
+  return new Set(numbers.map(n => Number(n.replaceAll(',', ''))))
+}
+
+// 同时保护识别原文和修正值，避免借另一个字段的全文授权带出隐藏内容。
 function protectedValues({ fields }: EditContext, choices: ReadonlyMap<string, FieldChoice>) {
-  const protectedText: { fieldId: string; key: string }[] = []
+  const protectedText: { fieldId: string; key: string | number }[] = []
   for (const field of fields) {
-    if (!['phone', 'address', 'recipient', 'order_id'].includes(field.kind)) continue
+    if (field.kind === 'product' || field.kind === 'other') continue
     const choice = choices.get(field.id)
-    const allowed = choice?.visibility === 'full' ? choice.correctedValue ?? field.value : undefined
+    const current = choice?.correctedValue ?? field.value
     for (const raw of [field.value, choice?.correctedValue]) {
-      if (!raw || raw === allowed) continue
-      const text = comparable(raw)
-      const key = field.kind === 'phone' ? text.replace(/^\+?86(?=1\d{10}$)/, '') : text
+      if (!raw || (choice?.visibility === 'full' && raw === current)) continue
+      let key = comparable(raw)
+      if (field.kind === 'phone') key = key.replace(/^\+?86(?=1\d{10}$)/, '')
+      if (field.kind === 'price') {
+        const amount = /^(?:¥|cny|人民币)?(\d+(?:\.\d+)?)元?$/.exec(key.replaceAll(',', ''))
+        if (amount) {
+          protectedText.push({ fieldId: field.id, key: Number(amount[1]) })
+          continue
+        }
+      }
+      if (field.kind === 'date') {
+        const time = /t?(\d{2}:\d{2})(?::\d{2})?$/.exec(key)
+        if (time) {
+          protectedText.push({ fieldId: field.id, key: time[1]! })
+          key = key.slice(0, time.index)
+        }
+        if (choice?.visibility === 'date_only' && raw === current) continue
+      }
       if (key.length > 1) protectedText.push({ fieldId: field.id, key })
     }
   }
@@ -45,7 +70,13 @@ export function cardRows(context: EditContext, choices: ReadonlyMap<string, Fiel
 
     const text = displayText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
     const normalized = comparable(text)
-    if (restricted.some(s => s.fieldId !== field.id && normalized.includes(s.key))) throw new Error('REVIEW_FIELD')
+    // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
+    const amounts = choice.visibility === 'full' ? amountsIn(text) : undefined
+    if (restricted.some(s => s.fieldId !== field.id && (typeof s.key === 'number'
+      ? amounts?.has(s.key)
+      : normalized.includes(s.key)))) {
+      throw new Error('REVIEW_FIELD')
+    }
     if ((field.kind === 'product' || field.kind === 'other') && /1[3-9]\d{9}/.test(normalized)) {
       throw new Error('REVIEW_FIELD')
     }

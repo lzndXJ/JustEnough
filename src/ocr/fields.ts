@@ -10,16 +10,33 @@ export interface OcrWord {
 type Size = { width: number; height: number }
 type Candidate = { kind: FieldKind; value: string; start: number; end: number; review: boolean }
 
-const phone = /(?<![a-zA-Z0-9])(?:(?:\(\+?86\)|\+?86)-?)?1[3-9]\d-?\d{4}-?\d{4}(?![a-zA-Z0-9])/g
+const phone = /(?:(?:\(\+?86\)|\+?86)-?)?1[3-9]\d-?\d{4}-?\d{4}/g
+const phoneRun = new RegExp(`(?<![a-zA-Z0-9])(?:${phone.source})+(?![a-zA-Z0-9])`, 'g')
 const unclearPhone = /(?:电话|手机号码|手机号|手机):?([1Il][0-9OoIl*]{10})(?![0-9OoIl*])/g
 const order = /(?:订单编号|订单号码|订单号|订单ID|交易单号|交易号|OrderID|OrderNo\.?)[:#]?([a-z0-9][a-z0-9-]{5,39})(?![a-z0-9-])/gi
 const recipient = /(?:收件人|收货人|联系人|姓名)(?:姓名)?:?([\p{Script=Han}·]{2,8}?)(?=电话|联系|手机|收货地址|地址|[+0-9,(]|$)/gu
 const address = /(?:收货地址|收件地址|配送地址|送货地址|详细地址|地址):?(.*?)(?=订单|交易单号|联系电话|手机号|收件人|商品名|下单时间|实付|$)/g
-const product = /(?:商品名称|商品名|商品标题|产品名称|宝贝名称|品名|商品(?=:)):?(.+?)(?=订单|收件人|收货地址|联系电话|手机号|实付|单价|商品价格|价格|数量|下单时间|¥|$)/g
-const price = /(?:(?:订单金额|支付金额|总金额|订单总额|合计|商品价格|价格|单价|售价|实付金额|实付款?):?|(?=¥|CNY|人民币))((?:¥|CNY|人民币)?(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.\d{1,2})?元?)(?![\d.,])/gi
-const date = /(?<![a-zA-Z0-9])((?:19|20)\d{2}(?:年\d{1,2}月\d{1,2}日|[-./]\d{1,2}[-./]\d{1,2}))(?:T?(\d{2}:\d{2}(?::\d{2})?))?(?![a-zA-Z0-9])/g
+// 商品名与金额共用同一套边界，避免识别出金额却仍把原文拼进商品。
+const priceLabel = /订单金额|支付金额|总金额|订单总额|合计|商品价格|价格|单价|售价|实付金额|实付款?/
+const currency = /¥|CNY|人民币/
+const amount = /(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.\d{1,2})?元?(?![\d.,])/
+const dateLabel = /(?:购买|下单|付款|支付|成交|创建|交易|订单)?(?:日期|时间)(?=:|\d)/
+const calendar = /(?:19|20)\d{2}(?:年\d{1,2}月\d{1,2}日|[-./]\d{1,2}[-./]\d{1,2})/
+const product = new RegExp(
+  '(?:商品名称|商品名|商品标题|产品名称|宝贝名称|品名|商品(?=:)):?(.+?)'
+  + `(?=订单|收件人|收货地址|联系电话|手机号|数量|${priceLabel.source}|${currency.source}|${dateLabel.source}|${calendar.source}|$)`,
+  'gi',
+)
+const price = new RegExp(
+  `(?:(?:${priceLabel.source}):?|(?=${currency.source}))((?:${currency.source})?${amount.source})`,
+  'gi',
+)
+const date = new RegExp(
+  String.raw`(?<![a-zA-Z0-9])(${calendar.source})(?:T?(\d{2}:\d{2}(?::\d{2})?))?(?![a-zA-Z0-9])`,
+  'g',
+)
 
-function candidates(text: string): Candidate[] {
+function candidates(text: string, wordStarts: ReadonlySet<number>): Candidate[] {
   const result: Candidate[] = []
   function add(kind: FieldKind, match: RegExpExecArray, raw: string, value = raw, review = false) {
     const end = match.index + match[0].length
@@ -31,8 +48,16 @@ function candidates(text: string): Candidate[] {
   }
   // 数字订单号、带连字符的订单号可能与手机号或日期重叠，优先采信订单标签。
   const inOrder = (start: number) => result.some(c => c.kind === 'order_id' && start >= c.start && start < c.end)
-  for (const match of text.matchAll(phone)) {
-    if (!inOrder(match.index)) add('phone', match, match[0], match[0].replace(/\D/g, '').slice(-11))
+  // 先在紧凑文本中找完整号码串，再按原词框验证每个分界。单个号码可跨多个词。
+  for (const run of text.matchAll(phoneRun)) {
+    if (inOrder(run.index)) continue
+    const numbers = [...run[0].matchAll(phone)]
+    const review = numbers.some(n => n.index > 0 && !wordStarts.has(run.index + n.index))
+    for (const number of numbers) {
+      const start = run.index + number.index
+      const value = number[0].replace(/\D/g, '').slice(-11)
+      result.push({ kind: 'phone', value, start, end: start + number[0].length, review })
+    }
   }
   for (const match of text.matchAll(unclearPhone)) {
     const value = match[1]!
@@ -44,7 +69,11 @@ function candidates(text: string): Candidate[] {
     if (!/^(?:手机|电话|地址|信息|姓名)/.test(value)) add('recipient', match, value, value, value.length > 5)
   }
   for (const match of text.matchAll(address)) add('address', match, match[1]!)
-  for (const match of text.matchAll(product)) add('product', match, match[1]!)
+  for (const match of text.matchAll(product)) {
+    const value = match[1]!
+    // 缺少标签的金额或时刻可能与型号粘连，无法确定切分点时请用户核对。
+    add('product', match, value, value, /\d元|\d:\d{2}/.test(value))
+  }
   for (const match of text.matchAll(price)) add('price', match, match[1]!)
   for (const match of text.matchAll(date)) {
     if (inOrder(match.index)) continue
@@ -87,8 +116,6 @@ function lineOf(words: readonly OcrWord[]) {
   const spaces = new Set<number>()
   const spans = words.map(word => {
     const raw = word.text.normalize('NFKC')
-    // 两个完整号码之间必须有边界，分组书写的单个号码则仍需合并。
-    if (/1[3-9]\d{9}$/.test(text) && /^\s*1[3-9]\d{9}/.test(raw)) text += ' '
     const start = text.length
     spaces.add(start)
     for (const char of raw) {
@@ -97,7 +124,7 @@ function lineOf(words: readonly OcrWord[]) {
     }
     return { word, start, end: text.length }
   })
-  const hits = candidates(text)
+  const hits = candidates(text, new Set(spans.map(s => s.start)))
   for (const hit of hits) {
     if (hit.kind !== 'product') continue
     hit.value = hit.value.replace(/(?<=[a-z0-9])(?=[a-z0-9])/gi, (_, i) => spaces.has(hit.start + i) ? ' ' : '')
