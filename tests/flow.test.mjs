@@ -120,6 +120,40 @@ test('同一宿主实例拒绝并发打开，确认只返回处理文件', async
   assert.deepEqual(await first, { status: 'confirmed', file: shown.file })
 })
 
+test('宿主拒绝缺少明确确认的副本，仍允许下一次正常确认', async () => {
+  const session = start()
+  const shown = await session.preview()
+  const options = { image: source.file }
+  let result
+  const host = createJustEnough(async () => result)
+  for (result of [
+    { status: 'pending', file: shown.file },
+    { file: shown.file },
+    { status: 'confirmed', file: new File([], 'empty.png') },
+    { status: 'confirmed', file: new Blob(['copy']) },
+  ]) {
+    const rejected = await host.open(options)
+    assert.equal(rejected.status, 'error')
+    assert.equal(rejected.code, 'PROCESSING_FAILED')
+    assert.ok(!('file' in rejected))
+  }
+  result = { status: 'confirmed', file: session.confirm(shown) }
+  const confirmed = await host.open(options)
+  assert.equal(confirmed.status, 'confirmed')
+  assert.equal(confirmed.file, shown.file)
+})
+
+test('宿主只返回约定的错误码和安全提示', async () => {
+  for (const code of ['INVALID_IMAGE', 'BUSY', 'PROCESSING_FAILED', address.value]) {
+    const host = createJustEnough(async () => ({ status: 'error', code, message: address.value, file: source.file }))
+    const result = await host.open({ image: source.file })
+    assert.equal(result.status, 'error')
+    assert.equal(result.code, code === address.value ? 'PROCESSING_FAILED' : code)
+    assert.ok(result.message && !result.message.includes(address.value))
+    assert.ok(!('file' in result))
+  }
+})
+
 test('取消和错误都不带文件或异常原文，结束后可再次打开', async () => {
   let attempt = 0
   const host = createJustEnough(async () => {

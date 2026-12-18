@@ -7,6 +7,7 @@ import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
 import { basicRules } from '../rules/index.ts'
 import { download, renderAndVerify, type Preview } from '../output/index.ts'
 import { createSession } from './index.ts'
+import { previewGuidance } from './previewGuidance.ts'
 import CopyPreview from './ui/CopyPreview.vue'
 
 const props = defineProps<{
@@ -36,6 +37,10 @@ const message = ref('')
 const busy = ref(false)
 const preview = shallowRef<Preview>()
 const editor = ref<InstanceType<typeof Editor>>()
+const switchDialog = ref<HTMLDialogElement>()
+const modeChange = shallowRef<Edits>()
+const purposeButton = ref<HTMLButtonElement>()
+let editedInMode = false
 const expanded = ref(!props.embedded)
 const purposeSelect = ref<HTMLSelectElement>()
 const purposeGroup = ref<HTMLFieldSetElement>()
@@ -46,10 +51,9 @@ const purpose = computed({
   get: () => state.value.purpose,
   set: changePurpose,
 })
-const rows = computed(() => fieldRows(state.value))
-const pending = computed(() => rows.value.filter(r => r.pending.length))
-const review = computed(() => rows.value.filter(r => r.review))
-const retained = computed(() => rows.value.filter(r => r.kept && r.handCovered + r.count < r.total))
+const guidance = computed(() => state.value.edits.mode === 'original'
+  ? previewGuidance(state.value, fieldRows(state.value), props.sample)
+  : undefined)
 let closed = false
 
 function changed() {
@@ -59,22 +63,51 @@ function changed() {
   emit('change', state.value.edits !== saved)
 }
 
-function update(edits: Edits) {
+function applyEdits(edits: Edits) {
+  // 撤销到起点仍有重做记录，下载后也可能有历史，不能只比较 saved。
+  editedInMode = edits.mode === state.value.edits.mode
   session.update(edits)
   changed()
+}
+
+async function update(edits: Edits) {
+  if (modeChange.value) return
+  if (edits.mode !== state.value.edits.mode && editedInMode) {
+    modeChange.value = edits
+    await nextTick()
+    switchDialog.value?.showModal()
+    return
+  }
+  applyEdits(edits)
+}
+
+async function decideMode(confirmed: boolean) {
+  const next = modeChange.value
+  switchDialog.value?.close()
+  modeChange.value = undefined
+  if (!confirmed || !next) return
+  applyEdits(next)
+  await nextTick()
+  if (next.mode === 'original') editor.value?.focusPreview()
+  else focusPurpose()
+}
+
+function focusPurpose() {
+  const control = purposeSelect.value
+  const target = control?.offsetWidth ? control : purposeButton.value ?? purposeGroup.value?.querySelector<HTMLInputElement>('input:checked')
+  target?.focus({ preventScroll: true })
 }
 
 async function expandPurpose() {
   expanded.value = true
   await nextTick()
-  const control = purposeSelect.value
-  const target = control?.offsetWidth ? control : purposeGroup.value?.querySelector<HTMLInputElement>('input:checked')
-  target?.focus({ preventScroll: true })
+  focusPurpose()
 }
 
 function changePurpose(purpose: Purpose) {
   if (purpose === state.value.purpose) return
   session.changePurpose(purpose)
+  editedInMode = false
   changed()
 }
 
@@ -206,7 +239,8 @@ onBeforeUnmount(() => {
   <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview }"
     @update:edits="update" @preview="showPreview">
     <template #purpose>
-      <button v-if="!expanded" class="purpose-change" type="button" :title="purposes.find(item => item.id === purpose)?.note" @click="expandPurpose">
+      <button v-if="!expanded" ref="purposeButton" class="purpose-change" type="button"
+        :title="purposes.find(item => item.id === purpose)?.note" @click="expandPurpose">
         发给客服 <span>· 更改</span>
       </button>
       <template v-else>
@@ -234,7 +268,21 @@ onBeforeUnmount(() => {
     </template>
   </Editor>
   <CopyPreview v-if="preview" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
-    :card="state.edits.mode === 'card'" :pending="pending" :review="review" :retained="retained"
-    :manual="!rows.length" @locate="locate"
+    :card="state.edits.mode === 'card'" :guidance="guidance" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
+  <dialog v-if="modeChange" ref="switchDialog" class="dialog replace-dialog" aria-labelledby="mode-title"
+    aria-describedby="mode-description" @cancel.prevent="decideMode(false)">
+    <div class="dialog-head">
+      <h2 id="mode-title">{{ modeChange.mode === 'card' ? '切换到信息卡？' : '返回原图？' }}</h2>
+    </div>
+    <p id="mode-description">
+      切换会清空撤销和重做记录，保留手动框。
+      <template v-if="modeChange.mode === 'card'">请在信息卡中重新选择展示内容。</template>
+      <template v-else>信息卡的展示授权将撤回，已定位的字段会重新遮挡。</template>
+    </p>
+    <div class="dialog-actions">
+      <button type="button" class="btn primary" autofocus @click="decideMode(false)">继续编辑</button>
+      <button type="button" class="btn secondary" @click="decideMode(true)">{{ modeChange.mode === 'card' ? '进入信息卡' : '确认返回' }}</button>
+    </div>
+  </dialog>
 </template>

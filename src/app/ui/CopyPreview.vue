@@ -2,23 +2,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, Check, Download, Maximize, X, ZoomIn } from '@lucide/vue'
 import { fileSize } from './fileSize.ts'
-
-interface PreviewField {
-  id: string
-  label: string
-}
+import type { PreviewGuidance } from '../previewGuidance.ts'
 
 const props = defineProps<{
   file: File
   card?: boolean
   mode: 'download' | 'attach' | 'review'
-  pending?: readonly PreviewField[]
-  retained?: readonly PreviewField[]
-  review?: readonly PreviewField[]
-  manual?: boolean
+  guidance?: PreviewGuidance | undefined
 }>()
 const emit = defineEmits<{ cancel: []; confirm: []; error: []; locate: [fieldId: string] }>()
-const kept = computed(() => props.retained?.map(field => field.label).join('、'))
+const kept = computed(() => props.guidance?.retained.map(field => field.label).join('、'))
 const dialog = ref<HTMLDialogElement>()
 const stage = ref<HTMLDivElement>()
 const url = ref('')
@@ -89,18 +82,22 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <template v-if="mode !== 'review'">
-      <p v-if="card" class="note" id="preview-guidance" role="status">请核对展示内容和人工修正项。信息卡仅供整理，不作为正式凭证。</p>
-      <div v-else class="note" id="preview-guidance" :class="{ caution: pending?.length }" role="status">
-        <p v-if="pending?.length" class="pending-fields">
-          <template v-for="(field, index) in pending" :key="field.id">
-            <span v-if="index">、</span><button type="button" :title="'返回编辑并定位' + field.label"
+      <p v-if="card" class="note" id="preview-guidance" role="status">请核对人工修正项，检查商品名和地址中是否夹带金额或电话。信息卡不作为正式凭证。</p>
+      <div v-else-if="guidance" class="note" id="preview-guidance" role="status">
+        <p v-if="guidance.pending.length" class="pending-fields">
+          <template v-for="(field, index) in guidance.pending" :key="field.id">
+            <span v-if="index">、</span>
+            <button v-if="field.canLocate" type="button" :title="'返回编辑并定位' + field.label"
               @click="emit('locate', field.id)">{{ field.label }}</button>
+            <span v-else>{{ field.label }}</span>
           </template>仍可见。
         </p>
-        <p v-if="review?.length">请手动检查{{ review.map(field => field.label).join('、') }}。</p>
+        <p v-if="guidance.review.length">请手动检查{{ guidance.review.map(field => field.label).join('、') }}。</p>
+        <p v-if="guidance.covered.length">{{ guidance.covered.map(field => field.label).join('、') }}已被其他选框遮挡。</p>
         <p v-if="kept">已按你的选择保留{{ kept }}。</p>
-        <p v-if="!pending?.length && !kept && !review?.length">
-          {{ manual ? '请检查遮挡范围是否完整。' : '请确认图片中没有其他需要隐藏的内容。' }}
+        <p v-if="guidance.hint">{{ guidance.hint }}</p>
+        <p v-else-if="!guidance.pending.length && !kept && !guidance.review.length && !guidance.covered.length">
+          请确认图片中没有其他需要隐藏的内容。
         </p>
       </div>
       <div class="dialog-actions">

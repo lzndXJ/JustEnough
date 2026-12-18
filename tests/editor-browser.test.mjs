@@ -404,6 +404,7 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
 
     await button('原图遮挡').click()
+    await button('确认返回').click()
 
     // 跨模式撤销历史已清空，撤销按钮不可用，按 Ctrl+Z 也不能恢复信息卡里的公开许可
     assert.equal(await button('撤销').isDisabled(), true)
