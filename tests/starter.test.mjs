@@ -45,8 +45,8 @@ test('被隐藏的字段覆盖所有已知位置，缺少坐标时阻止输出',
   assert.throws(() => resolve({ id: 'unknown', rect: null }), /REVIEW_FIELD/)
 })
 
-test('当前的原图基础实现遇到未实现的模式或粒度时禁止降级导出', () => {
-  assert.throws(() => basicRules.resolve({ ...context, edits: { ...edits, mode: 'card' } }), /CARD_NOT_AVAILABLE/)
+test('空卡片和原图中无法实现的粒度均禁止降级导出', () => {
+  assert.throws(() => basicRules.resolve({ ...context, edits: { ...edits, mode: 'card' } }), /EMPTY_CARD/)
   const choices = [{ fieldId: 'phone', visibility: 'last_four' }]
   assert.throws(() => basicRules.resolve({ ...context, edits: { ...edits, choices } }), /UNSUPPORTED_VISIBILITY/)
 })
