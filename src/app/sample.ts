@@ -1,101 +1,65 @@
 import { orderRows, rowTop } from '../ocr/index.ts'
 import { encodePng } from '../output/index.ts'
+import headphones from './ui/headphones.webp'
 
-// 示例图在浏览器内一次绘制，坐标与模拟识别器共用。没有外部图片请求。
-function headphones(ctx: CanvasRenderingContext2D) {
-  ctx.save()
-  ctx.translate(82, 140)
-  const backdrop = ctx.createLinearGradient(-52, -52, 52, 52)
-  backdrop.addColorStop(0, '#ffe7c8')
-  backdrop.addColorStop(1, '#f5af74')
-  ctx.fillStyle = backdrop
-  ctx.beginPath()
-  ctx.roundRect(-54, -54, 108, 108, 12)
-  ctx.fill()
-  ctx.rotate(-0.3)
-  ctx.lineCap = 'round'
-  ctx.shadowColor = '#80380865'
-  ctx.shadowBlur = 9
-  ctx.shadowOffsetY = 6
-  const band = ctx.createLinearGradient(-35, -30, 34, 21)
-  band.addColorStop(0, '#161617')
-  band.addColorStop(0.32, '#595550')
-  band.addColorStop(0.7, '#171819')
-  band.addColorStop(1, '#635246')
-  ctx.lineWidth = 8
-  ctx.strokeStyle = band
-  ctx.beginPath()
-  ctx.ellipse(0, 0, 33, 36, 0, -3.55, 0.42)
-  ctx.stroke()
-  ctx.lineWidth = 1.5
-  ctx.strokeStyle = '#ffffff72'
-  ctx.beginPath()
-  ctx.ellipse(0, 0, 35, 38, 0, -2.91, -1.36)
-  ctx.stroke()
-  for (const side of [-1, 1]) {
-    ctx.save()
-    ctx.translate(27 * side, 16)
-    ctx.rotate(0.34 * side)
-    const pad = ctx.createLinearGradient(-13, -17, 12, 19)
-    pad.addColorStop(0, '#161719')
-    pad.addColorStop(0.28, '#474648')
-    pad.addColorStop(0.55, '#17181a')
-    pad.addColorStop(1, '#090a0c')
-    ctx.fillStyle = pad
-    ctx.beginPath()
-    ctx.roundRect(-12, -20, 24, 40, 10)
-    ctx.fill()
-    ctx.shadowColor = 'transparent'
-    ctx.fillStyle = '#616165'
-    ctx.beginPath()
-    ctx.roundRect(4 * side - 1, -17, 2, 34, 1)
-    ctx.fill()
-    ctx.restore()
-  }
-  ctx.restore()
-}
-
+// 图片随应用打包。只有虚构订单会走这条路径，外部图片不使用示例字段。
 export async function sampleOrder() {
+  const product = new Image()
+  product.src = headphones
+  await product.decode()
   const canvas = document.createElement('canvas')
   canvas.width = 1000
   canvas.height = 984
-  const ctx = canvas.getContext('2d')!
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('NO_CANVAS')
   ctx.scale(2, 2)
-  function text(value: string, x: number, y: number, size = 16, color = '#252527', weight = 400) {
+
+  const ink = '#191d2b'
+  const muted = '#6b7080'
+  const orange = '#db530d'
+  const text = (value: string, x: number, y: number, size = 16, color = ink, weight = 400, maxWidth?: number) => {
     ctx.fillStyle = color
-    ctx.font = weight + ' ' + size + 'px "Segoe UI","Microsoft YaHei",sans-serif'
-    ctx.fillText(value, x, y)
+    ctx.font = weight + ' ' + size + 'px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+    ctx.fillText(value, x, y, maxWidth)
   }
-  function line(y: number) {
-    ctx.fillStyle = '#e6e6e6'
+  const line = (y: number) => {
+    ctx.fillStyle = '#e7e9ef'
     ctx.fillRect(28, y, 444, 1)
   }
+
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, 500, 492)
-  ctx.fillStyle = '#f6652a'
+  ctx.fillStyle = '#ff7029'
   ctx.beginPath()
-  ctx.roundRect(28, 22, 27, 26, 7)
+  ctx.roundRect(28, 21, 28, 28, 6)
   ctx.fill()
   ctx.strokeStyle = '#fff'
   ctx.lineWidth = 2
+  ctx.stroke(new Path2D('M35 32h14l1 11H34Z M39 34v-4a3 3 0 0 1 6 0v4'))
+  text('星河数码旗舰店', 66, 42, 18, ink, 650)
+  text('交易成功', 408, 41, 16, orange, 550)
+  line(67)
+
+  ctx.save()
   ctx.beginPath()
-  ctx.arc(41.5, 30, 6, 0, Math.PI)
-  ctx.stroke()
-  text('星河数码旗舰店', 66, 42, 18, '#212126', 700)
-  text('交易成功', 404, 41, 16, '#d75621', 600)
-  line(65)
-  headphones(ctx)
-  text('H7 无线降噪耳机', 158, 111, 21, '#17171c', 700)
-  text('曜石黑  /  头戴式', 158, 141, 15, '#74767e')
-  text('¥649.00', 158, 181, 23, '#17171c', 700)
-  text('× 1', 444, 178, 16, '#74767e')
+  ctx.roundRect(28, 87, 110, 110, 12)
+  ctx.clip()
+  ctx.drawImage(product, 28, 87, 110, 110)
+  ctx.restore()
+  text('H7 无线降噪耳机', 158, 112, 21, ink, 650)
+  text('曜石黑  /  头戴式', 158, 141, 15, muted)
+  text('¥', 158, 186, 17, ink, 600)
+  text('649.00', 172, 186, 25, ink, 650)
+  text('× 1', 445, 184, 15, muted)
   line(217)
-  orderRows.forEach(({ label, value }, index) => {
+
+  orderRows.forEach(({ label, value, width }, index) => {
     const y = rowTop(index) + 21
-    text(label, 28, y, 16, '#73757b')
-    text(value, 164, y, 16, '#282a30', 500)
+    text(label, 28, y, 16, muted)
+    // 示例遮挡框从 x = 158 开始。给文字左右各留 6 像素，避免字体差异使末字露出。
+    text(value, 164, y, 16, ink, 500, width - 12)
   })
-  text('下单时间', 28, 455, 16, '#73757b')
-  text('2026-12-08  10:36:24', 164, 455, 16)
+  text('下单时间', 28, 455, 16, muted)
+  text('2026-12-08  10:36:24', 164, 455)
   return encodePng(canvas, '示例订单.png')
 }

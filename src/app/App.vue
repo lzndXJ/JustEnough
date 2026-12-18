@@ -1,33 +1,72 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { CircleHelp, ShieldCheck, X } from '@lucide/vue'
+import { ref, watchEffect } from 'vue'
+import { CircleHelp, Moon, Sun, X } from '@lucide/vue'
 
 const help = ref<HTMLDialogElement>()
+const dark = ref(false)
+
+// WebKit 可能把未处理的退格键当作页面后退。编辑器仍能用它删除选区。
+function preventBackNavigation(event: KeyboardEvent) {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || target.closest('input,textarea,select,[contenteditable]')) return
+  if (target.closest('dialog[open], .workspace')) event.preventDefault()
+}
+
+watchEffect(() => {
+  document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
+  const background = getComputedStyle(document.documentElement).getPropertyValue('--page').trim()
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+})
 </script>
 
 <template>
+  <a href="#content" class="skip">跳到主要内容</a>
   <header class="site-head">
     <div class="container header-inner">
-      <RouterLink class="brand" to="/"><img src="/mark.svg" alt="" width="35" height="35">JustEnough</RouterLink>
+      <RouterLink class="brand" to="/" aria-label="JustEnough"><img src="/mark.svg" alt="" width="28" height="28"><span>JustEnough</span></RouterLink>
       <nav aria-label="主导航">
         <RouterLink to="/">截图处理</RouterLink>
-        <RouterLink to="/demo/after-sales">模拟售后</RouterLink>
+        <RouterLink to="/demo/after-sales" aria-label="模拟售后" title="体验在售后申请中添加凭证">售后示例</RouterLink>
       </nav>
-      <div class="privacy"><ShieldCheck :size="17" />仅在本机处理</div>
-      <button type="button" class="help" @click="help?.showModal()"><CircleHelp :size="18" />使用说明</button>
+      <div class="utilities">
+        <button type="button" class="help icon" aria-label="使用说明" title="使用说明" @click="help?.showModal()">
+          <CircleHelp />
+        </button>
+        <button type="button" class="icon" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="dark = !dark">
+          <Sun v-if="dark" /><Moon v-else />
+        </button>
+      </div>
     </div>
   </header>
-  <main class="container"><RouterView /></main>
-  <dialog class="dialog help-dialog" ref="help" aria-labelledby="help-title">
+  <main class="container" id="content" tabindex="-1" @keydown.backspace="preventBackNavigation"><RouterView /></main>
+  <dialog class="dialog help-dialog" ref="help" @keydown.backspace.prevent aria-labelledby="help-title">
     <div class="dialog-head">
-      <h2 id="help-title">如何处理一张截图</h2>
-      <button class="icon" aria-label="关闭说明" @click="help?.close()"><X /></button>
+      <h2 id="help-title">使用说明</h2>
+      <button type="button" class="icon" aria-label="关闭说明" @click="help?.close()"><X /></button>
     </div>
-    <ol>
-      <li>使用虚构订单体验字段建议，或导入自己的 PNG、JPEG 图片。当前只有示例图带预设字段，暂未接入 OCR。</li>
-      <li>选择用途后，勾选要遮挡的字段。也可以直接在图上拖动画框，点击撤销可退回上一步。</li>
-      <li>检查预览文件，确认没有遗漏再下载。模拟售后页只把确认后的副本加入附件栏，由你另行提交。</li>
+    <ol class="steps">
+      <li>
+        <div>
+          <h3>导入图片</h3>
+          <p>选择、拖入或粘贴一张 JPEG 或 PNG。上限 15 MB、长边 12,000 像素、总计 1,200 万像素。</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>遮挡隐私信息</h3>
+          <p>选「框选」后拖动添加遮挡框。点选后可移动、缩放或删除。手机可双指缩放图片。</p>
+          <p>绿框内的内容在编辑时可见，预览和导出时会遮黑。点虚线框可采纳建议，批量操作会跳过「保留」的字段。</p>
+          <p>Ctrl / ⌘ + Z 撤销，加 Shift 重做，也可用 Ctrl + Y。框选模式下聚焦画布按回车可添加遮挡框。方向键移动，加 Shift 调整大小，Esc 取消选中。</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>核对并确认副本</h3>
+          <p>切换原图和信息卡会清空撤销记录，展示范围需重新选择。返回原图后，已定位字段默认全部遮挡。</p>
+          <p>按住对比可查看原图。预览后再确认下载或添加凭证。售后申请需单独模拟提交。</p>
+        </div>
+      </li>
     </ol>
-    <p>图片只在当前页面处理。更换图片、离开页面或刷新会清空本次编辑。</p>
+    <p class="note">图片在本机处理。换图、离开或刷新会清空本次编辑。</p>
   </dialog>
 </template>

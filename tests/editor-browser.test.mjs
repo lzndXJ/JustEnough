@@ -41,7 +41,7 @@ describe('浏览器编辑器交互回归', {
   test('单击缩放手柄中心不改变矩形、不增加撤销记录，拖动手柄时对边固定', async t => {
     const page = await openPage(t)
     const picture = page.locator('.picture')
-    await picture.locator('img').waitFor({ state: 'visible' })
+    await page.locator('.picture .guide').first().waitFor()
     const picBox = await picture.boundingBox()
     assert.ok(picBox && picBox.width > 0 && picBox.height > 0)
 
@@ -55,14 +55,15 @@ describe('浏览器编辑器交互回归', {
     await page.mouse.move(endX, endY, { steps: 5 })
     await page.mouse.up()
 
-    const mask = page.locator('[data-mask-id="manual-1"]')
+    const mask = page.locator('[data-area-id="manual-1"]')
     await mask.waitFor({ state: 'visible' })
+    await mask.click()
     const initialStyle = await mask.getAttribute('style')
     const initialBox = await mask.boundingBox()
     assert.ok(initialStyle && initialBox)
 
     // 单击右下角手柄中心，不移动鼠标直接松开
-    const seHandle = mask.locator('[data-handle="se"]')
+    const seHandle = page.locator('.resize-frame [data-edge="se"]')
     const seBox = await seHandle.boundingBox()
     assert.ok(seBox)
     await page.mouse.move(seBox.x + seBox.width / 2, seBox.y + seBox.height / 2)
@@ -87,7 +88,7 @@ describe('浏览器编辑器交互回归', {
     await mask.click()
 
     // 3. 拖动右下角手柄放大时，左上对边（left、top）严格固定不变
-    const seAfterRedo = await mask.locator('[data-handle="se"]').boundingBox()
+    const seAfterRedo = await page.locator('.resize-frame [data-edge="se"]').boundingBox()
     assert.ok(seAfterRedo)
     await page.mouse.move(seAfterRedo.x + seAfterRedo.width / 2, seAfterRedo.y + seAfterRedo.height / 2)
     await page.mouse.down()
@@ -108,7 +109,7 @@ describe('浏览器编辑器交互回归', {
     // 4. 拖动左上角手柄缩小时，右下对边（right、bottom）严格固定不变
     const fixedRight = afterSeDragBox.x + afterSeDragBox.width
     const fixedBottom = afterSeDragBox.y + afterSeDragBox.height
-    const nwBox = await mask.locator('[data-handle="nw"]').boundingBox()
+    const nwBox = await page.locator('.resize-frame [data-edge="nw"]').boundingBox()
     assert.ok(nwBox)
     await page.mouse.move(nwBox.x + nwBox.width / 2, nwBox.y + nwBox.height / 2)
     await page.mouse.down()
@@ -125,7 +126,8 @@ describe('浏览器编辑器交互回归', {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
     t.after(() => page.close())
     await page.goto(server.resolvedUrls.local[0])
-    await page.locator('.picture img').waitFor()
+    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.draw-tool').tap()
     const box = await page.locator('.picture').boundingBox()
     const client = await page.context().newCDPSession(page)
     const touch = (type, ...touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints })
@@ -133,8 +135,9 @@ describe('浏览器编辑器交互回归', {
     await touch('touchStart', point(80, 110))
     await touch('touchMove', point(116, 132))
     await touch('touchEnd')
-    const mask = page.locator('[data-mask-id="manual-1"]')
+    const mask = page.locator('[data-area-id="manual-1"]')
     await mask.waitFor()
+    await mask.tap()
     const initial = await mask.boundingBox()
 
     await touch('touchStart', point(98, 121))
@@ -147,7 +150,7 @@ describe('浏览器编辑器交互回归', {
 
     await touch('touchStart', point(138, 151))
     await touch('touchMove', point(178, 171))
-    await touch('touchStart', point(178, 171), point(-20, 170, 2))
+    await touch('touchStart', point(178, 171), { x: 8, y: 80, id: 2 })
     await touch('touchEnd')
     assert.deepEqual(await mask.boundingBox(), moved)
     await page.keyboard.press('Control+z')
@@ -158,7 +161,7 @@ describe('浏览器编辑器交互回归', {
     // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
     const page = await openPage(t, '/')
     const picture = page.locator('.picture')
-    await picture.locator('img').waitFor({ state: 'visible' })
+    await page.locator('.picture .guide').first().waitFor()
     const box = await picture.boundingBox()
     assert.ok(box)
 
@@ -167,9 +170,9 @@ describe('浏览器编辑器交互回归', {
     await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.42, { steps: 5 })
     await page.mouse.up()
 
-    const mask = page.locator('[data-mask-id="manual-1"]')
+    const mask = page.locator('[data-area-id="manual-1"]')
     await mask.waitFor({ state: 'visible' })
-    const activeAfterDraw = await page.evaluate(() => document.activeElement?.getAttribute('data-mask-id'))
+    const activeAfterDraw = await page.evaluate(() => document.activeElement?.getAttribute('data-area-id'))
     assert.equal(activeAfterDraw, 'manual-1', '画完框后焦点应自动移至新遮挡框而非停留在 BODY')
 
     // Ctrl+Z 立即撤销，Ctrl+Shift+Z 立即恢复
@@ -194,7 +197,7 @@ describe('浏览器编辑器交互回归', {
     const servicePage = await openPage(t, '/demo/after-sales')
     await servicePage.getByRole('button', { name: '使用示例订单', exact: true }).click()
     const dialogPicture = servicePage.locator('dialog.embedded .picture')
-    await dialogPicture.locator('img').waitFor({ state: 'visible' })
+    await dialogPicture.locator('.guide').first().waitFor()
     const dlgBox = await dialogPicture.boundingBox()
     assert.ok(dlgBox)
 
@@ -203,7 +206,7 @@ describe('浏览器编辑器交互回归', {
     await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.5, dlgBox.y + dlgBox.height * 0.38, { steps: 5 })
     await servicePage.mouse.up()
 
-    const dlgMask = servicePage.locator('dialog.embedded [data-mask-id="manual-1"]')
+    const dlgMask = servicePage.locator('dialog.embedded [data-area-id="manual-1"]')
     await dlgMask.waitFor({ state: 'visible' })
 
     await servicePage.keyboard.press('Control+z')
@@ -229,8 +232,10 @@ describe('浏览器编辑器交互回归', {
 
     // 1. 展开手机号码抽屉，原图模式仅可选择「隐藏遮挡」或「完整显示」
     await page.getByRole('button', { name: '编辑手机号码', exact: true }).click()
-    const pills = page.locator('[data-field-id="phone"] .visibility-pills .pill-btn')
+    const pills = page.locator('.field-dialog .visibility-pills button')
     assert.deepEqual(await pills.allInnerTexts(), ['隐藏遮挡', '完整显示'])
+
+    await page.keyboard.press('Escape')
 
     // 2. 在浏览器内挂载带「两处出现、一处 rect: null」字段及残留无效选择的真实 Editor + Session
     await page.evaluate(async () => {
@@ -306,7 +311,7 @@ describe('浏览器编辑器交互回归', {
     })
 
     const harness = page.locator('#unlocated-harness')
-    const checkbox = harness.locator('[data-field-id="phone"] [role="checkbox"]')
+    const checkbox = harness.locator('[data-field="phone"] [role="checkbox"]')
     assert.equal(await checkbox.getAttribute('aria-checked'), 'false', '缺坐标字段绝不能标成已遮挡')
 
     // 手动补画一个遮挡框
@@ -317,7 +322,7 @@ describe('浏览器编辑器交互回归', {
     await page.mouse.down()
     await page.mouse.move(box.x + 180, box.y + 90, { steps: 4 })
     await page.mouse.up()
-    await harness.locator('[data-mask-id="manual-1"]').waitFor({ state: 'visible' })
+    await harness.locator('[data-area-id="manual-1"]').waitFor({ state: 'visible' })
 
     // 未清除无效选择前预览会被规则层拦截为 REVIEW_FIELD
     await harness.getByRole('button', { name: '预览处理结果' }).click()
@@ -329,7 +334,7 @@ describe('浏览器编辑器交互回归', {
 
     // 点击「清除无效选择」后，手动框仍保留，且再次点击预览正常生成 PNG
     await harness.getByRole('button', { name: '清除无效选择', exact: true }).click()
-    assert.equal(await harness.locator('[data-mask-id="manual-1"]').count(), 1, '清除无效选择不得丢失手动框')
+    assert.equal(await harness.locator('[data-area-id="manual-1"]').count(), 1, '清除无效选择不得丢失手动框')
 
     // 尝试再次点击该缺坐标字段的快捷勾选（处于 aria-disabled 状态），强制点击也不得写入 hidden
     assert.equal(await checkbox.isDisabled(), true)
@@ -377,15 +382,15 @@ describe('浏览器编辑器交互回归', {
     await button('信息卡').click()
     const cardHeadBadge = page.locator('.info-card-head .badge')
     assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
-    await button('自己选择').click()
+    await page.getByRole('radio', { name: '自己选择' }).check()
     assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
 
-    const sideText = page.locator('[data-field-id="phone"] .field-preview')
-    assert.equal(await sideText.innerText(), '未展示')
+    const sideText = page.locator('.card-fields')
+    assert.ok(!(await sideText.innerText()).includes('138 0000 0268'))
 
     // 3. 展开手机号码选择「仅留后四位」，卡片行只显示 *******0268 而非 11 位数字，计数变为 1 / 4 项
     await button('编辑手机号码').click()
-    await page.locator('[data-field-id="phone"] .visibility-pills').getByRole('button', { name: '仅留后四位', exact: true }).click()
+    await page.locator('.field-dialog .visibility-pills').getByRole('button', { name: '仅留后四位', exact: true }).click()
     const phoneCardRowValue = page.locator('[data-card-field-id="phone"] .card-row-value')
     assert.equal(await phoneCardRowValue.innerText(), '*******0268')
     assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
