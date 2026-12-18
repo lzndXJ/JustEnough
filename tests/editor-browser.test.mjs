@@ -222,4 +222,122 @@ describe('浏览器编辑器交互回归', {
     await servicePage.keyboard.press('Control+z')
     assert.equal(await dlgMask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
   })
+
+  test('原图模式隐藏部分脱敏选项，且对缺坐标字段拦截自动隐藏并支持清除无效选择后手动框预览', async t => {
+    const page = await openPage(t, '/')
+    await page.locator('.picture img').waitFor({ state: 'visible' })
+
+    // 1. 展开手机号码抽屉，原图模式仅可选择「隐藏遮挡」或「完整显示」
+    await page.getByRole('button', { name: '编辑手机号码', exact: true }).click()
+    const pills = page.locator('[data-field-id="phone"] .visibility-pills .pill-btn')
+    assert.deepEqual(await pills.allInnerTexts(), ['隐藏遮挡', '完整显示'])
+
+    // 2. 在浏览器内挂载带「两处出现、一处 rect: null」字段及残留无效选择的真实 Editor + Session
+    await page.evaluate(async () => {
+      const { createApp, defineComponent, h, shallowRef, ref } = await import('/node_modules/.vite/deps/vue.js')
+      const { createSession } = await import('/src/app/index.ts')
+      const { Editor } = await import('/src/editor/index.ts')
+      const { basicRules } = await import('/src/rules/index.ts')
+      const { encodePng, renderAndVerify } = await import('/src/output/index.ts')
+
+      const canvas = document.createElement('canvas')
+      canvas.width = 400
+      canvas.height = 300
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, 400, 300)
+      const file = await encodePng(canvas, 'partial.png')
+      const image = { file, width: 400, height: 300 }
+
+      const unlocatedPhone = {
+        id: 'phone',
+        kind: 'phone',
+        value: '138 0000 0268',
+        occurrences: [
+          { id: 'p1', rect: { x: 40, y: 40, width: 120, height: 32 } },
+          { id: 'p2', rect: null },
+        ],
+      }
+
+      const session = createSession(image, 'public_post', {
+        rules: basicRules,
+        renderAndVerify,
+        recognizer: { async recognize() { return [unlocatedPhone] } },
+      })
+      await session.recognize()
+      // 注入一条残留的无效 hidden 选择，模拟异常或跨模式遗留状态
+      session.update({
+        ...session.editorProps().edits,
+        choices: [{ fieldId: 'phone', visibility: 'hidden' }],
+      })
+
+      const host = document.createElement('div')
+      host.id = 'unlocated-harness'
+      document.body.innerHTML = ''
+      document.body.appendChild(host)
+
+      const state = shallowRef(session.editorProps())
+      const previewState = ref('IDLE')
+
+      const Root = defineComponent({
+        setup() {
+          return () => h('div', [
+            h(Editor, {
+              ...state.value,
+              onPreview: async () => {
+                previewState.value = 'PENDING'
+                try {
+                  const res = await session.preview()
+                  previewState.value = res.file.size > 0 ? 'OK' : 'EMPTY'
+                } catch (err) {
+                  previewState.value = err instanceof Error ? err.message : String(err)
+                }
+              },
+              'onUpdate:edits': (next) => {
+                session.update(next)
+                state.value = session.editorProps()
+              },
+            }),
+            h('output', { id: 'preview-result' }, previewState.value),
+          ])
+        },
+      })
+      createApp(Root).mount(host)
+    })
+
+    const harness = page.locator('#unlocated-harness')
+    const checkbox = harness.locator('[data-field-id="phone"] [role="checkbox"]')
+    assert.equal(await checkbox.getAttribute('aria-checked'), 'false', '缺坐标字段绝不能标成已遮挡')
+
+    // 手动补画一个遮挡框
+    const pic = harness.locator('.picture')
+    const box = await pic.boundingBox()
+    assert.ok(box)
+    await page.mouse.move(box.x + 30, box.y + 30)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 180, box.y + 90, { steps: 4 })
+    await page.mouse.up()
+    await harness.locator('[data-mask-id="manual-1"]').waitFor({ state: 'visible' })
+
+    // 未清除无效选择前预览会被规则层拦截为 REVIEW_FIELD
+    await harness.getByRole('button', { name: '预览处理结果' }).click()
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#preview-result')?.textContent
+      return text && text !== 'IDLE' && text !== 'PENDING'
+    })
+    assert.equal(await page.locator('#preview-result').innerText(), 'REVIEW_FIELD')
+
+    // 点击「清除无效选择」后，手动框仍保留，且再次点击预览正常生成 PNG
+    await harness.getByRole('button', { name: '清除无效选择', exact: true }).click()
+    assert.equal(await harness.locator('[data-mask-id="manual-1"]').count(), 1, '清除无效选择不得丢失手动框')
+
+    // 尝试再次点击该缺坐标字段的快捷勾选（处于 aria-disabled 状态），强制点击也不得写入 hidden
+    assert.equal(await checkbox.isDisabled(), true)
+    await checkbox.click({ force: true })
+    assert.equal(await checkbox.getAttribute('aria-checked'), 'false')
+
+    await harness.getByRole('button', { name: '预览处理结果' }).click()
+    await page.waitForFunction(() => document.querySelector('#preview-result')?.textContent === 'OK')
+    assert.equal(await page.locator('#preview-result').innerText(), 'OK')
+  })
 })
