@@ -174,3 +174,9 @@ test('原图模式拦截缺坐标字段的隐藏与修正写入，清除无效�
   assert.equal(describeRecognition('unavailable', 0).tone, 'muted')
   assert.equal(describeRecognition('idle', 0).tone, 'muted')
 })
+
+test('重识别没有字段时可清理上批选择，并保留手动框', () => {
+  const masks = [{ id: 'manual-1', ...phoneField.occurrences[0].rect }]
+  const stale = { ...baseEdits, masks, choices: [{ fieldId: phoneField.id, visibility: 'hidden' }] }
+  assert.deepEqual(clearInvalidOriginalChoices(stale, []), { ...baseEdits, masks })
+})

@@ -1,15 +1,9 @@
-import type { CardRow, EditContext, Edits, Rect, Suggestion } from '../contracts/index.ts'
+import type { CardRow, EditContext, Rect, Suggestion } from '../contracts/index.ts'
 
-export { basicRules } from './basic.ts'
-
-/** 换用途时保留已有遮挡。保守起见，之前允许公开的字段须按新用途重新核对。 */
-export function resetForPurpose(edits: Edits): Edits {
-  return {
-    ...edits,
-    rejectedSuggestionIds: [],
-    choices: edits.choices.map(choice => ({ ...choice, visibility: 'hidden' })),
-  }
-}
+export { basicRules, getPurposeAdvice } from './basic.ts'
+export { getFieldMasks } from './positions.ts'
+export { changeMode, correctField, resetForPurpose, setFieldVisibility } from './edits.ts'
+export { visibilityOptions } from './visibility.ts'
 
 /** 原图分支只补充规则要求的遮挡。手动画框由 A 保留并合并，不允许被建议覆盖。 */
 export type ResolvedContent =

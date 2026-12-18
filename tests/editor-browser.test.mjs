@@ -121,6 +121,39 @@ describe('浏览器编辑器交互回归', {
     assert.ok(Math.abs(afterNwDragBox.y + afterNwDragBox.height - fixedBottom) < 0.8, '拖动左上角时下边界应固定')
   })
 
+  test('触屏小框中心可移动，第二指在画布外按下时中止手势且不产生撤销记录', async t => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
+    t.after(() => page.close())
+    await page.goto(server.resolvedUrls.local[0])
+    await page.locator('.picture img').waitFor()
+    const box = await page.locator('.picture').boundingBox()
+    const client = await page.context().newCDPSession(page)
+    const touch = (type, ...touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const point = (dx, dy, id = 1) => ({ x: Math.round(box.x + dx), y: Math.round(box.y + dy), id })
+    await touch('touchStart', point(80, 110))
+    await touch('touchMove', point(116, 132))
+    await touch('touchEnd')
+    const mask = page.locator('[data-mask-id="manual-1"]')
+    await mask.waitFor()
+    const initial = await mask.boundingBox()
+
+    await touch('touchStart', point(98, 121))
+    await touch('touchMove', point(138, 151))
+    await touch('touchEnd')
+    const moved = await mask.boundingBox()
+    assert.ok(Math.abs(moved.x - initial.x - 40) < 1 && Math.abs(moved.y - initial.y - 30) < 1)
+    assert.equal(moved.width, initial.width)
+    assert.equal(moved.height, initial.height)
+
+    await touch('touchStart', point(138, 151))
+    await touch('touchMove', point(178, 171))
+    await touch('touchStart', point(178, 171), point(-20, 170, 2))
+    await touch('touchEnd')
+    assert.deepEqual(await mask.boundingBox(), moved)
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await mask.boundingBox(), initial)
+  })
+
   test('独立页与售后弹窗画完框后立即按 Ctrl/Cmd+Z 可撤销、重做可恢复，编辑输入框时仅影响文本', async t => {
     // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
     const page = await openPage(t, '/')
@@ -150,6 +183,12 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await mask.count(), 0)
     await page.keyboard.press('Meta+Shift+Z')
     await mask.waitFor({ state: 'visible' })
+
+    await mask.focus()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Delete')
+    assert.equal(await mask.count(), 1, '取消选中后不能误删已失焦的遮挡框')
+    assert.equal(await mask.getAttribute('aria-pressed'), 'false')
 
     // 2. 模拟售后弹窗验证画完框立即快捷键撤销/重做，以及输入框焦点互不干扰
     const servicePage = await openPage(t, '/demo/after-sales')
