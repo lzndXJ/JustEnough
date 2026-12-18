@@ -26,6 +26,12 @@ export type ResizeHandle = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
 /** 默认最小遮挡框边长（原图像素），防止缩放时塌缩为不可见或非法矩形。 */
 export const DEFAULT_MIN_MASK_SIZE = 12
 
+/** 触屏指针下的最小框选边长（CSS 像素折算前下限），避免手指轻点误生成碎框。 */
+export const TOUCH_MIN_DRAG_CSS_PX = 6
+
+/** 遮挡框在画布上进入紧凑外置按钮布局的显示尺寸阈值（CSS 像素）。 */
+export const COMPACT_MASK_STAGE_PX = 48
+
 /** 将任意数值限制在闭区间 [min, max] 内。 */
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
@@ -89,16 +95,46 @@ export function clampRect(rect: Rect, image: ImageSize, minSize = 1): Rect {
   return { x, y, width, height }
 }
 
-/** 由框选起点与终点生成原图像素矩形；若宽或高不足 1 像素则返回 undefined。 */
-export function createRectFromDrag(origin: Point, current: Point, image: ImageSize): Rect | undefined {
+/** 由框选起点与终点生成原图像素矩形；若宽或高不足最小阈值则返回 undefined。 */
+export function createRectFromDrag(
+  origin: Point,
+  current: Point,
+  image: ImageSize,
+  minExtent = 1,
+): Rect | undefined {
   const left = clamp(Math.round(Math.min(origin.x, current.x)), 0, image.width)
   const top = clamp(Math.round(Math.min(origin.y, current.y)), 0, image.height)
   const right = clamp(Math.round(Math.max(origin.x, current.x)), 0, image.width)
   const bottom = clamp(Math.round(Math.max(origin.y, current.y)), 0, image.height)
   const width = right - left
   const height = bottom - top
-  if (width < 1 || height < 1) return undefined
+  const threshold = Math.max(1, Math.round(minExtent))
+  if (width < threshold || height < threshold) return undefined
   return { x: left, y: top, width, height }
+}
+
+/** 根据指针类型与当前画布比例计算框选成框所需的最小原图像素跨度。 */
+export function resolveMinDragExtent(
+  pointerType: string,
+  stage: StageBox,
+  image: ImageSize,
+): number {
+  if (pointerType !== 'touch') return 1
+  if (stage.width <= 0 || stage.height <= 0) return 1
+  const scale = Math.max(image.width / stage.width, image.height / stage.height)
+  return clamp(Math.round(TOUCH_MIN_DRAG_CSS_PX * scale), 1, Math.max(1, Math.min(image.width, image.height)))
+}
+
+/** 判断遮挡框在当前画布显示尺寸下是否过小，以便外置操作按钮避免挡住手柄。 */
+export function isCompactMaskOnStage(
+  rect: Rect,
+  stage: StageBox,
+  image: ImageSize,
+  threshold = COMPACT_MASK_STAGE_PX,
+): boolean {
+  if (stage.width <= 0 || stage.height <= 0 || image.width <= 0 || image.height <= 0) return false
+  const rendered = rectToStageBox(rect, stage, image)
+  return rendered.width < threshold || rendered.height < threshold
 }
 
 /** 生成不与现有手动遮挡框冲突的新标识。 */
