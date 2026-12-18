@@ -1,4 +1,4 @@
-import type { Field, Rect } from '../contracts/index.ts'
+import type { EditContext, Field, Rect } from '../contracts/index.ts'
 import type { EditorProps, fieldRows } from '../editor/index.ts'
 import { getPurposeAdvice, rectsOverlap } from '../rules/index.ts'
 
@@ -7,7 +7,18 @@ interface PreviewField {
   label: string
 }
 
+/** 仅在选择展示全文时提示核对可能混入该行的其他内容。 */
+export function cardGuidance({ fields, edits }: Pick<EditContext, 'fields' | 'edits'>) {
+  const full = new Set(edits.choices.filter(c => c.visibility === 'full').map(c => c.fieldId))
+  const kinds = new Set(fields.filter(field => full.has(field.id)).map(field => field.kind))
+  const checks: string[] = []
+  if (kinds.has('product')) checks.push('商品名中的金额')
+  if (kinds.has('address')) checks.push('地址中的电话')
+  return checks.length ? '请核对人工修正项，留意' + checks.join('和') + '。' : '请核对展示内容和人工修正项。'
+}
+
 export interface PreviewGuidance {
+  manualNotice: string
   pending: (PreviewField & { canLocate: boolean })[]
   review: PreviewField[]
   retained: PreviewField[]
@@ -45,8 +56,10 @@ function checkForOmissions(fields: readonly Field[]) {
 }
 
 /** 仅用于已生成的原图副本。按位置核对实际遮挡，不改变编辑器的选择或历史。 */
-export function previewGuidance(state: EditorProps, rows: ReturnType<typeof fieldRows>, sample: boolean): PreviewGuidance {
-  const result: PreviewGuidance = { pending: [], review: [], retained: [], covered: [], hint: '' }
+export function previewGuidance(
+  state: EditorProps, rows: ReturnType<typeof fieldRows>, sample: boolean, manualNotice: string,
+): PreviewGuidance {
+  const result: PreviewGuidance = { manualNotice, pending: [], review: [], retained: [], covered: [], hint: '' }
   if (state.recognition === 'loading') result.hint = '识别尚未完成，请核对手动遮挡范围。'
   else if (state.recognition === 'unavailable') result.hint = '识别不可用，请逐处核对手动遮挡。'
   else if (!rows.length) result.hint = '未识别到字段，请逐处核对手动遮挡。'
@@ -59,13 +72,10 @@ export function previewGuidance(state: EditorProps, rows: ReturnType<typeof fiel
   }
   const kinds = new Map(state.fields.map(field => [field.id, field.kind]))
   for (const row of rows) {
-    if (row.hidden) continue
+    // 未能完整定位的字段已由编辑器的 manualReviewNotice 统一提醒，不提供跳转。
+    if (row.hidden || !row.available) continue
     const { id, label } = row
     const field = { id, label }
-    if (!row.available) {
-      result.review.push(field)
-      continue
-    }
     const locations = row.areas.map(area => ({ area, status: coverage(area.rect, masks) }))
     const visible = locations.filter(item => item.status !== 'covered')
     if (!visible.length) {
@@ -90,6 +100,6 @@ export function previewGuidance(state: EditorProps, rows: ReturnType<typeof fiel
       })
     }
   }
-  if (!sample && state.recognition === 'ready') result.hint = checkForOmissions(state.fields)
+  if (!sample && state.recognition === 'ready' && !manualNotice) result.hint = checkForOmissions(state.fields)
   return result
 }

@@ -1,5 +1,6 @@
 import type { CardRow, EditContext, Edits, Field, FieldChoice, FieldKind, Visibility } from '../contracts/index.ts'
 import { currency, priceLabel } from '../priceLabels.ts'
+import { fieldTitle } from '../fieldLabels.ts'
 import { getFieldMasks, overlaps } from './positions.ts'
 import { displayText } from './visibility.ts'
 
@@ -51,6 +52,7 @@ function protectedValues(field: Field, choice: FieldChoice | undefined, allowed:
   for (const raw of new Set([field.value, choice?.correctedValue])) {
     if (!raw || (visibility === 'full' && raw === current)) continue
     let key = compact(raw)
+    if (field.kind === 'recipient' && raw.includes('*')) keys.push(comparable(raw))
     if (field.kind === 'phone') key = key.replace(/^86(?=1\d{10}$)/, '')
     if (field.kind === 'price') {
       const amount = /^(?:¥|cny|人民币)?(\d+(?:\.\d+)?)元?$/.exec(comparable(raw).replaceAll(',', ''))
@@ -87,22 +89,25 @@ export function checkCardText(kind: FieldKind, raw: string, visibility: Visibili
 }
 
 type CardReview = { row: CardRow } | {
-  issue: FormatError | 'MISSING_POSITION' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
+  issue: FormatError | 'MISSING_POSITION' | 'TEXT_REVIEW' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
 }
 
 function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
-  const corrected = choice.correctedValue !== undefined
+  const checked = choice.correctedValue !== undefined
+  const corrected = checked && choice.correctedValue !== field.value
   const rects = getFieldMasks(field)
   // 定位缺失时仅可在无手动框时使用明确修正值。
-  if (!rects && (!corrected || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
+  if (!rects && (!checked || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
+  if (field.needsTextReview && choice.visibility === 'full' && !checked) return { issue: 'TEXT_REVIEW' }
   if (rects?.some(rect => edits.masks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
   const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
   if (result.issue) return { issue: result.issue }
   const { text } = result
-  if ((field.kind === 'product' || field.kind === 'other') && /1[3-9]\d{9}/.test(compact(text))) {
+  if ((field.kind === 'product' || field.kind === 'other') &&
+    (/1[3-9]\d{9}/.test(compact(text)) || /1[3-9]\d\*{2,6}\d{4}/.test(comparable(text)))) {
     return { issue: 'PROTECTED_VALUE' }
   }
-  return { row: { label: labels[field.kind], text, corrected } }
+  return { row: { label: fieldTitle(field, labels[field.kind]), text, corrected } }
 }
 
 function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap<string, FieldChoice>) {

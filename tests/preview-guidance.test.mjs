@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { previewGuidance } from '../src/app/previewGuidance.ts'
+import { cardGuidance, previewGuidance } from '../src/app/previewGuidance.ts'
 import { chooseFields, editArea, fieldRows, keepVisible } from '../src/editor/fieldState.ts'
+import { manualReviewNotice } from '../src/editor/fields.ts'
 import { basicRules } from '../src/rules/index.ts'
 
 const rect = (x, width = 30) => ({ x, y: 10, width, height: 12 })
@@ -14,6 +15,18 @@ const phone = field('phone', rect(40))
 const hide = { fieldId: 'address', visibility: 'hidden' }
 const keep = { fieldId: 'phone', visibility: 'full' }
 
+test('信息卡按当前全文授权提示商品金额和地址电话，不展示原文', () => {
+  const fields = [address, field('product', rect(180))]
+  const note = (product, address) => cardGuidance({ fields, edits: { choices: [
+    { fieldId: 'product', visibility: product }, { fieldId: 'address', visibility: address },
+  ] } })
+  assert.doesNotMatch(note('hidden', 'city'), /商品名|地址/)
+  assert.match(note('full', 'city'), /商品名中的金额/)
+  assert.doesNotMatch(note('full', 'city'), /地址/)
+  assert.match(note('full', 'full'), /商品名中的金额和地址中的电话/)
+  assert.doesNotMatch(note('full', 'full'), /虚构字段/)
+})
+
 function check(fields, choices = [], masks = [], recognition = 'ready') {
   const edits = {
     mode: 'original', choices, masks, cardOrder: [],
@@ -21,7 +34,7 @@ function check(fields, choices = [], masks = [], recognition = 'ready') {
   }
   const ctx = { purpose: 'public_post', fields, edits }
   const state = { ...ctx, recognition, suggestions: basicRules.suggest(ctx) }
-  return previewGuidance(state, fieldRows(state), false)
+  return previewGuidance(state, fieldRows(state), false, manualReviewNotice(fields))
 }
 
 test('整项地址框覆盖手机时，预览不再说号码可见或已保留', () => {
@@ -55,7 +68,7 @@ test('其他字段盖住首个建议时，仍列出另一处保留的号码，�
   edits = keepVisible(edits, rows()[1])
   edits = editArea(state(), rows(), rows()[1].areas[0])
   edits = chooseFields(edits, [rows()[0]], true)
-  assert.deepEqual(previewGuidance(state(), rows(), false).pending, [
+  assert.deepEqual(previewGuidance(state(), rows(), false, manualReviewNotice(fields)).pending, [
     { id: 'phone', label: '手机号码（1 处）', canLocate: false },
   ])
 })
@@ -68,7 +81,12 @@ test('局部覆盖或缺少坐标须核对，向外取整后完全覆盖的字�
   assert.deepEqual(rounded.pending, [])
   assert.deepEqual(rounded.review, [])
   const unknown = check([address, field('phone', rect(40), null)], [hide])
-  assert.equal(unknown.review[0].id, 'phone')
+  assert.match(unknown.manualNotice, /手机号码未能完整定位.*逐处.*框选/)
+  assert.deepEqual(unknown.review, [])
+  assert.deepEqual(unknown.pending, [])
+  const unlocated = check([field('phone', null)])
+  assert.match(unlocated.manualNotice, /手机号码未能完整定位/)
+  assert.equal(unlocated.hint, '')
 })
 
 test('识别状态分别提示，已识别的外部图片仍需复核漏项', () => {

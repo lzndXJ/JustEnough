@@ -41,7 +41,7 @@ describe('浏览器编辑器交互回归', {
   test('单击缩放手柄中心不改变矩形、不增加撤销记录，拖动手柄时对边固定', async t => {
     const page = await openPage(t)
     const picture = page.locator('.picture')
-    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.picture .mask').first().waitFor()
     const picBox = await picture.boundingBox()
     assert.ok(picBox && picBox.width > 0 && picBox.height > 0)
 
@@ -126,7 +126,7 @@ describe('浏览器编辑器交互回归', {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
     t.after(() => page.close())
     await page.goto(server.resolvedUrls.local[0])
-    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.picture .mask').first().waitFor()
     await page.locator('.draw-tool').tap()
     const box = await page.locator('.picture').boundingBox()
     const client = await page.context().newCDPSession(page)
@@ -161,7 +161,7 @@ describe('浏览器编辑器交互回归', {
     // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
     const page = await openPage(t, '/')
     const picture = page.locator('.picture')
-    await page.locator('.picture .guide').first().waitFor()
+    await page.locator('.picture .mask').first().waitFor()
     const box = await picture.boundingBox()
     assert.ok(box)
 
@@ -197,7 +197,7 @@ describe('浏览器编辑器交互回归', {
     const servicePage = await openPage(t, '/demo/after-sales')
     await servicePage.getByRole('button', { name: '使用示例订单', exact: true }).click()
     const dialogPicture = servicePage.locator('dialog.embedded .picture')
-    await dialogPicture.locator('.guide').first().waitFor()
+    await dialogPicture.locator('.mask').first().waitFor()
     const dlgBox = await dialogPicture.boundingBox()
     assert.ok(dlgBox)
 
@@ -224,6 +224,58 @@ describe('浏览器编辑器交互回归', {
     await servicePage.keyboard.type('测试文字')
     await servicePage.keyboard.press('Control+z')
     assert.equal(await dlgMask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
+  })
+
+  test('混合订单单独提示漏遮项，整行定位的低置信度地址须核对再授权', async t => {
+    const page = await openPage(t)
+    await page.locator('.field-row').first().waitFor()
+    await page.evaluate(async () => {
+      const { localRecognizer, extractFields } = await import('/src/ocr/index.ts')
+      const word = (text, x, y, width, confidence = 95) => ({
+        text, confidence, bbox: { x0: x, y0: y, x1: x + width, y1: y + 20 },
+      })
+      localRecognizer.recognize = async image => extractFields([
+        [word('13800000268', 30, 30, 140)],
+        [word('13800000268', 30, 90, 140, 30)],
+        [word('订单编号：JE202612081036', 30, 150, 260)],
+        [...'测试市示例路88号'].map((s, i) => word(s, 30 + i * 20, 220, 20, i === 6 ? 5 : 95)),
+      ], image)
+      const canvas = document.createElement('canvas')
+      canvas.width = 600
+      canvas.height = 400
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, 600, 400)
+      const file = new File([await new Promise(resolve => canvas.toBlob(resolve))], 'mixed.png', { type: 'image/png' })
+      const input = document.querySelector('input[type=file]')
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      input.files = transfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const notice = /手机号码.*逐处.*框选/
+    await page.locator('.panel').getByText(notice).waitFor()
+    assert.equal(await page.getByRole('checkbox', { name: /手机号码/ }).count(), 0)
+    for (const name of [/订单编号/, /收货地址/]) assert.ok(await page.getByRole('checkbox', { name }).isChecked())
+    assert.equal(await page.locator('.picture .mask').count(), 2)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('预览处理结果').click()
+    await page.locator('#preview-guidance').getByText(notice).waitFor()
+    await button('返回修改').click()
+    await button('信息卡').click()
+    const address = page.locator('[data-card-field-id]').filter({ hasText: '收货地址' })
+    const allow = address.getByRole('button', { name: '允许展示' })
+    await allow.click()
+    await address.getByText(/地址文字需核对/).waitFor()
+    assert.equal(await page.locator('.card-row-value').count(), 0)
+    await button('核对字段').click()
+    assert.ok(await button('完整显示').isDisabled())
+    await button('确认文字无误').click()
+    assert.equal(await page.locator('.card-row-value').count(), 0)
+    await allow.click()
+    assert.equal(await address.locator('.card-row-value').innerText(), '测试市示例路88号')
+    await page.getByAltText('即将交付的处理副本').waitFor()
+    assert.match(await page.locator('#preview-guidance').innerText(), /地址中的电话/)
   })
 
   test('原图模式隐藏部分脱敏选项，且对缺坐标字段拦截自动隐藏并支持清除无效选择后手动框预览', async t => {
@@ -312,7 +364,9 @@ describe('浏览器编辑器交互回归', {
 
     const harness = page.locator('#unlocated-harness')
     const checkbox = harness.locator('[data-field="phone"] [role="checkbox"]')
-    assert.equal(await checkbox.getAttribute('aria-checked'), 'false', '缺坐标字段绝不能标成已遮挡')
+    assert.equal(await checkbox.count(), 0)
+    assert.equal(await harness.locator('[data-area-id^="spot:"]').count(), 0)
+    assert.match(await harness.locator('.manual').innerText(), /手机号码.*逐处.*框选/)
 
     // 手动补画一个遮挡框
     const pic = harness.locator('.picture')
@@ -336,10 +390,7 @@ describe('浏览器编辑器交互回归', {
     await harness.getByRole('button', { name: '清除无效选择', exact: true }).click()
     assert.equal(await harness.locator('[data-area-id="manual-1"]').count(), 1, '清除无效选择不得丢失手动框')
 
-    // 尝试再次点击该缺坐标字段的快捷勾选（处于 aria-disabled 状态），强制点击也不得写入 hidden
-    assert.equal(await checkbox.isDisabled(), true)
-    await checkbox.click({ force: true })
-    assert.equal(await checkbox.getAttribute('aria-checked'), 'false')
+    assert.equal(await checkbox.count(), 0, '清除无效选择后仍不展示无法定位的字段')
 
     await harness.getByRole('button', { name: '预览处理结果' }).click()
     await page.waitForFunction(() => document.querySelector('#preview-result')?.textContent === 'OK')

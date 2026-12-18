@@ -6,9 +6,8 @@ import type { PreviewGuidance } from '../previewGuidance.ts'
 
 const props = defineProps<{
   file: File
-  card?: boolean
   mode: 'download' | 'attach' | 'review'
-  guidance?: PreviewGuidance | undefined
+  guidance?: PreviewGuidance
 }>()
 const emit = defineEmits<{ cancel: []; confirm: []; error: []; locate: [fieldId: string] }>()
 const kept = computed(() => props.guidance?.retained.map(field => field.label).join('、'))
@@ -82,8 +81,9 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <template v-if="mode !== 'review'">
-      <p v-if="card" class="note" id="preview-guidance" role="status">请核对人工修正项，检查商品名和地址中是否夹带金额或电话。信息卡不作为正式凭证。</p>
-      <div v-else-if="guidance" class="note" id="preview-guidance" role="status">
+      <div v-if="guidance" class="note" id="preview-guidance" role="status"
+        :class="{ caution: guidance.pending.length || guidance.manualNotice || guidance.review.length }">
+        <p v-if="guidance.manualNotice">{{ guidance.manualNotice }}</p>
         <p v-if="guidance.pending.length" class="pending-fields">
           <template v-for="(field, index) in guidance.pending" :key="field.id">
             <span v-if="index">、</span>
@@ -96,7 +96,7 @@ onBeforeUnmount(() => {
         <p v-if="guidance.covered.length">{{ guidance.covered.map(field => field.label).join('、') }}已被其他选框遮挡。</p>
         <p v-if="kept">已按你的选择保留{{ kept }}。</p>
         <p v-if="guidance.hint">{{ guidance.hint }}</p>
-        <p v-else-if="!guidance.pending.length && !kept && !guidance.review.length && !guidance.covered.length">
+        <p v-else-if="!guidance.manualNotice && !guidance.pending.length && !kept && !guidance.review.length && !guidance.covered.length">
           请确认图片中没有其他需要隐藏的内容。
         </p>
       </div>

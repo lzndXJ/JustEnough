@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { ChevronDown, LoaderCircle } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { Check, ChevronDown, Download, LoaderCircle } from '@lucide/vue'
 import type { ConfirmedFile, Edits, Purpose, SourceImage } from '../contracts/index.ts'
-import { Editor, fieldRows } from '../editor/index.ts'
+import { Editor, acceptSuggestions, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
 import { basicRules } from '../rules/index.ts'
 import { download, renderAndVerify, type Preview } from '../output/index.ts'
 import { createSession } from './index.ts'
-import { previewGuidance } from './previewGuidance.ts'
+import { cardGuidance, previewGuidance } from './previewGuidance.ts'
 import CopyPreview from './ui/CopyPreview.vue'
 
 const props = defineProps<{
@@ -22,10 +22,10 @@ const emit = defineEmits<{
   rendering: [active: boolean]
 }>()
 const purposes = [
-  { id: 'public_post', label: '公开晒单', note: '建议隐藏个人信息和订单编号。' },
-  { id: 'recommend', label: '推荐朋友', note: '保留商品信息，隐藏个人信息。' },
-  { id: 'customer_support', label: '联系客服', note: '可保留订单编号，方便客服核对。' },
-  { id: 'custom', label: '自己选择', note: '不显示建议，自行选择要隐藏的信息。' },
+  { id: 'public_post', label: '公开晒单', note: '自动勾选姓名、手机号、地址、订单号、金额和时间。' },
+  { id: 'recommend', label: '推荐朋友', note: '自动勾选收件信息、订单号和时间，可保留价格。' },
+  { id: 'customer_support', label: '联系客服', note: '自动勾选收件信息，可保留订单号、金额和时间供客服核对。' },
+  { id: 'custom', label: '自己选择', note: '仅保留手动遮挡，可自行勾选或框选。' },
 ] as const
 const session = createSession(props.image, props.initialPurpose ?? 'public_post', {
   rules: basicRules, renderAndVerify,
@@ -36,6 +36,24 @@ let saved = state.value.edits
 const message = ref('')
 const busy = ref(false)
 const preview = shallowRef<Preview>()
+const card = computed(() => state.value.edits.mode === 'card')
+const cardNote = computed(() => cardGuidance(state.value))
+const cardUrl = ref('')
+const cardImage = ref<HTMLImageElement>()
+const cardReady = ref(false)
+watch(preview, (shown, _, cleanup) => {
+  cardReady.value = false
+  cardUrl.value = ''
+  if (!shown || !card.value) return
+  try {
+    const url = URL.createObjectURL(shown.file)
+    cardUrl.value = url
+    cleanup(() => URL.revokeObjectURL(url))
+  } catch {
+    previewError()
+  }
+})
+
 const editor = ref<InstanceType<typeof Editor>>()
 const switchDialog = ref<HTMLDialogElement>()
 const modeChange = shallowRef<Edits>()
@@ -51,21 +69,37 @@ const purpose = computed({
   get: () => state.value.purpose,
   set: changePurpose,
 })
-const guidance = computed(() => state.value.edits.mode === 'original'
-  ? previewGuidance(state.value, fieldRows(state.value), props.sample)
-  : undefined)
+const guidance = computed(() => previewGuidance(
+  state.value, fieldRows(state.value), props.sample, manualReviewNotice(state.value.fields),
+))
 let closed = false
 
 function changed() {
+  // 会话已撤销旧文件，界面同步丢弃旧图片及仍在生成的请求。
+  if (card.value) {
+    generation++
+    preview.value = undefined
+    if (busy.value) finishRendering()
+  }
   message.value = ''
   state.value = session.editorProps()
-  // 撤销回到初始或已下载的快照时，离开页面无需再确认。
-  emit('change', state.value.edits !== saved)
+  // 用途切换可能重建相同的自动勾选。仅在编辑内容确实不同于初始或已下载副本时提醒。
+  emit('change', !editsEqual(state.value.edits, saved))
 }
 
+let manualBeforeCard = new Set<string>()
 function applyEdits(edits: Edits) {
   // 撤销到起点仍有重做记录，下载后也可能有历史，不能只比较 saved。
   editedInMode = edits.mode === state.value.edits.mode
+  if (edits.mode !== state.value.edits.mode) {
+    if (edits.mode === 'card') {
+      manualBeforeCard = new Set(state.value.edits.choices
+        .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
+    } else {
+      // 从信息卡返回时默认遮挡全部可定位项，下次切换用途仍可替换这些默认值。
+      automatic = new Set(edits.choices.filter(c => !manualBeforeCard.has(c.fieldId) && c.correctedValue === undefined))
+    }
+  }
   session.update(edits)
   changed()
 }
@@ -104,9 +138,28 @@ async function expandPurpose() {
   focusPurpose()
 }
 
+// 编辑器使用不可变快照。手动重新勾选会生成新对象，撤销则恢复原来的来源。
+let automatic = new Set<Edits['choices'][number]>()
+function applyPurpose() {
+  const { edits, fields, suggestions } = session.editorProps()
+  if (edits.mode !== 'original') return
+  const selected = new Set(edits.choices.map(choice => choice.fieldId))
+  const next = acceptSuggestions(edits, suggestions.filter(item => !selected.has(item.fieldId)), fields)
+  automatic = new Set(next.choices.filter(choice => !selected.has(choice.fieldId)))
+  if (next !== edits) session.update(next)
+}
+
 function changePurpose(purpose: Purpose) {
   if (purpose === state.value.purpose) return
+  const edits = state.value.edits
+  if (edits.mode === 'original') {
+    // 只撤掉上个用途的自动勾选。手动隐藏、修正值和独立画框继续保留。
+    const choices = edits.choices.filter(choice => !automatic.has(choice) &&
+      (choice.visibility === 'hidden' || choice.correctedValue !== undefined))
+    session.update({ ...edits, choices })
+  }
   session.changePurpose(purpose)
+  applyPurpose()
   editedInMode = false
   changed()
 }
@@ -122,16 +175,10 @@ async function recognize() {
     back()
     message.value = '识别结果已更新，请核对后重新预览。'
   }
-  if (props.sample) {
-    // 只有虚构样例预设两处遮挡，不计为用户尚未保存的编辑。
-    const unedited = state.value.edits === saved
-    session.update({ ...state.value.edits, choices: [
-      { fieldId: 'phone', visibility: 'hidden' },
-      { fieldId: 'address', visibility: 'hidden' },
-    ] })
-    state.value = session.editorProps()
-    if (unedited) saved = state.value.edits
-  }
+  const unedited = editsEqual(state.value.edits, saved)
+  applyPurpose()
+  state.value = session.editorProps()
+  if (unedited) saved = state.value.edits
 }
 
 function back() {
@@ -164,16 +211,23 @@ function previewError() {
   message.value = '无法显示副本，编辑已保留。请重新预览。'
 }
 
-async function showPreview() {
+// 快速改选时，旧图的加载或错误事件可能在新预览生成后才到达。
+function cardImageResult(event: Event) {
+  if (!card.value || !preview.value || event.currentTarget !== cardImage.value) return
+  if (event.type === 'error') previewError()
+  else cardReady.value = true
+}
+
+async function showPreview(keepMessage = false) {
   if (busy.value || preview.value) return
   const request = ++generation
   let result: Preview | undefined
-  message.value = ''
+  if (!keepMessage) message.value = ''
   busy.value = true
   emit('rendering', true)
   timer = window.setTimeout(() => {
     delayed.value = true
-    if (document.activeElement === document.body) void nextTick(() => editor.value?.focusPreview())
+    if (!card.value && document.activeElement === document.body) void nextTick(() => editor.value?.focusPreview())
   }, 200)
   try {
     result = await session.preview()
@@ -198,12 +252,12 @@ async function showPreview() {
   }
   await nextTick()
   if (closed || request !== generation) return
-  if (document.activeElement === document.body || result) editor.value?.focusPreview()
+  if (!card.value && (document.activeElement === document.body || result)) editor.value?.focusPreview()
   preview.value = result
 }
 
 function confirm() {
-  if (!preview.value) return
+  if (!preview.value || (card.value && !cardReady.value)) return
   let file: ConfirmedFile
   try {
     file = session.confirm(preview.value)
@@ -222,6 +276,7 @@ function confirm() {
     message.value = '已发起下载，请在浏览器中查看。'
     saved = state.value.edits
     emit('change', false)
+    if (card.value) void showPreview(true)
   } catch {
     message.value = '下载未能启动，请检查浏览器下载设置后重新预览。'
   }
@@ -236,8 +291,24 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview }"
-    @update:edits="update" @preview="showPreview">
+  <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview && !card }"
+    @update:edits="update" @preview="showPreview()">
+    <template #card-preview>
+      <template v-if="cardUrl">
+        <img ref="cardImage" :key="cardUrl" :src="cardUrl" alt="即将交付的处理副本" draggable="false"
+          @load="cardImageResult" @error="cardImageResult" />
+        <p id="preview-guidance">{{ cardNote }}</p>
+      </template>
+      <p v-else class="card-empty" role="status">{{ busy ? '正在生成信息卡…' : '预览已暂停' }}</p>
+    </template>
+    <template #card-action>
+      <button v-if="!busy && !preview" class="btn secondary action" type="button" @click="showPreview()">重新生成</button>
+      <button v-else class="btn primary action" type="button" :disabled="!cardReady || busy"
+        aria-describedby="preview-guidance" @click="confirm">
+        <template v-if="embedded"><Check />确认并添加凭证</template>
+        <template v-else><Download />确认并下载</template>
+      </button>
+    </template>
     <template #purpose>
       <button v-if="!expanded" ref="purposeButton" class="purpose-change" type="button"
         :title="purposes.find(item => item.id === purpose)?.note" @click="expandPurpose">
@@ -267,8 +338,8 @@ onBeforeUnmount(() => {
       </button>
     </template>
   </Editor>
-  <CopyPreview v-if="preview" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
-    :card="state.edits.mode === 'card'" :guidance="guidance" @locate="locate"
+  <CopyPreview v-if="preview && !card" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
+    :guidance="guidance" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
   <dialog v-if="modeChange" ref="switchDialog" class="dialog replace-dialog" aria-labelledby="mode-title"
     aria-describedby="mode-description" @cancel.prevent="decideMode(false)">

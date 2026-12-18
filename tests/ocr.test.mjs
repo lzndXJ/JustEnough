@@ -57,7 +57,7 @@ test('11 位纯数字订单号跟随标签分类，日期、金额、商品型�
   assert.deepEqual(fields.map(f => f.kind), ['order_id', 'date', 'price'])
   assert.equal(fields[1].value, '2026-12-08 10:36:24')
   assert.equal(fields[2].value, '¥649.00')
-  assert.deepEqual(basicRules.suggest(context(fields, 'public_post')).map(s => s.action), ['hide', 'review', 'review'])
+  assert.deepEqual(basicRules.suggest(context(fields, 'public_post')).map(s => s.action), ['hide', 'hide', 'hide'])
   assert.deepEqual(basicRules.suggest(context(fields, 'customer_support')), [])
 })
 
@@ -157,6 +157,31 @@ test('地址标签单独成行，任一续行模糊使整组需要核对，下�
   assert.equal(basicRules.suggest(context(fields))[0].action, 'review')
 })
 
+test('收件人紧邻打码手机，重复号码合并且保留两个位置', () => {
+  const fields = extractFields([
+    [word('小林', 10, 10, 42), word('86-138****0268', 65, 10, 180)],
+    [word('收货信息', 10, 60), word('林**，', 100, 60, 50), word('138', 170, 60, 40),
+      word('＊＊＊＊', 210, 60, 60), word('0268', 270, 60, 60)],
+  ], size)
+  assert.deepEqual(fields.filter(f => f.kind === 'recipient').map(f => f.value), ['小林', '林**'])
+  const phones = fields.filter(f => f.kind === 'phone')
+  assert.equal(phones.length, 1)
+  assert.equal(getFieldMasks(phones[0]).length, 2)
+})
+
+test('打码号码前的低置信度姓名只定位，不把误读文字写入信息卡', () => {
+  const fields = extractFields([
+    [word('收货信息'), word('AB**', 100, 10, 55, 10), word('86-138****0268', 165, 10, 180)],
+    [word('客服', 10, 60, 50), word('138****0268', 70, 60, 180)],
+  ], size)
+  const names = fields.filter(f => f.kind === 'recipient')
+  assert.equal(names.length, 1)
+  assert.equal(names[0].positionOnly, 'maskedName')
+  assert.equal(names[0].value, '')
+  assert.equal(getFieldMasks(names[0]).length, 1)
+  assert.throws(() => outputFor(fields, { recipient: 'full' }), /INVALID_FIELD_VALUE/)
+})
+
 test('不同国家码写法的同一号码合并，模糊字符保留待修正，不猜成相同号码', () => {
   const fields = extractFields([
     [word('（+86）138-0000-0268')],
@@ -166,7 +191,7 @@ test('不同国家码写法的同一号码合并，模糊字符保留待修正�
   ], size)
   assert.deepEqual(fields.map(f => f.value), ['13800000268', '138O0000268', '138****0268'])
   assert.equal(getFieldMasks(fields[0]).length, 2)
-  assert.deepEqual(basicRules.suggest(context(fields)).map(s => s.action), ['hide', 'review', 'review'])
+  assert.deepEqual(basicRules.suggest(context(fields)).map(s => s.action), ['hide', 'review', 'hide'])
 })
 
 test('模糊商品即使用途建议保留也要核对，空地址标签不产生伪字段', () => {
@@ -209,7 +234,7 @@ function outputFor(fields, selections, mode = 'card') {
 }
 
 for (const [suffix, selection, extra] of [
-  ['支付金额：649元', { price: 'price_range' }, [{ label: '价格', text: '¥500–1000', corrected: false }]],
+  ['支付金额：649元', { price: 'price_range' }, [{ label: '支付金额', text: '¥500–1000', corrected: false }]],
   ['合计：649元', { price: 'hidden' }, []],
   ['购买日期：2026-12-08 14:30:25', { date: 'date_only' }, [{ label: '购买日期', text: '2026-12-08', corrected: false }]],
   ['购买时间：2026年12月8日 14:30:25', { date: 'hidden' }, []],
@@ -242,7 +267,7 @@ test('促销价与商品同排时单独定位，完整商品行不能带出隐�
     const product = { label: '商品名称', text: '蓝牙耳机', corrected: false }
     assert.deepEqual(outputFor(fields, { product: 'full', price: 'hidden' }).rows, [product], label)
     assert.deepEqual(outputFor(fields, { product: 'full', price: 'price_range' }).rows, [
-      product, { label: '价格', text: '¥500–1000', corrected: false },
+      product, { label: label + '、实付金额', text: '¥500–1000', corrected: false },
     ], label)
     assert.deepEqual(outputFor(fields, { price: 'hidden' }, 'original').extraMasks, [
       { x: 237, y: 7, width: 146, height: 26 }, { x: 37, y: 57, width: 186, height: 26 },
@@ -255,6 +280,76 @@ test('促销用词没有后接金额时仍属于商品名', () => {
   assert.deepEqual(outputFor(fields, { product: 'full', price: 'hidden' }).rows, [
     { label: '商品名称', text: '蓝牙耳机特价版', corrected: false },
   ])
+})
+
+test('无标签的地址按所在栏遮挡，不包含右侧付款明细或上一行的签收提示', () => {
+  const fields = extractFields([
+    [word('已签收，感谢您使用示例驿站', 10, 10, 260)],
+    [word('⌖', 10, 48, 18), word('北京 北京市海淀区', 38, 48, 148), word('虚构路21号示例驿站', 190, 48, 185),
+      word('商品总价', 510, 48, 96), word('￥78.90', 680, 48, 74)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.kind), ['address', 'price'])
+  assert.deepEqual(outputFor(fields, { address: 'hidden' }, 'original').extraMasks, [
+    { x: 35, y: 45, width: 343, height: 26 },
+  ])
+  assert.deepEqual(outputFor(fields, { address: 'city', price: 'full' }).rows, [
+    { label: '收货地址', text: '北京市', corrected: false },
+    { label: '商品总价', text: '¥78.90', corrected: false },
+  ])
+})
+
+test('门牌数字置信度低仍可整行遮挡，信息卡全文须先核对，重复命中保留复核标记', () => {
+  const line = (y, score) => [...'测试市示例路88号'].map((s, i) => word(s, 10 + i * 20, y, 20, i === 6 ? score : 95))
+  for (const lines of [[line(10, 5)], [line(10, 5), line(160, 95)], [line(10, 95), line(160, 5)]]) {
+    const fields = extractFields(lines, size)
+    assert.equal(fields[0].needsTextReview, true)
+    assert.equal(outputFor(fields, { address: 'hidden' }, 'original').extraMasks.length, lines.length)
+    assert.throws(() => outputFor(fields, { address: 'full' }), /REVIEW_FIELD/)
+    const data = context(fields, 'public_post', [{
+      fieldId: fields[0].id, visibility: 'full', correctedValue: '测试市示例路89号',
+    }])
+    data.edits.mode = 'card'
+    assert.deepEqual(basicRules.resolve(data).rows, [{ label: '收货地址', text: '测试市示例路89号', corrected: true }])
+  }
+})
+
+test('长地址内个别字置信度低可整行遮挡，两端不可靠或不在同一行时需手动定位', () => {
+  const parts = ['北京', '市', '海淀', '区', '虚构', '路', '21', '号']
+  const line = parts.map((s, i) => word(s, 10 + i * 36, 10, 32, i === 4 ? 10 : 95))
+  assert.deepEqual(outputFor(extractFields([line], size), { address: 'hidden' }, 'original').extraMasks,
+    [{ x: 7, y: 7, width: 290, height: 26 }])
+  for (const changed of [line.with(0, word('北京', 10, 10, 32, 5)), line.with(4, word('虚构', 154, 80, 32, 10))]) {
+    assert.throws(() => outputFor(extractFields([changed], size), { address: 'hidden' }, 'original'), /REVIEW_FIELD/)
+  }
+})
+
+test('付款明细名称来自同一行，重复金额归并时保留名称，优惠保留负号', () => {
+  const fields = extractFields([
+    [word('¥78.90')], [word('商品总价', 10, 50), word('¥78.90', 330, 50)],
+    [word('运费(快递)', 10, 90), word('¥0.00', 330, 90)],
+    [word('店铺优惠', 10, 130), word('-', 315, 130, 10), word('¥3.00', 330, 130)],
+    [word('合计', 10, 170), word('¥75.90', 330, 170)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.labels), [['商品总价'], ['运费'], ['店铺优惠'], ['合计']])
+  assert.equal(fields[0].occurrences.length, 2)
+  const discount = [fields[2]]
+  assert.deepEqual(outputFor(discount, { price: 'full' }).rows, [
+    { label: '店铺优惠', text: '-¥3.00', corrected: false },
+  ])
+  assert.equal(outputFor(discount, { price: 'price_range' }).rows[0].text, '减免 ¥0–500')
+})
+
+test('创建和付款同一时刻保留两个名称与位置，发货和成交分开标记', () => {
+  const fields = extractFields(['创建时间', '付款时间', '发货时间', '成交时间'].map((name, i) => [
+    word(name, 10, 10 + 40 * i), word('2026-03-0' + Math.max(i, 1) + ' 10:15:20', 280, 10 + 40 * i, 190),
+  ]), size)
+  assert.deepEqual(fields.map(f => f.labels), [['创建时间', '付款时间'], ['发货时间'], ['成交时间']])
+  assert.equal(outputFor(fields, { date: 'hidden' }, 'original').extraMasks.length, 2)
+  assert.deepEqual(outputFor(fields, { date: 'date_only' }).rows, [
+    { label: '创建时间、付款时间', text: '2026-03-01', corrected: false },
+  ])
+  const forged = { ...fields[0], labels: ['付款时间', '从邻栏夹带的内容', '商品总价'] }
+  assert.equal(outputFor([forged], { date: 'date_only' }).rows[0].label, '付款时间')
 })
 
 for (const second of [['138-0000-0268'], ['138', '0000', '0268'], ['+86', '138', '0000', '0268']]) {

@@ -461,7 +461,7 @@ defineExpose({ locate, reset, focusCanvas, drawing })
       </div>
       <div v-if="selection && !draft && !comparing" ref="tools" class="area-tools"
         :style="toolbarPosition ?? { visibility: 'hidden' }">
-        <span v-if="selection.locked">请在信息遮挡中整项取消</span>
+        <span v-if="selection.locked">请在遮挡列表中取消整项勾选</span>
         <button v-else type="button" class="remove-mask" @click="removeSelected">
           <Eye v-if="selection.fieldId" /><Trash2 v-else />{{ selection.fieldId ? '取消遮挡' : '删除手动框' }}
         </button>
