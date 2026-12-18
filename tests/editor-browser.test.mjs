@@ -340,4 +340,72 @@ describe('浏览器编辑器交互回归', {
     await page.waitForFunction(() => document.querySelector('#preview-result')?.textContent === 'OK')
     assert.equal(await page.locator('#preview-result').innerText(), 'OK')
   })
+
+  test('信息卡中的展示授权切回原图后自动撤回并清空历史，预览 PNG 手机号区域保持全黑；卡片工作台按脱敏文本与明确授权计数', async t => {
+    const page = await openPage(t, '/')
+    await page.locator('.picture img').waitFor({ state: 'visible' })
+    const button = (name) => page.getByRole('button', { name, exact: true })
+
+    // 辅助函数：将预览弹窗中的 PNG 图像绘制到离屏画布，断言示例订单手机号区域 (316, 586, 250, 60) 逐像素全黑
+    async function assertPhoneRegionAllBlack() {
+      const previewImg = page.getByAltText('即将交付的处理副本')
+      await previewImg.waitFor({ state: 'visible' })
+      const allBlack = await previewImg.evaluate(async (img) => {
+        await img.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = img.naturalWidth
+        canvas.height = img.naturalHeight
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0)
+        const { data } = ctx.getImageData(316, 586, 250, 60)
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0 || data[i + 3] !== 255) {
+            return false
+          }
+        }
+        return true
+      })
+      assert.equal(allBlack, true, '原图预览 PNG 中手机号矩形区域必须逐像素全黑')
+    }
+
+    // 1. 首次预览确认示例订单手机号区域已全黑
+    await button('预览处理结果').click()
+    await assertPhoneRegionAllBlack()
+    await button('返回修改').click()
+
+    // 2. 切到「信息卡」模式：切到「自己选择」且未授权任何字段时，工作台显示 0 / 4 项
+    await button('信息卡').click()
+    const cardHeadBadge = page.locator('.info-card-head .badge')
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    await button('自己选择').click()
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+
+    const sideText = page.locator('[data-field-id="phone"] .field-preview')
+    assert.equal(await sideText.innerText(), '未展示')
+
+    // 3. 展开手机号码选择「仅留后四位」，卡片行只显示 *******0268 而非 11 位数字，计数变为 1 / 4 项
+    await button('编辑手机号码').click()
+    await page.locator('[data-field-id="phone"] .visibility-pills').getByRole('button', { name: '仅留后四位', exact: true }).click()
+    const phoneCardRowValue = page.locator('[data-card-field-id="phone"] .card-row-value')
+    assert.equal(await phoneCardRowValue.innerText(), '*******0268')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
+
+    // 4. 在信息卡中先点「隐藏」再点「允许展示」（全文授权），随后切回「原图遮挡」
+    const phoneCardRow = page.locator('[data-card-field-id="phone"]')
+    await phoneCardRow.getByRole('button', { name: '隐藏', exact: true }).click()
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    await phoneCardRow.getByRole('button', { name: '允许展示', exact: true }).click()
+    assert.equal(await phoneCardRowValue.innerText(), '138 0000 0268')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
+
+    await button('原图遮挡').click()
+
+    // 跨模式撤销历史已清空，撤销按钮不可用，按 Ctrl+Z 也不能恢复信息卡里的公开许可
+    assert.equal(await button('撤销').isDisabled(), true)
+    await page.keyboard.press('Control+z')
+
+    // 5. 切回原图后再次预览：手机号区域必须依然逐像素全黑
+    await button('预览处理结果').click()
+    await assertPhoneRegionAllBlack()
+  })
 })

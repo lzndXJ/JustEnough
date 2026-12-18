@@ -43,7 +43,7 @@ export function resetForPurpose(edits: Edits): Edits {
   }
 }
 
-export function changeMode({ fields, edits }: EditContext, mode: Mode): Edits {
+export function changeMode({ fields, edits }: Pick<EditContext, 'fields' | 'edits'>, mode: Mode): Edits {
   if (mode === edits.mode) return edits
   const reset = resetForPurpose(edits)
   if (mode === 'card') return { ...reset, mode }

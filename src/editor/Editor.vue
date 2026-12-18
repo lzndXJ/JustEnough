@@ -5,9 +5,12 @@ import {
   ArrowRight,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   Eye,
   EyeOff,
+  FileText,
   Hash,
   LoaderCircle,
   MapPin,
@@ -24,8 +27,16 @@ import {
   User,
   X,
 } from '@lucide/vue'
-import type { Edits, Field, FieldKind, MaskRegion, Rect, Suggestion, Visibility } from '../contracts/index.ts'
+import type { Edits, Field, FieldKind, MaskRegion, Mode, Rect, Suggestion, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
+import {
+  buildCardLayoutItems,
+  formatCardDisplayText,
+  moveCardField,
+  reorderCardField,
+  resetCardOrder,
+  setEditorMode,
+} from './card.ts'
 import {
   FIELD_KIND_LABELS,
   VISIBILITY_LABELS,
@@ -112,6 +123,8 @@ const stageBox = shallowRef<StageBox>({ left: 0, top: 0, width: 0, height: 0 })
 const selectedId = ref<string>()
 const highlightedFieldId = ref<string>()
 const editingFieldId = ref<string>()
+const draggingCardFieldId = ref<string>()
+const dragOverCardFieldId = ref<string>()
 const correctionDraft = ref('')
 const fieldNotice = ref('')
 const draft = shallowRef<Rect>()
@@ -127,6 +140,8 @@ function fieldMeta(field: Field) {
   }
 }
 
+const isCardMode = computed(() => props.edits.mode === 'card')
+
 const recognitionStatus = computed(() => describeRecognition(
   props.recognition,
   props.fields.length,
@@ -138,7 +153,7 @@ const activeSuggestions = computed(() => pendingSuggestions(props.edits, props.s
 const actionableHideSuggestions = computed(() => activeSuggestions.value.filter(s => {
   if (s.action !== 'hide') return false
   const target = fieldById.value.get(s.fieldId)
-  return Boolean(target && (props.edits.mode !== 'original' || getFieldMasks(target) !== null))
+  return Boolean(target && (isCardMode.value || getFieldMasks(target) !== null))
 }))
 
 const invalidChoiceCount = computed(() =>
@@ -157,6 +172,9 @@ const manualMasks = computed(() => props.edits.masks.map(mask => (
 const selectedMask = computed(() => manualMasks.value.find(mask => mask.id === selectedId.value))
 const totalMasks = computed(() => props.edits.masks.length + fieldMasks.value.length)
 
+const cardItems = computed(() => buildCardLayoutItems(props.fields, props.edits))
+const includedCardCount = computed(() => cardItems.value.filter(item => item.included).length)
+
 /** 待处理的隐藏建议与定位不完整字段中已知位置的核对提示虚线框。 */
 const outlines = computed(() => {
   const guideFieldIds = new Set(
@@ -171,7 +189,7 @@ const outlines = computed(() => {
 })
 
 const highlightedRects = computed(() => {
-  if (!highlightedFieldId.value) return []
+  if (!highlightedFieldId.value || isCardMode.value) return []
   const target = fieldById.value.get(highlightedFieldId.value)
   return target ? knownFieldRects(target) : []
 })
@@ -247,7 +265,71 @@ function step(direction: 'undo' | 'redo') {
   focusMaskOrWorkspace(selectedId.value)
 }
 
+/**
+ * 切换原图遮挡或信息卡编辑模式：
+ * - 保留手动遮挡框、修正文本和排序，但撤回跨模式展示许可；
+ * - 清空跨模式的撤销/重做历史，防止通过撤销把信息卡中的展示授权带回原图。
+ */
+function switchMode(mode: Mode) {
+  if (props.edits.mode === mode) return
+  resetInteraction()
+  comparing.value = false
+  editingFieldId.value = undefined
+  correctionDraft.value = ''
+  fieldNotice.value = ''
+  const next = setEditorMode({ fields: props.fields, edits: props.edits }, mode)
+  history.value = clearHistory()
+  emit('update:edits', next)
+  focusMaskOrWorkspace()
+}
+
+/** 上下移动信息卡中的字段展示顺位。 */
+function moveCardRow(fieldId: string, direction: 'up' | 'down') {
+  commit(moveCardField(props.fields, props.edits, fieldId, direction))
+}
+
+/** 重置信息卡布局顺序为识别原始顺序。 */
+function restoreDefaultCardOrder() {
+  commit(resetCardOrder(props.edits))
+}
+
+function onCardDragStart(fieldId: string, event: DragEvent) {
+  draggingCardFieldId.value = fieldId
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', fieldId)
+  }
+}
+
+function onCardDragOver(fieldId: string) {
+  if (draggingCardFieldId.value && draggingCardFieldId.value !== fieldId) {
+    dragOverCardFieldId.value = fieldId
+  }
+}
+
+function onCardDrop(targetId: string) {
+  const fromId = draggingCardFieldId.value
+  draggingCardFieldId.value = undefined
+  dragOverCardFieldId.value = undefined
+  if (!fromId || fromId === targetId) return
+  commit(reorderCardField(props.fields, props.edits, fromId, targetId))
+}
+
+function onCardDragEnd() {
+  draggingCardFieldId.value = undefined
+  dragOverCardFieldId.value = undefined
+}
+
+/**
+ * 判断字段在当前模式下是否处于隐藏（未公开）状态：
+ * - 原图模式下，仅当明确设为 hidden 且具备完整坐标时为已遮挡；
+ * - 信息卡模式下，未明确选择（choice 缺失）或设为 hidden 均视为隐藏不展示。
+ */
 function isMasked(field: Field): boolean {
+  if (isCardMode.value) {
+    const choice = getFieldChoice(props.edits.choices, field.id)
+    return !choice || choice.visibility === 'hidden'
+  }
   return isFieldEffectivelyMasked(field, props.edits)
 }
 
@@ -256,22 +338,31 @@ function isInvalidInOriginal(field: Field): boolean {
 }
 
 function canAutoMaskInOriginal(field: Field): boolean {
-  return props.edits.mode !== 'original' || getFieldMasks(field) !== null
+  return isCardMode.value || getFieldMasks(field) !== null
 }
 
-/** 获取指定字段当前的可见范围状态，未显式设置时视为未隐藏（full）。 */
+/** 获取指定字段在当前模式下的有效可见范围（卡片模式未明确授权时保守视为 hidden）。 */
 function fieldVisibility(fieldId: string): Visibility {
-  return getFieldChoice(props.edits.choices, fieldId)?.visibility ?? 'full'
+  const choice = getFieldChoice(props.edits.choices, fieldId)
+  if (choice) return choice.visibility
+  return isCardMode.value ? 'hidden' : 'full'
 }
 
-/** 获取指定字段当前的展示文本与是否已修正状态。 */
+// 信息卡侧栏与工作台共用审核结果。只有主动打开编辑时才回填原值。
 function fieldTextInfo(field: Field) {
-  return displayFieldText(field, getFieldChoice(props.edits.choices, field.id))
+  if (!isCardMode.value) return displayFieldText(field, getFieldChoice(props.edits.choices, field.id))
+  const item = cardItems.value.find(row => row.field.id === field.id)
+  return { text: item?.included ? item.text : '未展示', corrected: !!item?.corrected }
+}
+
+/** 获取字段原始/修正后的编辑基准文本（供修正输入框回填）。 */
+function editableFieldText(field: Field): string {
+  return displayFieldText(field, getFieldChoice(props.edits.choices, field.id)).text
 }
 
 /** 快捷勾选切换单个字段的整项隐藏或完整显示；缺坐标字段在原图模式引导手动画框。 */
 function toggleFieldHidden(field: Field) {
-  if (props.edits.mode === 'original' && !canAutoMaskInOriginal(field)) {
+  if (!isCardMode.value && !canAutoMaskInOriginal(field)) {
     if (isInvalidInOriginal(field)) {
       commit(clearFieldChoice(props.edits, field.id))
       fieldNotice.value = `已清除「${fieldMeta(field).label}」的无效自动遮挡选择，请在左侧画布逐处手动画框覆盖。`
@@ -285,11 +376,26 @@ function toggleFieldHidden(field: Field) {
   commit(setFieldVisibility(props.edits, field, nextVisibility))
 }
 
+/** 在信息卡行中切换字段是否授权展示（未授权/隐藏 → 允许展示；已授权 → 隐藏）。 */
+function toggleCardRowAuthorization(field: Field) {
+  fieldNotice.value = ''
+  const choice = getFieldChoice(props.edits.choices, field.id)
+  const nextVisibility: Visibility = !choice || choice.visibility === 'hidden' ? 'full' : 'hidden'
+  commit(setFieldVisibility(props.edits, field, nextVisibility))
+}
+
 /** 在展开的编辑表单中切换字段可见范围。 */
 function chooseVisibility(field: Field, visibility: Visibility) {
-  if (props.edits.mode === 'original' && visibility === 'hidden' && !canAutoMaskInOriginal(field)) {
+  if (!isCardMode.value && visibility === 'hidden' && !canAutoMaskInOriginal(field)) {
     fieldNotice.value = `「${fieldMeta(field).label}」缺少完整位置坐标，原图模式请直接在画布上逐处手动画框。`
     return
+  }
+  if (isCardMode.value && visibility !== 'hidden') {
+    const raw = editableFieldText(field)
+    if (formatCardDisplayText(field.kind, raw, visibility) === undefined) {
+      fieldNotice.value = `「${fieldMeta(field).label}」当前文本格式无法按「${VISIBILITY_LABELS[visibility]}」脱敏，请先修正文本或选择其他范围。`
+      return
+    }
   }
   fieldNotice.value = ''
   commit(setFieldVisibility(props.edits, field, visibility))
@@ -327,7 +433,14 @@ function toggleFieldEditor(field: Field) {
     return
   }
   editingFieldId.value = field.id
-  correctionDraft.value = fieldTextInfo(field).text
+  correctionDraft.value = editableFieldText(field)
+}
+
+/** 从信息卡行直接定位并展开右侧字段详细编辑抽屉。 */
+function openFieldEditor(field: Field) {
+  fieldNotice.value = ''
+  editingFieldId.value = field.id
+  correctionDraft.value = editableFieldText(field)
 }
 
 /** 保存用户修正后的字段文本，并按契约重置为 hidden 要求重新选择可见范围。 */
@@ -601,21 +714,40 @@ onUnmounted(() => {
 
 <template>
   <div ref="workspaceEl" tabindex="-1" class="workspace" :class="{ 'touch-mode': touchMode }">
-    <section class="board" aria-label="原图编辑">
+    <section class="board" :aria-label="isCardMode ? '信息卡布局编辑' : '原图编辑'">
       <div class="toolbar">
-        <span class="tool"><SquareDashed />框选遮挡</span>
+        <div class="mode-switch" role="group" aria-label="编辑模式">
+          <button type="button" class="mode-btn" :aria-pressed="!isCardMode"
+            @click="switchMode('original')">
+            <SquareDashed />原图遮挡
+          </button>
+          <button type="button" class="mode-btn" :aria-pressed="isCardMode"
+            @click="switchMode('card')">
+            <FileText />信息卡
+          </button>
+        </div>
         <span class="divider"></span>
         <button class="icon" :title="`撤销 (${history.past.length})`" aria-label="撤销"
           :disabled="!canUndo" @click="step('undo')"><Undo2 /></button>
         <button class="icon" :title="`重做 (${history.future.length})`" aria-label="重做"
           :disabled="!canRedo" @click="step('redo')"><Redo2 /></button>
-        <button class="icon danger" title="删除选中遮挡框" aria-label="删除选中遮挡框"
-          :disabled="!selectedMask || comparing" @click="selectedMask && deleteMask(selectedMask.id)"><Trash2 /></button>
-        <button class="compare" :aria-pressed="comparing" @click="toggleCompare">
-          <EyeOff v-if="comparing" /><Eye v-else />{{ comparing ? '返回编辑' : '查看原图' }}
-        </button>
+
+        <template v-if="!isCardMode">
+          <button class="icon danger" title="删除选中遮挡框" aria-label="删除选中遮挡框"
+            :disabled="!selectedMask || comparing" @click="selectedMask && deleteMask(selectedMask.id)"><Trash2 /></button>
+          <button class="compare" :aria-pressed="comparing" @click="toggleCompare">
+            <EyeOff v-if="comparing" /><Eye v-else />{{ comparing ? '返回编辑' : '查看原图' }}
+          </button>
+        </template>
+        <template v-else>
+          <button type="button" class="compare" :disabled="!props.edits.cardOrder.length"
+            @click="restoreDefaultCardOrder">
+            <RotateCcw />默认排序
+          </button>
+        </template>
       </div>
-      <div class="canvas-area">
+
+      <div v-if="!isCardMode" class="canvas-area">
         <div class="picture" ref="stage" :class="{ comparing, sample }"
           @pointerdown="startDraw" @pointermove="onPointerMove" @pointerup="onPointerUp"
           @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel">
@@ -656,7 +788,80 @@ onUnmounted(() => {
         </div>
         <p class="canvas-tip">{{ canvasTip }}</p>
       </div>
+
+      <div v-else class="canvas-area card-stage">
+        <div class="info-card" aria-label="信息卡排版工作台">
+          <header class="info-card-head">
+            <div>
+              <h2>订单摘要信息卡</h2>
+              <p class="muted">仅导出明确授权公开的脱敏行，切换模式将自动撤回跨模式公开许可</p>
+            </div>
+            <span class="badge">展示 {{ includedCardCount }} / {{ cardItems.length }} 项</span>
+          </header>
+
+          <div v-if="cardItems.length" class="card-rows" role="list">
+            <div v-for="(item, index) in cardItems" :key="item.field.id"
+              role="listitem"
+              class="card-row-item"
+              :class="{
+                excluded: !item.included,
+                'drag-over': dragOverCardFieldId === item.field.id,
+              }"
+              :data-card-field-id="item.field.id"
+              draggable="true"
+              @dragstart="onCardDragStart(item.field.id, $event)"
+              @dragover.prevent="onCardDragOver(item.field.id)"
+              @drop.prevent="onCardDrop(item.field.id)"
+              @dragend="onCardDragEnd">
+              <span class="card-index">{{ index + 1 }}</span>
+              <component :is="fieldMeta(item.field).icon" class="card-field-icon" />
+              <div class="card-row-body">
+                <div class="card-row-title">
+                  <strong>{{ fieldMeta(item.field).label }}</strong>
+                  <span class="badge" :class="{ 'warn-badge': Boolean(item.blockedReason) }">
+                    {{ item.visibilityLabel }}
+                  </span>
+                  <span v-if="item.corrected" class="badge edited-badge">已修正</span>
+                </div>
+                <p class="card-row-value" :class="{ muted: !item.included }">
+                  {{ item.text }}
+                </p>
+              </div>
+              <div class="card-row-controls">
+                <button type="button" class="icon" title="上移一行" :aria-label="`上移${fieldMeta(item.field).label}`"
+                  :disabled="index === 0" @click="moveCardRow(item.field.id, 'up')">
+                  <ChevronUp />
+                </button>
+                <button type="button" class="icon" title="下移一行" :aria-label="`下移${fieldMeta(item.field).label}`"
+                  :disabled="index === cardItems.length - 1" @click="moveCardRow(item.field.id, 'down')">
+                  <ChevronDown />
+                </button>
+                <button type="button" class="mini-btn"
+                  @click="toggleCardRowAuthorization(item.field)">
+                  {{ !item.authorized ? '允许展示' : '隐藏' }}
+                </button>
+                <button type="button" class="icon" :title="`编辑${fieldMeta(item.field).label}`"
+                  :aria-label="`在面板中编辑${fieldMeta(item.field).label}`"
+                  @click="openFieldEditor(item.field)">
+                  <Edit3 />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="card-empty">
+            <ScanLine />
+            <p v-if="props.recognition === 'loading'">正在本地识别字段，识别完成后可在此编排信息卡顺序…</p>
+            <p v-else>当前图片暂无结构化识别字段，无法编排信息卡行。</p>
+            <button type="button" class="btn secondary" @click="switchMode('original')">
+              <SquareDashed />切回原图遮挡手动画框
+            </button>
+          </div>
+        </div>
+        <p class="canvas-tip">可通过上下箭头或拖拽调整卡片字段顺序；切换回原图模式时将保留手动框并自动恢复字段遮挡</p>
+      </div>
     </section>
+
     <aside class="panel">
       <slot name="purpose" />
 
@@ -728,7 +933,7 @@ onUnmounted(() => {
                 <span class="field-label-line">
                   <span>{{ fieldMeta(field).label }}</span>
                   <span v-if="field.occurrences.length > 1" class="badge">×{{ field.occurrences.length }}</span>
-                  <span v-if="hasUnlocatedOccurrence(field)" class="badge warn-badge">需手动画框</span>
+                  <span v-if="!isCardMode && hasUnlocatedOccurrence(field)" class="badge warn-badge">需手动画框</span>
                   <span v-if="isInvalidInOriginal(field)" class="badge warn-badge">选择无效</span>
                   <span v-if="fieldTextInfo(field).corrected" class="badge edited-badge">已修正</span>
                   <span v-if="!isInvalidInOriginal(field) && fieldVisibility(field.id) !== 'hidden' && fieldVisibility(field.id) !== 'full'"
@@ -779,7 +984,7 @@ onUnmounted(() => {
                     class="correction-input" :placeholder="field.value"
                     @keydown.enter.prevent="saveFieldCorrection(field)" />
                   <button type="button" class="mini-btn primary-mini"
-                    :disabled="!correctionDraft.trim() || correctionDraft.trim() === fieldTextInfo(field).text"
+                    :disabled="!correctionDraft.trim() || correctionDraft.trim() === editableFieldText(field)"
                     @click="saveFieldCorrection(field)">保存</button>
                   <button v-if="fieldTextInfo(field).corrected" type="button" class="mini-btn"
                     title="恢复原始识别文本" aria-label="恢复原始识别文本"
@@ -809,7 +1014,11 @@ onUnmounted(() => {
 
       <div class="panel-end">
         <p v-if="message" role="status" class="feedback">{{ message }}</p>
-        <p class="summary">已遮挡 <b>{{ totalMasks }}</b> 处</p>
+        <p v-if="!isCardMode" class="summary">已遮挡 <b>{{ totalMasks }}</b> 处</p>
+        <p v-else class="summary">
+          信息卡展示 <b>{{ includedCardCount }}</b> / {{ cardItems.length }} 项
+          <span v-if="props.edits.masks.length"> · 原图保留 {{ props.edits.masks.length }} 处手动框</span>
+        </p>
         <button class="btn primary action" :disabled="busy" @click="emit('preview')">
           {{ busy ? '正在生成…' : '预览处理结果' }}<ArrowRight />
         </button>
@@ -821,6 +1030,42 @@ onUnmounted(() => {
 <style scoped>
 .workspace:focus {
   outline: none;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: #131518;
+  border: 1px solid #2e3138;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.mode-btn {
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.mode-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mode-btn:hover {
+  color: #e4e7ee;
+}
+
+.mode-btn[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--yellow);
+  font-weight: 650;
 }
 
 .danger:hover:not(:disabled) {
@@ -921,6 +1166,129 @@ onUnmounted(() => {
 .handle-s { bottom: var(--edge); left: 50%; transform: translateX(-50%); cursor: ns-resize; }
 .handle-sw { bottom: var(--edge); left: var(--edge); cursor: nesw-resize; }
 .handle-w { top: 50%; left: var(--edge); transform: translateY(-50%); cursor: ew-resize; }
+
+.card-stage {
+  align-items: stretch;
+}
+
+.info-card {
+  width: min(620px, 100%);
+  margin: auto;
+  background: var(--bg);
+  border: 1px solid #32363f;
+  border-radius: 14px;
+  padding: 22px;
+  box-shadow: 0 14px 36px #07070857;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.info-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.info-card-head h2 {
+  margin-bottom: 4px;
+}
+
+.card-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.card-row-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid #353942;
+  cursor: grab;
+  transition: border-color .15s, opacity .15s, background .15s;
+}
+
+.card-row-item.excluded {
+  opacity: .62;
+  background: #1a1c20;
+  border-style: dashed;
+}
+
+.card-row-item.drag-over {
+  border-color: var(--yellow);
+  background: var(--active);
+}
+
+.card-index {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #16181c;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.card-field-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--yellow);
+  flex-shrink: 0;
+}
+
+.card-row-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13.5px;
+  margin-bottom: 3px;
+}
+
+.card-row-value {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.card-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 28px 16px;
+  color: #cfd2da;
+}
+
+.card-empty > svg {
+  width: 26px;
+  height: 26px;
+  color: var(--yellow);
+}
 
 .recognition-bar {
   display: flex;
@@ -1294,6 +1662,33 @@ onUnmounted(() => {
 .touch-mode .manual-mask.compact.near-top .mask-remove {
   top: auto;
   bottom: -62px;
+}
+
+@media (max-width: 760px) {
+  .mode-btn {
+    padding: 0 8px;
+    font-size: 12.5px;
+    gap: 4px;
+  }
+
+  .compare {
+    white-space: nowrap;
+  }
+
+  .info-card {
+    padding: 15px;
+  }
+
+  .card-row-item {
+    flex-wrap: wrap;
+  }
+
+  .card-row-controls {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid #2b2e35;
+  }
 }
 
 @media (pointer: coarse) {

@@ -1,4 +1,4 @@
-import type { CardRow, EditContext, FieldChoice, FieldKind } from '../contracts/index.ts'
+import type { CardRow, EditContext, Edits, Field, FieldChoice, FieldKind, Visibility } from '../contracts/index.ts'
 import { currency, priceLabel } from '../priceLabels.ts'
 import { getFieldMasks, overlaps } from './positions.ts'
 import { displayText } from './visibility.ts'
@@ -38,66 +38,134 @@ function amountsIn(text: string, kind: FieldKind) {
   return amounts
 }
 
-// 同时保护识别原文和修正值，避免借另一个字段的全文授权带出隐藏内容。
-function protectedValues({ fields }: EditContext, choices: ReadonlyMap<string, FieldChoice>) {
-  const protectedText: { fieldId: string; key: string | number }[] = []
+// 比较标识符时忽略空格、标点和符号。金额小数点和日期分隔符仍由各自的规则解析。
+function compact(value: string) {
+  return value.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}\p{Cc}\p{Cf}]/gu, '')
+}
+
+// 同时保护识别原文和修正值。未通过校验的行不能给其他行授予相同内容的展示许可。
+function protectedValues(field: Field, choice: FieldChoice | undefined, allowed: boolean) {
+  const keys: (string | number)[] = []
+  const visibility = allowed ? choice?.visibility : 'hidden'
+  const current = choice?.correctedValue ?? field.value
+  for (const raw of new Set([field.value, choice?.correctedValue])) {
+    if (!raw || (visibility === 'full' && raw === current)) continue
+    let key = compact(raw)
+    if (field.kind === 'phone') key = key.replace(/^86(?=1\d{10}$)/, '')
+    if (field.kind === 'price') {
+      const amount = /^(?:¥|cny|人民币)?(\d+(?:\.\d+)?)元?$/.exec(comparable(raw).replaceAll(',', ''))
+      if (amount) {
+        keys.push(Number(amount[1]))
+        continue
+      }
+    }
+    if (field.kind === 'date') {
+      key = comparable(raw)
+      const time = /t?(\d{2}:\d{2})(?::\d{2})?$/.exec(key)
+      if (time) {
+        keys.push(time[1]!)
+        key = key.slice(0, time.index)
+      }
+      if (visibility === 'date_only' && raw === current) continue
+    }
+    if (key.length >= (field.kind === 'product' ? 1 : 2)) keys.push(key)
+  }
+  return keys
+}
+
+type FormatError = 'INVALID_FIELD_VALUE' | 'UNSUPPORTED_VISIBILITY'
+
+/** 编辑器校验粒度和实际输出均使用同一份格式化结果。 */
+export function checkCardText(kind: FieldKind, raw: string, visibility: Visibility) {
+  try {
+    return { text: displayText(kind, raw, visibility) }
+  } catch (error) {
+    if (!(error instanceof Error)
+      || (error.message !== 'INVALID_FIELD_VALUE' && error.message !== 'UNSUPPORTED_VISIBILITY')) throw error
+    return { issue: error.message as FormatError }
+  }
+}
+
+type CardReview = { row: CardRow } | {
+  issue: FormatError | 'MISSING_POSITION' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
+}
+
+function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
+  const corrected = choice.correctedValue !== undefined
+  const rects = getFieldMasks(field)
+  // 定位缺失时仅可在无手动框时使用明确修正值。
+  if (!rects && (!corrected || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
+  if (rects?.some(rect => edits.masks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
+  const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
+  if (result.issue) return { issue: result.issue }
+  const { text } = result
+  if ((field.kind === 'product' || field.kind === 'other') && /1[3-9]\d{9}/.test(compact(text))) {
+    return { issue: 'PROTECTED_VALUE' }
+  }
+  return { row: { label: labels[field.kind], text, corrected } }
+}
+
+function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap<string, FieldChoice>) {
+  const reviews = new Map<string, CardReview>()
+  const candidates = new Map<string, {
+    field: Field
+    normalized: string
+    compact: string
+    amounts: Set<number> | undefined
+  }>()
+  const restricted: { id: string; keys: (string | number)[] }[] = []
   for (const field of fields) {
-    if (field.kind === 'other') continue
     const choice = choices.get(field.id)
-    const current = choice?.correctedValue ?? field.value
-    for (const raw of [field.value, choice?.correctedValue]) {
-      if (!raw || (choice?.visibility === 'full' && raw === current)) continue
-      let key = comparable(raw)
-      if (field.kind === 'phone') key = key.replace(/^\+?86(?=1\d{10}$)/, '')
-      if (field.kind === 'price') {
-        const amount = /^(?:¥|cny|人民币)?(\d+(?:\.\d+)?)元?$/.exec(key.replaceAll(',', ''))
-        if (amount) {
-          protectedText.push({ fieldId: field.id, key: Number(amount[1]) })
-          continue
-        }
-      }
-      if (field.kind === 'date') {
-        const time = /t?(\d{2}:\d{2})(?::\d{2})?$/.exec(key)
-        if (time) {
-          protectedText.push({ fieldId: field.id, key: time[1]! })
-          key = key.slice(0, time.index)
-        }
-        if (choice?.visibility === 'date_only' && raw === current) continue
-      }
-      if (key.length >= (field.kind === 'product' ? 1 : 2)) protectedText.push({ fieldId: field.id, key })
+    const review = choice && choice.visibility !== 'hidden' ? checkRow(field, choice, edits) : undefined
+    if (review) reviews.set(field.id, review)
+    const allowed = !!review && 'row' in review
+    restricted.push({ id: field.id, keys: protectedValues(field, choice, allowed) })
+    if (!allowed) continue
+
+    const { text } = review.row
+    candidates.set(field.id, {
+      field, normalized: comparable(text), compact: compact(text),
+      // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
+      amounts: choice?.visibility === 'full' ? amountsIn(text, field.kind) : undefined,
+    })
+  }
+
+  // 某行被拦截后，其原有许可也失效。把新增的受保护内容加入队列，每行最多撤权一次。
+  for (const { id, keys } of restricted) {
+    if (!keys.length) continue
+    for (const [other, candidate] of candidates) {
+      if (other === id || !keys.some(key => typeof key === 'number'
+        ? candidate.amounts?.has(key)
+        : candidate.normalized.includes(key) || candidate.compact.includes(key))) continue
+      reviews.set(other, { issue: 'PROTECTED_VALUE' })
+      candidates.delete(other)
+      restricted.push({ id: other, keys: protectedValues(candidate.field, choices.get(other), false) })
     }
   }
-  return protectedText
+  return reviews
+}
+
+/** 只返回明确选择展示的行。冲突行只返回原因，编辑器仍可独立展示其他安全行。 */
+export function reviewCardFields(fields: readonly Field[], edits: Edits): ReadonlyMap<string, CardReview> {
+  if (edits.mode !== 'card') return new Map()
+  const ids = new Set(fields.map(field => field.id))
+  const choices = new Map(edits.choices.map(choice => [choice.fieldId, choice]))
+  if (ids.size !== fields.length || choices.size !== edits.choices.length
+    || edits.choices.some(choice => !ids.has(choice.fieldId))) {
+    return new Map(fields.map(field => [field.id, { issue: 'REVIEW_FIELD' }]))
+  }
+  return reviewRows(fields, edits, choices)
 }
 
 export function cardRows(context: EditContext, choices: ReadonlyMap<string, FieldChoice>): CardRow[] {
   const { fields, edits } = context
-  const restricted = protectedValues(context, choices)
   const rows = new Map<string, CardRow>()
-  for (const field of fields) {
-    const choice = choices.get(field.id)
-    if (!choice || choice.visibility === 'hidden') continue
-    const corrected = choice.correctedValue !== undefined
-    const rects = getFieldMasks(field)
-    // 不允许手动画框下的内容借卡片恢复。定位缺失时仅可在无手动框时使用明确修正值。
-    if (!rects && (!corrected || edits.masks.length > 0)) throw new Error('REVIEW_FIELD')
-    if (rects?.some(rect => edits.masks.some(mask => overlaps(rect, mask)))) {
-      throw new Error('REVIEW_FIELD')
+  for (const [id, review] of reviewRows(fields, edits, choices)) {
+    if ('issue' in review) {
+      const code = review.issue
+      throw new Error(code === 'INVALID_FIELD_VALUE' || code === 'UNSUPPORTED_VISIBILITY' ? code : 'REVIEW_FIELD')
     }
-
-    const text = displayText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
-    const normalized = comparable(text)
-    // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
-    const amounts = choice.visibility === 'full' ? amountsIn(text, field.kind) : undefined
-    if (restricted.some(s => s.fieldId !== field.id && (typeof s.key === 'number'
-      ? amounts?.has(s.key)
-      : normalized.includes(s.key)))) {
-      throw new Error('REVIEW_FIELD')
-    }
-    if ((field.kind === 'product' || field.kind === 'other') && /1[3-9]\d{9}/.test(normalized)) {
-      throw new Error('REVIEW_FIELD')
-    }
-    rows.set(field.id, { label: labels[field.kind], text, corrected })
+    rows.set(id, review.row)
   }
   if (!rows.size) throw new Error('EMPTY_CARD')
   // 排序只作用于授权行。忽略多余 ID，未参与排序的授权行保留识别顺序。
