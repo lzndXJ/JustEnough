@@ -270,8 +270,10 @@ function outputTests(engine, browserPath) {
     await button('信息卡').click()
     await button('编辑手机号码').click()
     await button('仅留后四位').click()
-    await button('预览处理结果').click()
     const image = page.getByAltText('即将交付的处理副本')
+    assert.equal(await button('预览处理结果').count(), 0)
+    assert.equal(await page.locator('.panel [data-card-field-id]').count(), 4)
+    await page.locator('.board img[alt="即将交付的处理副本"]').waitFor()
     const actual = await imageHash(image)
     assert.match(await page.locator('#preview-guidance').innerText(), /人工修正/)
     // 和单行尾号卡独立成图对比，避免把整张示例、隐藏字段或完整号码交付出去。
@@ -301,7 +303,6 @@ function outputTests(engine, browserPath) {
     await button('核对字段').click()
     assert.equal(await page.getByLabel('选择字段').inputValue(), 'phone')
     await button('隐藏遮挡').click()
-    await button('预览处理结果').click()
     await page.getByAltText('即将交付的处理副本').waitFor()
   })
 
@@ -310,7 +311,6 @@ function outputTests(engine, browserPath) {
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
     await button('编辑手机号码').click()
-    await button('仅留后四位').click()
     await page.evaluate(() => {
       const encode = HTMLCanvasElement.prototype.toBlob
       HTMLCanvasElement.prototype.toBlob = function (callback) {
@@ -323,12 +323,11 @@ function outputTests(engine, browserPath) {
         })
       }
     })
-    await button('预览处理结果').click()
+    await button('仅留后四位').click()
     await button('生成中 · 取消').click()
     assert.equal(await page.locator('.card-row-value').innerText(), '*******0268')
     await button('编辑收件人').click()
     await button('姓名脱敏').click()
-    await button('预览处理结果').click()
     const image = page.getByAltText('即将交付的处理副本')
     const latest = await imageHash(image)
     await page.evaluate(() => window.releaseFirst())
@@ -349,7 +348,7 @@ function outputTests(engine, browserPath) {
     const button = name => page.getByRole('button', { name, exact: true })
     await button('确认并下载').click()
     await page.getByText(/重新预览/).waitFor()
-    await button('预览处理结果').click()
+    await button('重新生成').click()
     const preview = page.getByAltText('即将交付的处理副本')
     assert.equal(await imageHash(preview), digest)
     const [width, height] = await preview.evaluate(img => [img.naturalWidth, img.naturalHeight])
@@ -360,15 +359,15 @@ function outputTests(engine, browserPath) {
     assert.equal(hash('sha256', bytes), digest)
   })
 
-  test('模拟售后返回编辑不产生附件，确认后附件与尾号卡预览一致', async t => {
+  test('模拟售后实时预览与调整顺序不产生附件，确认后附件与尾号卡预览一致', async t => {
     const page = await openPage(t, '/demo/after-sales')
     const button = name => page.getByRole('button', { name, exact: true })
     await button('使用示例订单').click()
     const digest = await previewPhoneCard(page)
-    await button('返回修改').click()
+    await button('上移手机号码').click()
+    await page.getByAltText('即将交付的处理副本').waitFor()
     const attachment = page.getByAltText('已确认的副本')
     assert.equal(await attachment.count(), 0)
-    await button('预览处理结果').click()
     await button('确认并添加凭证').click()
     assert.equal(await imageHash(attachment), digest)
     assert.ok(await button('模拟提交申请').isEnabled())
