@@ -180,18 +180,21 @@ function fieldStatus(row: FieldRow) {
   return ''
 }
 
-watch(() => props.edits, () => {
-  if (card.value && included.value && !blocked.value) emit('preview')
+watch([() => props.edits, () => props.recognition], ([edits, status], [before, prevStatus]) => {
+  // 整图结果可能清理已去重的局部字段引用。此时等用户核对，不能自动重建预览。
+  if (status === 'ready' && prevStatus !== 'ready') return
+  if (edits !== before && card.value && included.value && !blocked.value) emit('preview')
 })
-watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image],
-  ([purpose, baseIds, edits, image], [prevPurpose, prevBaseIds, prevEdits, prevImage]) => {
-    // 首次识别期间只存在手动画框，保留进行中的拖动及其历史；局部遮挡框增量识别不重置历史。
+watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image, () => props.recognition],
+  ([purpose, baseIds, edits, image, status], [prevPurpose, prevBaseIds, prevEdits, prevImage, prevStatus]) => {
+    // 首次识别期间保留原图画框历史。信息卡的旧快照则不能恢复到新证据上。
     if (!prevBaseIds.length && baseIds.length && edits.mode === 'original') {
       // 识别期间的历史只包含手动画框。撤销画框时不要同时撤销新识别的自动勾选。
       const withDefaults = (step: Edits) => ({ ...step, choices: edits.choices })
       history.value = { past: history.value.past.map(withDefaults), future: history.value.future.map(withDefaults) }
     }
     const changedSource = (baseIds !== prevBaseIds && prevBaseIds.length > 0) || image !== prevImage
+      || (edits.mode === 'card' && status === 'ready' && prevStatus !== 'ready')
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
     // 从原图字段进入信息卡时保留该字段的编辑弹窗。
@@ -340,7 +343,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         </div>
       </div>
       <div v-if="card && (blocked || !included)" class="panel-end card-note">
-        <p role="status">{{ blocked ? blocked.visibilityLabel + '，请核对或隐藏该项' : '请先允许展示至少一项' }}</p>
+        <p role="status">{{ blocked ? blocked.visibilityLabel + '，请核对或隐藏该项' : '请至少勾选一项展示内容' }}</p>
         <button v-if="blocked" class="btn secondary" type="button" @click="editing = blocked.field.id">核对字段</button>
         <button v-else class="btn secondary" type="button" @click="switchMode">返回原图</button>
       </div>

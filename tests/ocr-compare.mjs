@@ -13,8 +13,11 @@ const executablePath = process.env.CHROMIUM_PATH || [
   process.env['ProgramFiles(x86)'] + '/Microsoft/Edge/Application/msedge.exe',
   process.env.ProgramFiles + '/Google/Chrome/Application/chrome.exe',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(existsSync)
+if (!executablePath || !existsSync(executablePath)) {
+  throw new Error('未找到 Chromium、Chrome 或 Edge。请设置 CHROMIUM_PATH 或运行 npx playwright-core install chromium。')
+}
 const server = await createServer({ logLevel: 'silent', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false } })
 let browser
 try {

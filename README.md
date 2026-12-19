@@ -59,9 +59,9 @@ npm run dev
 
 运行 `npm run dev` 后，打开[浏览器自测](http://127.0.0.1:5173/tests/ocr-browser.html)。程序绘制虚构订单，调用真实识别器，核对两处号码的遮挡像素、预览与确认文件的一致性、卡片仅保留后四位，以及修正号码后旧许可是否失效。该页仅用于开发，未加入正式路由。字体和图像质量会影响结果。
 
-首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后保存到已忽略的 `public/ocr-runtime/`。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和备用 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
+首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后通过临时文件原子写入已忽略的 `public/ocr-runtime/`。安装脚本会移除校验失败的缓存，下载失败时提示改用 Tesseract。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和备用 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
 
-两个入口的外部图片优先使用 [PaddleOCR](src/ocr/paddle.ts)。每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。最多选两个低分文字区域放大、增强对比度后重试。模型不可用或整图未提取出字段时，改用 Tesseract，取消任务不会启动备用引擎。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
+两个入口的外部图片优先使用 [PaddleOCR](src/ocr/paddle.ts)。每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。最多选两个低分文字区域放大、增强对比度后重试。模型不可用或整图未提取出字段时，改用 Tesseract。两种整图引擎共用 45 秒时限，取消、超时或图片尺寸不符时直接停止。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
 
 本地开发与预览服务设置了跨源隔离响应头，支持的浏览器最多使用三个 WASM 线程。部署静态站点时，可为同源应用配置 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。宿主不支持隔离时自动使用单线程，识别可能较慢。
 
@@ -78,7 +78,7 @@ npm run dev
 | 操作 | 接口与约定 |
 | --- | --- |
 | 原图用途建议 | `getPurposeAdvice(purpose, kind)` 返回 `hide`、`optional`、`keep` 或 `custom`。三种预设均建议遮挡收件人、手机和地址。推荐朋友还遮挡订单号和时间，公开晒单再加金额。自己选择关闭建议。仅自动勾选可定位项。建议不授予展示许可 |
-| 信息卡自动勾选 | `applyCardPurpose(context, manuallyHidden)` 通过成图规则检查推荐项。切换用途后不沿用旧展示范围，普通编辑时保留当前手动选择 |
+| 信息卡自动勾选 | `applyCardPurpose(context, manuallyHidden)` 仅在进入信息卡或切换用途时重建推荐项。整图识别完成时保留仍有效的手动选择，清空旧卡片的撤销历史，已有预览须重新核对生成 |
 | 切换模式 | `changeMode(context, mode)` 保留手动框、修正值和排序，重置可见范围。回到原图时已识别项先全部遮挡。请同步清空跨模式撤销历史，不要只覆盖 `mode` |
 | 修正或还原 | `correctField(context, id, value)` 修正，省略第三个参数还原。两者均先隐藏字段。修正值用于卡片，不会改写原图像素或 OCR 坐标 |
 | 重新授权 | 用 `visibilityOptions(kind, mode)` 列出选项，用户确认后调用 `setFieldVisibility(context, id, visibility)`。原图仅支持 `hidden` 和 `full`，不从字符数推算局部坐标 |

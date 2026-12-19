@@ -33,12 +33,7 @@ const session = createSession(props.image, props.initialPurpose ?? 'public_post'
   regionRecognizer: localRecognizer,
   onAsyncUpdate({ invalidated }) {
     if (closed) return
-    if (invalidated && (preview.value || busy.value)) {
-      generation++
-      back()
-      if (busy.value) finishRendering()
-      message.value = '遮挡区识别结果已更新，请核对后重新预览。'
-    }
+    if (invalidated) discardPreview('遮挡区识别结果已更新，请核对后重新预览。')
     state.value = session.editorProps()
   },
 })
@@ -153,12 +148,9 @@ async function expandPurpose() {
 
 // 编辑器使用不可变快照。手动重新勾选会生成新对象，撤销则恢复原来的来源。
 let automatic = new Set<Edits['choices'][number]>()
-function applyPurpose() {
+function applyOriginalSuggestions() {
   const { edits, fields, suggestions } = session.editorProps()
-  if (edits.mode === 'card') {
-    session.update(applyCardPurpose(session.editorProps(), manualBeforeCard))
-    return
-  }
+  if (edits.mode !== 'original') return
   const selected = new Set(edits.choices.map(choice => choice.fieldId))
   const next = acceptSuggestions(edits, suggestions.filter(item => !selected.has(item.fieldId)), fields)
   automatic = new Set(next.choices.filter(choice => !selected.has(choice.fieldId)))
@@ -175,7 +167,8 @@ function changePurpose(purpose: Purpose) {
     session.update({ ...edits, choices })
   }
   session.changePurpose(purpose)
-  applyPurpose()
+  if (edits.mode === 'card') session.update(applyCardPurpose(session.editorProps(), manualBeforeCard))
+  else applyOriginalSuggestions()
   editedInMode = false
   changed()
 }
@@ -187,14 +180,21 @@ async function recognize() {
   if (closed) return
   state.value = session.editorProps()
   if (state.value.recognition !== 'ready') return
-  if (preview.value) {
-    back()
-    message.value = '识别结果已更新，请核对后重新预览。'
-  }
+  discardPreview('识别结果已更新，请核对后重新预览。')
+  // 用户可能已通过局部字段进入信息卡。整图结果只更新证据，不重新授予展示许可。
+  if (card.value) return
   const unedited = editsEqual(state.value.edits, saved)
-  applyPurpose()
+  applyOriginalSuggestions()
   state.value = session.editorProps()
   if (unedited) saved = state.value.edits
+}
+
+function discardPreview(notice: string) {
+  if (!preview.value && !busy.value) return
+  generation++
+  back()
+  if (busy.value) finishRendering()
+  message.value = notice
 }
 
 function back() {

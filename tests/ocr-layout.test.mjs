@@ -70,3 +70,60 @@ test('同列号码旁的无门牌地址只作待核对候选，不把同排另�
   assert.equal(address.needsTextReview, true)
   assert.equal(getFieldMasks(address).length, 1)
 })
+
+test('同排按钮和旁栏不打断本列地址续行，遮挡只覆盖三行地址', () => {
+  const fields = extract(word('收货地址：上海市浦东新区张江高科', 20, 20, 440),
+    word('复制', 760, 20), word('>', 920, 24, 30), word('12号楼', 740, 43),
+    word('科苑路88号', 35, 60, 200), word('¥89.00', 800, 60), word('401室', 35, 100),
+    word('备注', 35, 140), word('9栋', 35, 180))
+  const address = fields.find(f => f.kind === 'address')
+  assert.equal(address.value, '上海市浦东新区张江高科科苑路88号401室')
+  const masks = getFieldMasks(address)
+  assert.deepEqual(masks.map(r => r.y), [15, 55, 95])
+  assert.ok(masks.every(r => r.x + r.width < 500))
+  assert.equal(fields.find(f => f.kind === 'price').value, '¥89.00')
+})
+
+test('同列地址跨过旁栏仍会提示模糊门牌，不接入过远或异栏门牌', () => {
+  const first = word('收货地址：上海市浦东新区张江高科', 20, 20, 420)
+  const side = word('复制', 730, 20)
+  const [unclear] = extract(first, side, word('A-306', 20, 60))
+  assert.equal(getFieldMasks(unclear), null)
+  const [normal] = extract(first, side, word('8栋101室', 730, 60), word('2号楼', 20, 220))
+  assert.equal(normal.value, '上海市浦东新区张江高科')
+  assert.equal(getFieldMasks(normal).length, 1)
+})
+
+test('打码电话前的模糊姓名能参考本列上方地址，旁栏地址不作为姓名证据', () => {
+  const items = [{ ...word('小林', 30, 60, 55), confidence: 20 }, word('138****0268', 95, 60, 200)]
+  const address = word('收货地址：上海市科苑路88号', 30, 20, 360)
+  const fields = extract(address, word('复制', 760, 20), ...items)
+  assert.equal(fields.find(f => f.kind === 'recipient')?.positionOnly, 'name')
+  assert.equal(extract(word(address.text, 650, 20, 360), ...items).some(f => f.kind === 'recipient'), false)
+})
+
+test('手机号旁的完整无标签地址优先使用强规则，但保留低分证据', () => {
+  const address = word('广东省深圳市南山区科技园南路88号', 20, 20, 450)
+  for (const uncertain of [false, true]) {
+    const fields = extract({ ...address, uncertain }, word('138****0268', 20, 60, 200))
+    const result = fields.find(f => f.kind === 'address')
+    assert.equal(result.value, address.text)
+    assert.equal(Boolean(result.needsTextReview), uncertain)
+  }
+})
+
+test('分片还原夹紧四边和浮点尾差，拒绝非有限数及画布外退化框', () => {
+  const size = { width: 1470, height: 1000 }
+  const raster = { width: 613, height: 500 }
+  const [{ restore }] = imageTiles(size)
+  const phone = word('13800000268', 0, 4, 613)
+  const restored = restore(phone, raster)
+  assert.equal(restored[0].bbox.x1, 1470)
+  assert.ok(getFieldMasks(extractFields([restored], size)[0]))
+  const full = restore({ ...phone, bbox: { x0: -0.5, y0: -1, x1: 614, y1: 501 } }, raster)
+  assert.deepEqual(full[0].bbox, { x0: 0, y0: 0, x1: 1470, y1: 1000 })
+  for (const bbox of [{ x0: 614 }, { x1: -1 }, { x0: 613 }, { y0: 34 }, { y1: NaN }, { x1: Infinity }]) {
+    assert.deepEqual(restore({ ...phone, bbox: { ...phone.bbox, ...bbox } }, raster), [])
+  }
+  assert.deepEqual(restore(phone, { width: 0, height: 10 }), [])
+})

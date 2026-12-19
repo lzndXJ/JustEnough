@@ -1,22 +1,29 @@
 import type { OcrResultItem, PaddleOCR } from '@paddleocr/paddleocr-js'
 import type { SourceImage } from '../contracts/index.ts'
 import type { OcrWord } from './fields.ts'
-import { imageTiles, rasterTile } from './tiles.ts'
+import { clipBox, imageTiles, rasterTile } from './tiles.ts'
 
-function lineWord({ poly, text, score }: OcrResultItem): OcrWord {
+function lineWord({ poly, text, score }: OcrResultItem, raster: HTMLCanvasElement): OcrWord | undefined {
+  if (!text.trim() || !Number.isFinite(score)) return
   const xs = poly.map(p => p[0])
   const ys = poly.map(p => p[1])
+  const bbox = clipBox({
+    x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys),
+  }, raster)
+  if (!bbox) return
   return {
     text: text.trim(),
     confidence: score * 100,
     ...(score < 0.75 ? { uncertain: true } : {}),
-    bbox: { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) },
+    bbox,
   }
 }
 
 // 局部增强只用于低分文字框。复读结果不能缩小原有保护范围，卡片仍要求核对。
 async function retryLine(engine: Awaited<ReturnType<typeof PaddleOCR.create>>, bitmap: ImageBitmap, word: OcrWord) {
-  const { x0, y0, x1, y1 } = word.bbox
+  const box = clipBox(word.bbox, bitmap)
+  if (!box) return word
+  const { x0, y0, x1, y1 } = box
   const width = x1 - x0
   const height = y1 - y0
   const scale = Math.min(3, 96 / height, 768 / width)
@@ -50,6 +57,7 @@ export async function paddleWords(image: SourceImage, signal: AbortSignal) {
   const det = 'PP-OCRv6_small_det'
   const rec = 'PP-OCRv6_small_rec'
   let worker: Worker | undefined
+  let engine: Awaited<ReturnType<typeof PaddleOCR.create>> | undefined
   let bitmap: ImageBitmap | undefined
   const stop = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
   let cancel: () => void
@@ -59,9 +67,17 @@ export async function paddleWords(image: SourceImage, signal: AbortSignal) {
   })
 
   async function run() {
+    // 缺模型时尽早回退，避免先加载 SDK 和创建 Worker。静态站点可能对缺失文件返回首页。
+    const probe = AbortSignal.any([stop, AbortSignal.timeout(3_000)])
+    await Promise.all([det, rec].map(async name => {
+      const response = await fetch(base + name + '.tar', { method: 'HEAD', mode: 'same-origin', signal: probe })
+      if (!response.ok || response.headers.get('content-type')?.includes('text/html')
+        || response.headers.get('content-length') === '0') throw new Error('OCR_UNAVAILABLE')
+    }))
+    stop.throwIfAborted()
     const { PaddleOCR } = await import('@paddleocr/paddleocr-js')
     stop.throwIfAborted()
-    const engine = await PaddleOCR.create({
+    engine = await PaddleOCR.create({
       textDetectionModelName: det,
       textRecognitionModelName: rec,
       textDetectionModelAsset: { url: base + det + '.tar' },
@@ -79,9 +95,10 @@ export async function paddleWords(image: SourceImage, signal: AbortSignal) {
       },
     })
     stop.throwIfAborted()
-    bitmap = await createImageBitmap(image.file)
-    if (stop.aborted) bitmap.close()
+    const decoded = await createImageBitmap(image.file)
+    if (stop.aborted) decoded.close()
     stop.throwIfAborted()
+    bitmap = decoded
     if (bitmap.width !== image.width || bitmap.height !== image.height) throw new Error('INVALID_SIZE')
     const words: OcrWord[] = []
     for (const tile of imageTiles(image)) {
@@ -93,7 +110,8 @@ export async function paddleWords(image: SourceImage, signal: AbortSignal) {
         stop.throwIfAborted()
         if (!result) throw new Error('OCR_UNAVAILABLE')
         for (const item of result.items) {
-          if (item.text.trim()) words.push(...tile.restore(lineWord(item), canvas))
+          const word = lineWord(item, canvas)
+          if (word) words.push(...tile.restore(word, canvas))
         }
       } finally {
         canvas.width = canvas.height = 0
@@ -113,8 +131,17 @@ export async function paddleWords(image: SourceImage, signal: AbortSignal) {
   try {
     return await Promise.race([run(), cancelled])
   } finally {
+    bitmap?.close()
+    // 正常退出让 SDK 释放推理会话；中止或清理失败时直接终止 Worker。
+    if (engine && !stop.aborted) {
+      try {
+        await Promise.race([engine.dispose(), cancelled])
+        worker = undefined
+      } catch {
+        // 清理异常不覆盖原来的识别结果或错误。
+      }
+    }
     stop.removeEventListener('abort', cancel!)
     worker?.terminate()
-    bitmap?.close()
   }
 }

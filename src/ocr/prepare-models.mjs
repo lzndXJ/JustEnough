@@ -1,6 +1,6 @@
 // 仅在首次安装模型时联网。固定模型版本及摘要，绝不向下载端传递用户文件。
-import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 
 const directory = new URL('../../public/ocr-runtime/', import.meta.url)
 const source = 'https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/'
@@ -16,19 +16,25 @@ async function ensureModel(model, hash) {
     if (error.code !== 'ENOENT') throw error
   })
   if (cached && valid(cached)) return
+  if (cached) {
+    await rm(path, { force: true })
+    console.warn(model + ' 缓存校验失败，已移除损坏的模型。')
+  }
   console.log('下载 ' + model)
-  let bytes
+  const temp = new URL('.' + model + '-' + randomUUID() + '.tmp', directory)
   try {
     const response = await fetch(source + model + '_onnx_infer.tar', { signal: AbortSignal.timeout(300_000) })
     if (!response.ok) throw new Error('HTTP ' + response.status)
-    bytes = new Uint8Array(await response.arrayBuffer())
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (!valid(bytes)) throw new Error(model + ' 文件校验失败')
+    await writeFile(temp, bytes, { flag: 'wx' })
+    await rename(temp, path)
   } catch (error) {
-    if (cached || !process.argv.includes('--optional')) throw error
-    console.warn('无法下载 ' + model + '，将使用 Tesseract。请联网后运行 npm run prepare:models。')
-    return
+    if (!process.argv.includes('--optional')) throw error
+    console.warn('无法准备 ' + model + '，将使用 Tesseract。请联网后运行 npm run prepare:models。')
+  } finally {
+    await rm(temp, { force: true })
   }
-  if (!valid(bytes)) throw new Error(model + ' 文件校验失败')
-  await writeFile(path, bytes)
 }
 
 await mkdir(directory, { recursive: true })

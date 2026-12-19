@@ -85,10 +85,11 @@ export const tesseractRecognizer: Recognizer = {
       const { createWorker, OEM, PSM } = await import('tesseract.js')
       stop.throwIfAborted()
       const wide = image.width >= 1.25 * image.height
-      bitmap = await createImageBitmap(image.file)
-      if (stop.aborted) bitmap.close()
-      if (bitmap.width !== image.width || bitmap.height !== image.height) throw new Error('INVALID_SIZE')
+      const decoded = await createImageBitmap(image.file)
+      if (stop.aborted) decoded.close()
       stop.throwIfAborted()
+      bitmap = decoded
+      if (bitmap.width !== image.width || bitmap.height !== image.height) throw new Error('INVALID_SIZE')
       const assets = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', window.location.origin).href
       const languages = ['chi_sim', 'eng']
       await Promise.all(languages.map(code => checkLanguage(assets, code, stop)))
@@ -199,14 +200,18 @@ export const tesseractRecognizer: Recognizer = {
 export const localRecognizer: Recognizer = {
   async recognize(image, signal) {
     signal.throwIfAborted()
+    // 两个整图引擎共用一次超时预算，回退不重新计时。
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
     try {
-      const words = await paddleWords(image, signal)
+      const words = await paddleWords(image, stop)
+      stop.throwIfAborted()
       const fields = extractFields(layoutLines(words), image)
       if (fields.length) return fields
-    } catch {
-      signal.throwIfAborted()
+    } catch (error) {
+      stop.throwIfAborted()
+      if (error instanceof Error && error.message === 'INVALID_SIZE') throw error
     }
-    return tesseractRecognizer.recognize(image, signal)
+    return tesseractRecognizer.recognize(image, stop)
   },
   recognizeRegion: tesseractRecognizer.recognizeRegion!,
 }
