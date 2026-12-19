@@ -4,6 +4,8 @@ import { dateName } from '../fieldLabels.ts'
 
 /** 与识别引擎解耦，坐标使用送入 OCR 的位图像素。 */
 export interface OcrWord {
+  readonly uncertain?: boolean
+  readonly inferred?: 'product' | 'order_id' | 'address'
   readonly text: string
   readonly confidence: number
   readonly bbox: { x0: number; y0: number; x1: number; y1: number }
@@ -175,7 +177,22 @@ function lineOf(words: readonly OcrWord[]) {
     }
     return { word, start, end: text.length }
   })
-  const hits = candidates(text, new Set(spans.map(s => s.start)))
+  // 独立数字框里的手机号形状可能只是交易号的一部分。整框保护、全文须复核。
+  const numberBox = spans.at(-1)
+  const code = /^(?:(?:支付宝|微信)?交易单?号|订单编号|订单号码|订单号)[:#]?(\d{15,32})(?:\|?复制)?$/.exec(text)
+  const digits = code?.[1] ?? (numberBox?.word.inferred === 'order_id' ? text : '')
+  const longCode = numberBox && digits && text.indexOf(digits) >= numberBox.start
+  const hits: Candidate[] = longCode
+    ? [{ kind: 'order_id', start: text.indexOf(digits), end: text.indexOf(digits) + digits.length,
+      value: digits, review: false }]
+    : candidates(text, new Set(spans.map(s => s.start)))
+  const inferred = words.length === 1 && words[0]?.inferred
+  if (inferred === 'product' && hits.length === 1 && hits[0]!.kind === 'price' && hits[0]!.start > 0) {
+    const end = hits[0]!.start
+    hits.unshift({ kind: 'product', value: text.slice(0, end), start: 0, end, review: false })
+  } else if (inferred && inferred !== 'address' && !hits.length) {
+    hits.push({ kind: inferred, value: text, start: 0, end: text.length, review: false })
+  }
   // 没有“收货地址”标签时，按词框间距先拆开左右栏，再核对行政区、街道和门牌。
   if (!hits.some(hit => hit.kind === 'address')) {
     let start = 0
@@ -197,14 +214,34 @@ function lineOf(words: readonly OcrWord[]) {
     }
     hits.sort((a, b) => a.start - b.start)
   }
+  // 只有行政区、街道和门牌规则均未命中时，才用邻近电话推断的候选。
+  const inferredAddress = inferred === 'address' && !hits.length
+  if (inferredAddress) hits.push({ kind: 'address', value: text, start: 0, end: text.length, review: false })
   for (const hit of hits) {
     if (hit.kind !== 'product') continue
     hit.value = hit.value.replace(/(?<=[a-z0-9])(?=[a-z0-9])/gi, (_, i) => spaces.has(hit.start + i) ? ' ' : '')
   }
-  return { text, spans, hits }
+  return { text, spans, hits, longCode, inferredAddress }
 }
 
 type Line = ReturnType<typeof lineOf>
+
+// 版面分析会把同一排的按钮和旁栏拆成独立行。沿当前列找相邻行，
+// 只跳过同排或异栏内容，遇到本列的非地址行仍由 addressPrefix 决定中止。
+function adjacentRow(rows: readonly Line[], index: number, step: 1 | -1) {
+  const current = rows[index]!
+  const a = current.spans[0]?.word.bbox
+  if (!a) return
+  const right = current.spans.at(-1)!.word.bbox.x1
+  for (let i = index + step; i >= 0 && i < rows.length; i += step) {
+    const b = rows[i]!.spans[0]?.word.bbox
+    if (!b) continue
+    const height = Math.max(a.y1 - a.y0, b.y1 - b.y0)
+    if ((step === 1 ? b.y0 - a.y1 : a.y0 - b.y1) > 2 * height) break
+    if (step * (b.y0 + b.y1 - a.y0 - a.y1) / 2 <= 0.52 * Math.min(a.y1 - a.y0, b.y1 - b.y0)) continue
+    if (b.x0 < right && rows[i]!.spans.at(-1)!.word.bbox.x1 > a.x0) return i
+  }
+}
 
 // 收件信息常只有“姓名，手机”。仅限紧邻可靠号码的短词，避免将店名、客服标签当成姓名。
 function recipientBeforePhone(line: Line, previous: Line | undefined) {
@@ -221,6 +258,16 @@ function recipientBeforePhone(line: Line, previous: Line | undefined) {
     const first = parts[0]
     const last = parts.at(-1)
     const next = spans.find(s => s.start === number.start)
+    // 行级检测框可能同时包含姓名和手机号。共用真实框，不按字数估计姓名边界。
+    if (!next && first && first === last && first.end >= number.end && first.word.confidence >= 75
+      && /^\p{Script=Han}[\p{Script=Han}·*]{0,3}$/u.test(name)
+      && !/地址|号码|热线|取件|电话|服务|门店|联系|售后|顾客|商家|买家/.test(name)) {
+      if (name.length > 1) hits.push({ kind: 'recipient', start, end, value: name, review: false })
+      else if (number.value.includes('*')) {
+        hits.push({ kind: 'recipient', start, end, value: '', review: false, positionOnly: 'name' })
+      }
+      continue
+    }
     if (!first || !last || !next || first.start !== start || next.word.confidence < 45) continue
     const box = last.word.bbox
     const right = next.word.bbox
@@ -246,13 +293,7 @@ function recipientBeforePhone(line: Line, previous: Line | undefined) {
   hits.sort((a, b) => a.start - b.start)
 }
 
-function addressPrefix(previous: Line, next: Line) {
-  const a = previous.spans[0]?.word.bbox
-  const b = next.spans[0]?.word.bbox
-  if (!a || !b || b.y0 <= a.y0) return
-  const height = Math.max(a.y1 - a.y0, b.y1 - b.y0)
-  if (b.y0 - a.y1 > 2 * height) return
-
+function addressPrefix(next: Line) {
   // 命中位置指向字段值，标签通常更靠前。续行只取两者之前的独立词框。
   const label = next.text.search(addressEnd)
   const end = Math.min(label < 0 ? next.text.length : label, next.hits[0]?.start ?? next.text.length)
@@ -277,7 +318,11 @@ export function extractFields(
   const batch = crypto.randomUUID()
   const groups = new Map<string, Field>()
   const rows = lines.map(lineOf)
-  rows.forEach((line, index) => recipientBeforePhone(line, rows[index - 1]))
+  rows.forEach((line, index) => {
+    if (!line.hits.some(hit => hit.kind === 'phone')) return
+    const above = adjacentRow(rows, index, -1)
+    recipientBeforePhone(line, above === undefined ? undefined : rows[above])
+  })
   for (const [index, line] of rows.entries()) {
     for (const hit of line.hits) {
       const parts: OcrWord[][] = []
@@ -287,8 +332,11 @@ export function extractFields(
       if (hit.kind === 'address') {
         // 分行保留矩形，避免把短行右侧或两行之间的内容一并遮住。
         if (hit.end === line.text.length) {
-          for (let i = index + 1; i < rows.length && i <= index + 3; i++) {
-            const prefix = addressPrefix(rows[i - 1]!, rows[i]!)
+          let previousRow = index
+          for (let count = 0; count < 3; count++) {
+            const i = adjacentRow(rows, previousRow, 1)
+            if (i === undefined) break
+            const prefix = addressPrefix(rows[i]!)
             if (!prefix) break
             if (prefix === 'review') {
               review = true
@@ -296,11 +344,13 @@ export function extractFields(
             }
             value += prefix.text
             parts.push(prefix.words)
+            previousRow = i
             if (prefix.partial) break
           }
         }
         review ||= value.length < 5 || !/[省市区县乡镇街路村]/.test(value)
-          || /[=�…]|\.{2}|[省市区县街路村]$/.test(value)
+          || /[=�…]|\.{2}/.test(value)
+          || (/[省市区县街路村]$/.test(value) && !/(小区|社区|园区|校区)$/.test(value))
       }
       if (!value && !hit.positionOnly) continue
       const prefix = line.text.slice(0, hit.start)
@@ -312,8 +362,10 @@ export function extractFields(
       if (label) labels.add(label)
       const id = previous?.id ?? hit.kind + '-' + batch + '-' + (groups.size + 1)
       const occurrences = [...(previous?.occurrences ?? [])]
-      const needsTextReview = previous?.needsTextReview ||
-        (hit.kind === 'address' && parts.some(part => part.some(word => word.confidence < 45)))
+      const needsTextReview = previous?.needsTextReview || (line.longCode && /1[3-9]\d{9}/.test(hit.value))
+        || line.inferredAddress
+        || parts.some(part => part.some(w => w.uncertain || (hit.kind !== 'address' && w.inferred === hit.kind)
+          || (hit.kind === 'address' && w.confidence < 45)))
       for (const part of parts) {
         const rect = review ? null : locate(part, raster, source, hit)
         occurrences.push({ id: id + '-' + (occurrences.length + 1), rect })

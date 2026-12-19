@@ -6,6 +6,8 @@
     "node": ">=24"
   },
   "scripts": {
+    "prepare:models": "node src/ocr/prepare-models.mjs",
+    "postinstall": "node src/ocr/prepare-models.mjs --optional",
     "prepare:ocr": "node src/ocr/prepare-assets.mjs",
     "predev": "npm run prepare:ocr",
     "prebuild": "npm run prepare:ocr",
@@ -17,11 +19,13 @@
   },
   "dependencies": {
     "@lucide/vue": "1.94.0",
+    "@paddleocr/paddleocr-js": "0.4.2",
     "@province-city-china/area": "9.0.0",
     "@province-city-china/city": "9.0.0",
     "@province-city-china/province": "9.0.0",
     "@tesseract.js-data/chi_sim": "1.0.0",
     "@tesseract.js-data/eng": "1.0.0",
+    "onnxruntime-web": "1.24.3",
     "tesseract.js": "7.0.0",
     "tesseract.js-core": "7.0.0",
     "vue": "3.5.47",

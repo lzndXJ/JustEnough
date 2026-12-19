@@ -1,7 +1,7 @@
-import type { FieldKind, Purpose, Rect, Suggestion } from '../contracts/index.ts'
+import type { EditContext, Edits, FieldChoice, FieldKind, Purpose, Rect, Suggestion, Visibility } from '../contracts/index.ts'
 import type { RuleEngine } from './index.ts'
 import { getFieldMasks } from './positions.ts'
-import { cardRows } from './card.ts'
+import { cardRows, reviewCardFields } from './card.ts'
 
 /** keep 只表示用途通常需要此项，不是对外展示的授权。 */
 export function getPurposeAdvice(purpose: Purpose, kind: FieldKind): 'hide' | 'optional' | 'keep' | 'custom' {
@@ -11,6 +11,36 @@ export function getPurposeAdvice(purpose: Purpose, kind: FieldKind): 'hide' | 'o
   if (kind === 'price' && purpose === 'public_post') return 'hide'
   if (kind === 'date' && purpose !== 'customer_support') return 'hide'
   return kind === 'other' ? 'optional' : 'keep'
+}
+
+const cardDefaults: Record<Purpose, Partial<Record<FieldKind, Visibility>>> = {
+  public_post: { product: 'full', price: 'price_range' },
+  recommend: { product: 'full', price: 'full' },
+  customer_support: { product: 'full', order_id: 'full', price: 'full', date: 'full' },
+  custom: {},
+}
+
+/** 仅在进入信息卡或更换用途时重建选项。普通编辑、撤销和异步局部识别不重新勾选。 */
+export function applyCardPurpose({ purpose, fields, edits }: EditContext, manuallyHidden: ReadonlySet<string>): Edits {
+  if (edits.mode !== 'card') return edits
+  const corrected = edits.choices.filter(c => c.correctedValue !== undefined)
+  const excluded = new Set([...manuallyHidden, ...corrected.map(c => c.fieldId)])
+  const choices: FieldChoice[] = corrected.map(c => ({ ...c, visibility: 'hidden' }))
+  for (const field of fields) {
+    const visibility = cardDefaults[purpose][field.kind]
+    if (!visibility || excluded.has(field.id) || field.needsTextReview || field.positionOnly
+      || field.sourceMaskId || field.occurrences.some(o => o.sourceMaskId) || !getFieldMasks(field)) continue
+    choices.push({ fieldId: field.id, visibility })
+  }
+  // 按实际成图的规则联合检查，避免某行夹带其他受保护内容，或与手动框冲突。
+  const reviews = reviewCardFields(fields, { ...edits, choices })
+  return {
+    ...edits,
+    choices: choices.filter(choice => {
+      const result = reviews.get(choice.fieldId)
+      return choice.visibility === 'hidden' || (result && 'row' in result)
+    }),
+  }
 }
 
 export const basicRules: RuleEngine = {

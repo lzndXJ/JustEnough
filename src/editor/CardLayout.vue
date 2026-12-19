@@ -40,7 +40,7 @@ function drop(id: string) {
       <button v-if="rows.length > 1" type="button" :disabled="!edits.cardOrder.length"
         @click="emit('change', resetCardOrder(edits))">默认排序</button>
     </header>
-    <p class="muted level-tip">点击铅笔调整粒度，允许展示会公开全文。</p>
+    <p class="muted level-tip">切换用途会重新勾选。手动勾选展示全文，点铅笔调整范围。</p>
     <ol v-if="rows.length" role="list">
       <li v-for="(row, index) in rows" :key="row.field.id" :data-card-field-id="row.field.id"
         :class="{ 'drag-over': target === row.field.id && dragging !== target }"
@@ -66,10 +66,11 @@ function drop(id: string) {
               <ChevronDown />
             </button>
           </template>
-          <button type="button" class="permission" :title="row.authorized ? '撤回展示许可' : '允许展示完整内容'"
-            @click="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))">
-            {{ row.authorized ? '隐藏' : '允许展示' }}
-          </button>
+          <label class="permission" :title="row.authorized ? '取消展示' : '展示完整内容'">
+            <input type="checkbox" :checked="row.authorized" :aria-label="'展示' + fieldLabel(row.field)"
+              @change="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))" />
+            展示
+          </label>
           <button type="button" class="icon" title="编辑字段与展示粒度" :aria-label="'编辑' + fieldLabel(row.field)"
             @click="emit('edit', row.field.id)"><Pencil /></button>
         </div>
@@ -92,7 +93,8 @@ function drop(id: string) {
   font-weight: 500;
   white-space: nowrap;
 }
-.permission { min-width: 4.5em; }
+.permission { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; padding-inline: 4px; }
+.permission input { width: 17px; height: 17px; margin: 0; accent-color: var(--ink); cursor: pointer; }
 button:focus-visible { outline-offset: -2px; }
 button:not(.icon):hover:enabled { text-decoration: underline; text-underline-offset: 4px; }
 ol { list-style: none; padding: 0; }

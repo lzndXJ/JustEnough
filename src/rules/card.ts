@@ -119,7 +119,7 @@ function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
     : edits.masks
   // 定位缺失时仅可在无其他手动框时使用明确修正值。
   if (!rects && (!checked || otherMasksForMissing.length > 0)) return { issue: 'MISSING_POSITION' }
-  if (field.needsTextReview && (choice.visibility === 'full' || choice.visibility === 'district') && !checked) return { issue: 'TEXT_REVIEW' }
+  if (field.needsTextReview && choice.visibility !== 'city' && !checked) return { issue: 'TEXT_REVIEW' }
   if (rects) {
     for (const occ of field.occurrences) {
       if (!occ.rect) continue

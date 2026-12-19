@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
 import {
-  basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, setFieldVisibility, visibilityOptions,
+  applyCardPurpose, basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, setFieldVisibility, visibilityOptions,
 } from '../src/rules/index.ts'
 import { source } from './fixtures.ts'
 
@@ -31,6 +31,32 @@ function render(kind, value, visibility) {
   data.fields = fields.map(f => f.kind === kind ? { ...f, value } : f)
   return rows(data)[0].text
 }
+
+test('用途推荐跳过手动隐藏、手动框、局部识别、未核对、手动修正和缺少位置的字段', () => {
+  const data = context([{ ...select('date', 'hidden'), correctedValue: '2026-12-09' }], {
+    masks: [{ id: 'manual', x: 100, y: 160, width: 200, height: 30 }],
+  })
+  data.purpose = 'customer_support'
+  const price = fields.find(f => f.kind === 'price')
+  data.fields = [...fields,
+    { ...price, id: 'region', value: '¥88', sourceMaskId: 'manual' },
+    { ...price, id: 'unverified', value: '¥128', needsTextReview: true },
+    { ...price, id: 'missing', value: '¥100', occurrences: [{ id: 'none', rect: null }] },
+  ]
+  const edits = applyCardPurpose(data, new Set(['order_id']))
+  assert.deepEqual(edits.choices, [...data.edits.choices, select('price', 'full')])
+  assert.deepEqual(rows({ ...data, edits }).map(row => row.text), [order.price])
+})
+
+test('公开晒单不自动勾选夹带手机号或原价的商品名，仍可展示金额区间', () => {
+  for (const value of ['虚构商品 13800000268', '虚构商品 ¥649.00']) {
+    const data = context([select('phone', 'full')])
+    data.fields = fields.map(f => f.kind === 'product' ? { ...f, value } : f)
+    const edits = applyCardPurpose(data, new Set())
+    assert.deepEqual(edits.choices, [select('price', 'price_range')])
+    assert.deepEqual(rows({ ...data, edits }).map(row => row.text), ['约 500–1000 元'])
+  }
+})
 
 test('五种粒度均只返回允许的文本；未授权的商品、订单号及原始证据不进入输出', () => {
   const choices = [

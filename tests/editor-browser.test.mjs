@@ -226,6 +226,132 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await dlgMask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
   })
 
+  test('模型缺失时回退，超时直接退出，识别取消时释放迟到的位图', async t => {
+    const page = await openPage(t)
+    await page.route('**/ocr-runtime/*.tar', route => route.fulfill({ status: 404 }))
+    const result = await page.evaluate(async () => {
+      const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
+      const image = { width: 10, height: 10, file: new File([], 'test.png') }
+      const run = () => localRecognizer.recognize(image, new AbortController().signal)
+      let fallback = 0
+      const original = tesseractRecognizer.recognize
+      tesseractRecognizer.recognize = async () => { fallback++; return [] }
+      await run()
+      const timeout = AbortSignal.timeout
+      const deadline = new AbortController()
+      AbortSignal.timeout = ms => ms === 45000 ? deadline.signal : timeout(ms)
+      const request = run()
+      deadline.abort(new DOMException('超时', 'TimeoutError'))
+      const expired = await request.then(() => '', error => error.name)
+      AbortSignal.timeout = timeout
+
+      const abort = new AbortController()
+      let closed = 0
+      window.createImageBitmap = async () => {
+        abort.abort()
+        return { close() { closed++ } }
+      }
+      const stopped = await original(image, abort.signal).then(() => '', error => error.name)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      return { fallback, expired, stopped, closed }
+    })
+    assert.deepEqual(result, { fallback: 1, expired: 'TimeoutError', stopped: 'AbortError', closed: 1 })
+  })
+
+  test('Paddle 贴边框可重试，退化框被过滤，尺寸不符不启动备用引擎', async t => {
+    const page = await openPage(t)
+    await page.route('**/ocr-runtime/*.tar', route => route.fulfill({
+      status: 200, contentType: 'application/octet-stream', headers: { 'Content-Length': '5' },
+    }))
+    // 只模拟本地检测器响应，仍经过真实 SDK、画布裁剪与字段转换。
+    await page.route('**/ocr-runtime/paddle-worker.js', route => route.fulfill({
+      contentType: 'text/javascript',
+      headers: { 'Cross-Origin-Embedder-Policy': 'require-corp' },
+      body: `
+        let calls = 0
+        self.onmessage = ({ data: { requestId, type } }) => {
+          const items = [
+            { poly: [[-0.5, -1], [101, 51]], text: '13800000268', score: 0.6 },
+            { poly: [[3, 3], [3, 10]], text: '13900003742', score: 0.99 },
+          ]
+          const retry = { ...items[0], text: '13800000269', score: 0.95 }
+          const payload = type === 'predict' ? [{ items: calls++ ? [retry] : items }] : {}
+          self.postMessage({ kind: 'worker-transport-response', requestId, status: 'success', payload })
+        }`,
+    }))
+    const result = await page.evaluate(async () => {
+      const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
+      const canvas = document.createElement('canvas')
+      canvas.width = 100
+      canvas.height = 50
+      const file = await new Promise(resolve => canvas.toBlob(resolve))
+      let fallback = 0
+      tesseractRecognizer.recognize = async () => { fallback++; return [] }
+      const recognize = width => localRecognizer.recognize({ width, height: 50, file }, new AbortController().signal)
+      const error = await recognize(99).then(() => '', e => e.message)
+      const fields = await recognize(100)
+      return { error, fallback, count: fields.length, retried: fields[0]?.value === '13800000269',
+        review: fields[0]?.needsTextReview, rect: fields[0]?.occurrences[0].rect }
+    })
+    assert.deepEqual(result, { error: 'INVALID_SIZE', fallback: 0, count: 1, retried: true, review: true,
+      rect: { x: 0, y: 0, width: 100, height: 50 } })
+  })
+
+  test('整图识别迟到时保留手动卡片选择，暂停旧预览，清除识别前的撤销历史', async t => {
+    const page = await openPage(t)
+    await page.locator('.field-row').first().waitFor()
+    await page.evaluate(async () => {
+      const { localRecognizer } = await import('/src/ocr/index.ts')
+      localRecognizer.recognize = () => new Promise(resolve => { window.finishOcr = resolve })
+      localRecognizer.recognizeRegion = async (_, rect, id) => {
+        window.localRect = rect
+        return ['other', 'price'].map((kind, i) => ({
+          id: 'mask-ocr-' + id + '-' + i, kind, value: i ? '¥49' : '示例备注', sourceMaskId: id,
+          occurrences: [{ id: 'local-' + i, rect, sourceMaskId: id }],
+        }))
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = 600
+      canvas.height = 400
+      const blob = await new Promise(resolve => canvas.toBlob(resolve))
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([blob], 'late.png', { type: 'image/png' }))
+      const input = document.querySelector('input[type=file]')
+      input.files = transfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await page.waitForFunction(() => !!window.finishOcr)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await page.locator('.canvas-area').press('Enter')
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    await page.getByText('请至少勾选一项展示内容').waitFor()
+    const local = page.locator('[data-card-field-id^="mask-ocr-"] input')
+    await local.nth(0).check()
+    await local.nth(1).check()
+    await button('确认并下载').waitFor()
+    await page.getByAltText('即将交付的处理副本').waitFor()
+    assert.equal(await button('撤销').isEnabled(), true)
+    await page.evaluate(() => window.finishOcr([
+      { id: 'merged', kind: 'price', value: '¥49', occurrences: [{ id: 'p', rect: window.localRect }] },
+      { id: 'new', kind: 'product', value: '测试商品',
+        occurrences: [{ id: 'n', rect: { x: 10, y: 10, width: 100, height: 20 } }] },
+    ]))
+    await page.locator('[data-card-field-id="new"]').waitFor()
+    assert.equal(await local.count(), 1)
+    assert.ok(await local.isChecked())
+    for (const id of ['merged', 'new']) {
+      assert.equal(await page.locator('[data-card-field-id="' + id + '"] input').isChecked(), false)
+    }
+    assert.equal(await button('撤销').isDisabled(), true)
+    assert.equal(await button('重做').isDisabled(), true)
+    assert.match(await page.locator('.feedback').innerText(), /识别结果已更新/)
+    assert.equal(await page.getByAltText('即将交付的处理副本').count(), 0)
+    await button('重新生成').click()
+    await page.getByAltText('即将交付的处理副本').waitFor()
+    assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['示例备注'])
+  })
+
   test('混合订单单独提示漏遮项，整行定位的低置信度地址须核对再授权', async t => {
     const page = await openPage(t)
     await page.locator('.field-row').first().waitFor()
@@ -264,7 +390,7 @@ describe('浏览器编辑器交互回归', {
     await button('返回修改').click()
     await button('信息卡').click()
     const address = page.locator('[data-card-field-id]').filter({ hasText: '收货地址' })
-    const allow = address.getByRole('button', { name: '允许展示' })
+    const allow = address.getByRole('checkbox', { name: '展示收货地址' })
     await allow.click()
     await address.getByText(/地址文字需核对/).waitFor()
     assert.equal(await page.locator('.card-row-value').count(), 0)
@@ -429,30 +555,30 @@ describe('浏览器编辑器交互回归', {
     await assertPhoneRegionAllBlack()
     await button('返回修改').click()
 
-    // 2. 切到「信息卡」模式：切到「自己选择」且未授权任何字段时，工作台显示 0 / 6 项
+    // 2. 公开晒单自动展示价格区间和商品，自己选择清空推荐。
     await button('信息卡').click()
     const cardHeadBadge = page.locator('.info-card-head .badge')
-    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 6 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 2 / 7 项')
     await page.getByRole('radio', { name: '自己选择' }).check()
-    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 6 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 7 项')
 
     const sideText = page.locator('.card-fields')
     assert.ok(!(await sideText.innerText()).includes('138 0000 0268'))
 
-    // 3. 展开手机号码选择「仅留后四位」，卡片行只显示 *******0268 而非 11 位数字，计数变为 1 / 6 项
+    // 3. 展开手机号码选择「仅留后四位」，卡片行只显示尾号。
     await button('编辑手机号码').click()
     await page.locator('.field-dialog .visibility-pills').getByRole('button', { name: '仅留后四位', exact: true }).click()
     const phoneCardRowValue = page.locator('[data-card-field-id="phone"] .card-row-value')
     assert.equal(await phoneCardRowValue.innerText(), '*******0268')
-    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 6 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 7 项')
 
-    // 4. 在信息卡中先点「隐藏」再点「允许展示」（全文授权），随后切回「原图遮挡」
+    // 4. 取消后重新勾选展示全文，随后切回原图。
     const phoneCardRow = page.locator('[data-card-field-id="phone"]')
-    await phoneCardRow.getByRole('button', { name: '隐藏', exact: true }).click()
-    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 6 项')
-    await phoneCardRow.getByRole('button', { name: '允许展示', exact: true }).click()
+    await phoneCardRow.getByRole('checkbox').uncheck()
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 7 项')
+    await phoneCardRow.getByRole('checkbox').check()
     assert.equal(await phoneCardRowValue.innerText(), '138 0000 0268')
-    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 6 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 7 项')
 
     await button('原图遮挡').click()
     await button('确认返回').click()

@@ -23,7 +23,7 @@ const invalid = ref(false)
 const options = computed(() => visibilityOptionsFor(props.field.kind, props.edits.mode))
 const graded = computed(() => options.value.length === 4)
 function requiresCheck(scope: Visibility) {
-  return needsCheck.value && (scope === 'full' || scope === 'district')
+  return needsCheck.value && scope !== 'hidden' && scope !== 'city'
 }
 
 function example(scope: Visibility) {
@@ -90,7 +90,7 @@ onBeforeUnmount(() => dialog.value?.close())
       <p v-if="reason && edits.mode === 'original'" class="muted">{{ reason }}</p>
       <form @submit.prevent="correct(draft)">
         <p v-if="field.positionOnly">仅定位到疑似姓名区域。用于信息卡前，请手动填写并确认展示范围。</p>
-        <p v-if="needsCheck">部分地址文字识别不清。请对照原图确认或修正，再展示区县或全文。</p>
+        <p v-if="needsCheck">{{ field.kind === 'address' ? '请对照原图核对地址，再展示区县或全文。' : '请对照原图确认字段类型和文字，必要时先修正，再选择展示范围。' }}</p>
         <label>识别内容<input v-model="draft" autocomplete="off" @input="invalid = false" /></label>
         <p class="muted">修正后将重新隐藏该字段，原图文字不会改变。</p>
         <p v-if="invalid" role="alert">请输入有效内容。</p>

@@ -2,6 +2,7 @@ import type { Field } from '../contracts/index.ts'
 import type { Recognizer } from './index.ts'
 
 // 与内置订单共用布局。只对程序生成的那一个 File 对象返回预设字段。
+export const sampleProduct = 'H7 无线降噪耳机'
 export const orderRows = [
   { kind: 'recipient', label: '收件人', value: '林晓然', width: 61 },
   { kind: 'phone', label: '手机号码', value: '138 0000 0268', width: 125 },
@@ -28,6 +29,8 @@ export function sampleRecognizer(sample: File): Recognizer {
           occurrences: [{ id: 'price-1', rect: { x: 306, y: 312, width: 228, height: 76 } }] },
         { id: 'date', kind: 'date', value: '2026-12-08 10:36:24', labels: ['下单时间'],
           occurrences: [{ id: 'date-1', rect: { x: 316, y: 866, width: 365, height: 60 } }] },
+        { id: 'product', kind: 'product', value: sampleProduct,
+          occurrences: [{ id: 'product-1', rect: { x: 306, y: 178, width: 370, height: 58 } }] },
       )
       return fields
     },

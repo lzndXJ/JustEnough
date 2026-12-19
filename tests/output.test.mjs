@@ -268,6 +268,7 @@ function outputTests(engine, browserPath) {
   test('从原图字段进入信息卡，区县与精细区间下载只包含授权结果', async t => {
     const page = await openPage(t)
     const button = name => page.getByRole('button', { name, exact: true })
+    await page.getByRole('radio', { name: '自己选择' }).check()
     await button('编辑收货地址').click()
     await button('去信息卡设置展示粒度 →').click()
     await button('仅到区县').click()
@@ -290,12 +291,15 @@ function outputTests(engine, browserPath) {
 
   async function previewPhoneCard(page) {
     const button = name => page.getByRole('button', { name, exact: true })
+    await button('信息卡').waitFor()
+    if (await button('发给客服 · 更改').count()) await button('发给客服 · 更改').click()
+    await page.getByRole('radio', { name: '自己选择' }).check()
     await button('信息卡').click()
     await button('编辑手机号码').click()
     await button('仅留后四位').click()
     const image = page.getByAltText('即将交付的处理副本')
     assert.equal(await button('预览处理结果').count(), 0)
-    assert.equal(await page.locator('.panel [data-card-field-id]').count(), 6)
+    assert.equal(await page.locator('.panel [data-card-field-id]').count(), 7)
     await page.locator('.board img[alt="即将交付的处理副本"]').waitFor()
     const actual = await imageHash(image)
     assert.match(await page.locator('#preview-guidance').innerText(), /人工修正/)
@@ -331,6 +335,7 @@ function outputTests(engine, browserPath) {
 
   async function delayPhoneCard(page) {
     const button = name => page.getByRole('button', { name, exact: true })
+    await page.getByRole('radio', { name: '自己选择' }).check()
     await button('信息卡').click()
     await button('编辑手机号码').click()
     await page.evaluate(() => {
@@ -355,7 +360,7 @@ function outputTests(engine, browserPath) {
     await delayPhoneCard(page)
     await button('原图遮挡').click()
     await button('确认返回').click()
-    assert.equal(await page.locator('.mask').count(), 6)
+    assert.equal(await page.locator('.mask').count(), 7)
     await button('预览处理结果').click()
     const image = page.getByAltText('即将交付的处理副本')
     const digest = await imageHash(image)
