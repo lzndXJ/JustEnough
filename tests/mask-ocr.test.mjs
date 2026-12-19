@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSession } from '../src/app/index.ts'
 import { extractFields, extractRegionFields } from '../src/ocr/index.ts'
-import { basicRules, changeMode, correctField, reviewCardFields, setFieldVisibility } from '../src/rules/index.ts'
+import { applyCardPurpose, basicRules, changeMode, correctField, reviewCardFields, setFieldVisibility } from '../src/rules/index.ts'
 import { services, source } from './fixtures.ts'
 
 function word(text, x0 = 20, y0 = 20, width = 120, confidence = 92) {
@@ -354,14 +354,32 @@ test('只框选金额数字时合并到同位置的价格，撤销局部授权�
 })
 
 test('整图标价与不含货币符号的普通文字只在同位置去重', async () => {
-  const prices = extractFields([[word('实付¥649.00', 100, 120)]], source)
-  const session = regionSession(async () => prices, () => [word('649.00', 4, 4)])
+  for (const value of ['实付¥649.00', '实付RMB649.00']) {
+    const prices = extractFields([[word(value, 100, 120)]], source)
+    const session = regionSession(async () => prices, () => [word('649.00', 4, 4)])
+    await session.recognize()
+    await setMasks(session, [area])
+    assert.deepEqual(session.editorProps().fields.map(f => f.kind), ['price'])
+    await setMasks(session, [{ ...area, y: 300 }])
+    assert.deepEqual(session.editorProps().fields.map(f => f.kind), ['price', 'other'])
+    assert.equal(session.editorProps().maskOcr.matchedExisting, 0)
+    session.close()
+  }
+})
+
+test('整图商品与单价共框时精确数字不能穿透晒单推荐，局部识别合并后仍拦截', async () => {
+  const fields = extractFields([[word('商品名称：示例耳机 649.00 实付¥649.00', 100, 120)]], source)
+  const session = regionSession(async () => fields, () => [word('商品名称：示例耳机 649.00', 4, 4)])
   await session.recognize()
+  session.update(changeMode(session.editorProps(), 'card'))
+  const data = { ...session.editorProps(), purpose: 'public_post' }
+  const edits = applyCardPurpose(data, new Set())
+  assert.deepEqual(basicRules.resolve({ ...data, edits }).rows.map(row => row.text), ['约 500–1000 元'])
   await setMasks(session, [area])
-  assert.deepEqual(session.editorProps().fields.map(f => f.kind), ['price'])
-  await setMasks(session, [{ ...area, y: 300 }])
-  assert.deepEqual(session.editorProps().fields.map(f => f.kind), ['price', 'other'])
-  assert.equal(session.editorProps().maskOcr.matchedExisting, 0)
+  const merged = session.editorProps()
+  assert.equal(merged.fields[0].occurrences[0].sourceMaskId, area.id)
+  const choices = setFieldVisibility(merged, fields[0].id, 'full')
+  assert.equal(reviewCardFields(merged.fields, choices).get(fields[0].id).issue, 'PROTECTED_VALUE')
   session.close()
 })
 
@@ -377,7 +395,7 @@ test('局部普通文字不能夹带同位置的隐藏金额，同时允许其�
   const { fields, edits } = session.editorProps()
   assert.equal(reviewCardFields(fields, edits).get(id).issue, 'PROTECTED_VALUE')
   await assert.rejects(session.preview(), /REVIEW_FIELD/)
-  for (const value of ['649.00', '款式2 649.00', '备注 ６ ４９.００', '款式2 6 49.00 1件']) {
+  for (const value of ['649.00', '款式2 649.00', '备注 ６ ４９.００', '款式2 6 49.00 1件', '备注 649.00，1件', '备注 649, 1件']) {
     session.update(correctField(session.editorProps(), id, value))
     session.update(setFieldVisibility(session.editorProps(), id, 'full'))
     await assert.rejects(session.preview(), /REVIEW_FIELD/)

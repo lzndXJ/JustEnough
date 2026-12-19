@@ -275,6 +275,46 @@ test('促销价与商品同排时单独定位，完整商品行不能带出隐�
   }
 })
 
+test('金额标题含单位时拆出价格，标签、原图位置与卡片展示范围独立', () => {
+  for (const [title, label] of [
+    ['单价（元）：', '单价'], ['售价(元/件)', '售价'], ['实付（人民币）：', '实付'],
+    ['价格（￥）', '价格'], ['付款金额：', '付款金额'], ['金额：', '金额'], ['总价：', '总价'],
+    ['现价：', '现价'], ['单价/元：', '单价'], ['单价[元]：', '单价'], ['单价（含税）：', '单价'],
+  ]) {
+    const fields = extractFields([[
+      word('商品名称：无线耳机', 10, 10, 160), word(title, 220), word('６４９．００', 320),
+    ]], size)
+    assert.deepEqual(fields.map(f => [f.kind, f.value]), [['product', '无线耳机'], ['price', '649.00']])
+    assert.deepEqual(fields[1].labels, [label])
+    assert.deepEqual(outputFor(fields, { price: 'hidden' }, 'original').extraMasks, [
+      { x: 317, y: 7, width: 86, height: 26 },
+    ])
+    assert.deepEqual(outputFor(fields, { product: 'full', price: 'price_range' }).rows.map(r => r.text),
+      ['无线耳机', '约 500–1000 元'])
+  }
+})
+
+test('金额后接标点和下一列时不漏遮，也不截取格式异常的部分小数', () => {
+  const fields = extractFields([[
+    word('商品名称：无线耳机'), word('单价（元）：649.00，数量：1', 240, 10, 260),
+  ]], size)
+  assert.deepEqual(fields.map(f => f.value), ['无线耳机', '649.00'])
+  assert.equal(getFieldMasks(fields[1])[0].x, 237)
+  assert.deepEqual(extractFields([[word('单价（元）：649.001')]], size), [])
+})
+
+test('商品与单价或地址与电话共用词框，卡片拆分文字，原图保守遮挡整个词框', () => {
+  const fields = extractFields([
+    [word('商品名称：无线耳机单价（元）：649.00', 10, 10, 400)],
+    [word('收货地址：测试市示例路88号138.0000.0268', 10, 60, 480)],
+  ], size)
+  assert.deepEqual(outputFor(fields, { product: 'full', address: 'full' }).rows.map(r => r.text),
+    ['无线耳机', '测试市示例路88号'])
+  assert.deepEqual(outputFor(fields, { price: 'hidden', phone: 'hidden' }, 'original').extraMasks, [
+    { x: 7, y: 7, width: 406, height: 26 }, { x: 7, y: 57, width: 486, height: 26 },
+  ])
+})
+
 test('促销用词没有后接金额时仍属于商品名', () => {
   const fields = extractFields([[word('商品名称：蓝牙耳机特价版'), word('到手价￥649', 190)]], size)
   assert.deepEqual(outputFor(fields, { product: 'full', price: 'hidden' }).rows, [
@@ -505,6 +545,67 @@ for (const [line, kind, label, text, price] of [
     ])
   })
 }
+
+test('有无地址标签时都能分离末尾手机号，保留每处遮挡位置和同号联动', () => {
+  for (const prefix of ['', '收货地址：']) {
+    const fields = extractFields([
+      [word(prefix + '杭州市示例路88号，', 10, 10, 210), word('（+86）138·0000·0268', 240, 10, 200)],
+      [word('联系电话：１３８．００００．０２６８', 20, 80, 300)],
+    ], size)
+    assert.deepEqual(fields.map(f => f.value), ['杭州市示例路88号', '13800000268'])
+    assert.deepEqual(outputFor(fields, { address: 'full', phone: 'last_four' }).rows.map(r => r.text),
+      ['杭州市示例路88号', '*******0268'])
+    assert.deepEqual(outputFor(fields, { phone: 'hidden' }, 'original').extraMasks, [
+      { x: 237, y: 7, width: 206, height: 26 }, { x: 17, y: 77, width: 306, height: 26 },
+    ])
+  }
+})
+
+test('地址首行末尾有电话时继续遮挡下一行楼栋与房间号', () => {
+  for (const [raw, expected] of [
+    ['138.0000.0268', '13800000268'], ['138••••0268', '138****0268'], ['电话：0571-88881234', '057188881234'],
+  ]) {
+    const fields = extractFields([
+      [word('收货地址：杭州市示例路88号', 10, 10, 220), word(raw, 260, 10, 205)],
+      [word('5栋603室', 10, 45, 110)],
+    ], size)
+    assert.deepEqual(fields.map(f => f.value), ['杭州市示例路88号5栋603室', expected])
+    assert.deepEqual(getFieldMasks(fields[0]).map(r => r.y), [7, 42])
+    assert.equal(getFieldMasks(fields[1])[0].x, 257)
+    const rows = outputFor(fields, { address: 'full', phone: 'last_four' }).rows
+    assert.equal(rows[0].text, '杭州市示例路88号5栋603室')
+    assert.equal(rows[1].text, '*******' + expected.slice(-4))
+    assert.equal(rows[1].label, expected.startsWith('0') ? '固定电话' : '手机号')
+  }
+})
+
+test('地址续行与打码手机分别定位，号码夹在地址中间时不能漏遮后面的门牌', () => {
+  const fields = extractFields([
+    [word('地址：杭州市示例路88号', 10, 10, 200)],
+    [word('5栋603室 |', 10, 45, 105), word('138.****.0268', 160, 45, 160)],
+  ], size)
+  assert.deepEqual(fields.map(f => f.value), ['杭州市示例路88号5栋603室', '138****0268'])
+  assert.equal(getFieldMasks(fields[0]).length, 2)
+  const mixed = extractFields([[
+    word('地址：杭州市示例路88号', 10, 10, 200), word('138.0000.0268', 220, 10, 160), word('4栋306室', 400),
+  ]], size)
+  assert.ok(getFieldMasks(mixed[0])[0].width >= 470)
+  assert.throws(() => outputFor(mixed, { address: 'full' }), /REVIEW_FIELD/)
+  assert.equal(outputFor(mixed, { address: 'city' }).rows[0].text, '杭州市')
+})
+
+test('地址续行末尾的电话不截断下一行房号，电话后同排的房号不静默漏遮', () => {
+  const first = [word('收货地址：杭州市示例路88号', 10, 10, 200)]
+  for (const label of ['', '电话：']) {
+    const phone = word(label + '138.0000.0268', 230, 45, 190)
+    const second = [word('5栋，', 10, 45, 70), phone]
+    const fields = extractFields([first, second, [word('603室', 10, 80)]], size)
+    assert.deepEqual(fields.map(f => f.value), ['杭州市示例路88号5栋603室', '13800000268'])
+    assert.deepEqual(getFieldMasks(fields[0]).map(r => r.y), [7, 42, 77])
+    const mixed = extractFields([first, [...second, word('603室', 460, 45)]], size)
+    assert.throws(() => outputFor(mixed, { address: 'hidden', phone: 'hidden' }, 'original'), /REVIEW_FIELD/)
+  }
+})
 
 test('地址续行与电话同排时，分别遮挡首行、楼栋房间号、电话，卡片地址不带出电话', () => {
   const fields = extractFields([

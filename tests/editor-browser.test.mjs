@@ -352,33 +352,90 @@ describe('浏览器编辑器交互回归', {
     assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['示例备注'])
   })
 
-  test('混合订单单独提示漏遮项，整行定位的低置信度地址须核对再授权', async t => {
-    const page = await openPage(t)
+  const word = (text, x, y, width, confidence = 95) => ({
+    text, confidence, bbox: { x0: x, y0: y, x1: x + width, y1: y + 20 },
+  })
+
+  async function uploadOrder(page, lines) {
     await page.locator('.field-row').first().waitFor()
-    await page.evaluate(async () => {
+    await page.evaluate(async lines => {
       const { localRecognizer, extractFields } = await import('/src/ocr/index.ts')
-      const word = (text, x, y, width, confidence = 95) => ({
-        text, confidence, bbox: { x0: x, y0: y, x1: x + width, y1: y + 20 },
-      })
-      localRecognizer.recognize = async image => extractFields([
-        [word('13800000268', 30, 30, 140)],
-        [word('13800000268', 30, 90, 140, 30)],
-        [word('订单编号：JE202612081036', 30, 150, 260)],
-        [...'测试市示例路88号'].map((s, i) => word(s, 30 + i * 20, 220, 20, i === 6 ? 5 : 95)),
-      ], image)
+      localRecognizer.recognize = async image => extractFields(lines, image)
       const canvas = document.createElement('canvas')
       canvas.width = 600
       canvas.height = 400
       const ctx = canvas.getContext('2d')
       ctx.fillStyle = '#fff'
       ctx.fillRect(0, 0, 600, 400)
+      ctx.fillStyle = '#2864c8'
+      ctx.font = '16px sans-serif'
+      for (const { text, bbox } of lines.flat()) ctx.fillText(text, bbox.x0, bbox.y0 + 16, bbox.x1 - bbox.x0)
       const file = new File([await new Promise(resolve => canvas.toBlob(resolve))], 'mixed.png', { type: 'image/png' })
       const input = document.querySelector('input[type=file]')
       const transfer = new DataTransfer()
       transfer.items.add(file)
       input.files = transfer.files
       input.dispatchEvent(new Event('change', { bubbles: true }))
+    }, lines)
+  }
+
+  test('同一行的单价和点分手机号在原图自动遮黑，授权商品和地址的卡片不夹带两者', async t => {
+    const page = await openPage(t)
+    await uploadOrder(page, [
+      [word('商品名称：无线耳机', 30, 30, 180), word('单价（元）：', 250, 30, 110), word('649.00', 380, 30, 80)],
+      [word('收货地址：测试市示例路88号', 30, 100, 260), word('138.0000.0268', 320, 100, 170)],
+    ])
+    const button = name => page.getByRole('button', { name, exact: true })
+    const image = page.getByAltText('即将交付的处理副本')
+    await page.getByRole('checkbox', { name: /商品名称/ }).waitFor()
+    const checked = await page.getByRole('checkbox', { checked: true }).allInnerTexts()
+    assert.deepEqual({
+      price: checked.some(text => text.includes('649.00')),
+      phone: checked.some(text => text.includes('手机号码')),
+    }, { price: true, phone: true }, '单价和手机号都应单独勾选')
+    await button('预览处理结果').click()
+    const masked = await image.evaluate(async img => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      const black = (x, y, width) => ctx.getImageData(x, y, width, 20).data
+        .every((v, i) => v === (i % 4 === 3 ? 255 : 0))
+      return { price: black(380, 30, 80), phone: black(320, 100, 170), product: black(30, 30, 180) }
     })
+    assert.deepEqual(masked, { price: true, phone: true, product: false })
+    await button('返回修改').click()
+    await button('信息卡').click()
+    assert.deepEqual(await page.locator('.card-row-value').allInnerTexts(), ['无线耳机', '约 500–1000 元'])
+    await page.getByRole('radio', { name: '自己选择' }).check()
+    for (const label of ['商品名称', '收货地址']) {
+      const row = page.locator('[data-card-field-id]').filter({ hasText: label })
+      await row.getByRole('checkbox').check()
+    }
+    assert.deepEqual(await page.locator('.card-row-value').allInnerTexts(), ['无线耳机', '测试市示例路88号'])
+    // 用仅含两项授权文本的成图比对实时预览文件，避免只检查编辑面板。
+    assert.ok(await image.evaluate(async img => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const expected = await renderAndVerify({ mode: 'card', rows: [
+        { label: '商品名称', text: '无线耳机', corrected: false },
+        { label: '收货地址', text: '测试市示例路88号', corrected: false },
+      ] })
+      const actual = new Uint8Array(await (await fetch(img.src)).arrayBuffer())
+      const bytes = new Uint8Array(await expected.arrayBuffer())
+      return actual.length === bytes.length && actual.every((v, i) => v === bytes[i])
+    }))
+  })
+
+  test('混合订单单独提示漏遮项，整行定位的低置信度地址须核对再授权', async t => {
+    const page = await openPage(t)
+    await uploadOrder(page, [
+      [word('13800000268', 30, 30, 140)],
+      [word('13800000268', 30, 90, 140, 30)],
+      [word('订单编号：JE202612081036', 30, 150, 260)],
+      [...'测试市示例路88号'].map((s, i) => word(s, 30 + i * 20, 220, 20, i === 6 ? 5 : 95)),
+    ])
     const notice = /手机号码.*逐处.*框选/
     await page.locator('.panel').getByText(notice).waitFor()
     assert.equal(await page.getByRole('checkbox', { name: /手机号码/ }).count(), 0)

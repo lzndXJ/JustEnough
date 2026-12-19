@@ -3,6 +3,7 @@ import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
 import { getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
 import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
+import { priceValue } from '../priceLabels.ts'
 
 export { readImage } from './readImage.ts'
 
@@ -37,16 +38,10 @@ interface RegionResult {
 }
 
 // 单独框出金额数字时，局部 OCR 可能没有货币符号，只能识别成普通文字。
-function priceAmount(value: string): number | undefined {
-  const match = /^[-−]?(?:¥|cny|人民币)?(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(\.\d{1,2})?元?$/.exec(normalizeText(value))
-  if (!match) return
-  return Number(match[1]!.replaceAll(',', '') + (match[2] ?? ''))
-}
-
 function sameValue(candidate: Field, base: Field): boolean {
   if (base.kind === 'price' && (candidate.kind === 'price' || candidate.kind === 'other')) {
-    const amount = priceAmount(base.value)
-    if (amount !== undefined) return amount === priceAmount(candidate.value)
+    const amount = priceValue(base.value)
+    if (amount !== undefined) return amount === priceValue(candidate.value)
   }
   return base.kind === candidate.kind && normalizeText(base.value) === normalizeText(candidate.value)
 }

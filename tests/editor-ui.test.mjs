@@ -352,6 +352,22 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     await preview.waitFor()
   })
 
+  await t.test('卡片中手动隐藏的单价不会因连续切换用途重新展示，主动勾选后恢复推荐', async t => {
+    const page = await open(t)
+    const choose = name => page.getByRole('radio', { name }).check()
+    const price = page.getByRole('checkbox', { name: '展示单价' })
+    await page.getByRole('button', { name: '信息卡', exact: true }).click()
+    await price.uncheck()
+    for (const name of ['推荐朋友', '联系客服', '公开晒单']) {
+      await choose(name)
+      assert.equal(await price.isChecked(), false)
+      assert.equal(await page.locator('[data-card-field-id="price"] .card-row-value').count(), 0)
+    }
+    await price.check()
+    await choose('推荐朋友')
+    assert.equal(await price.isChecked(), true)
+  })
+
   await t.test('售后入口有重做记录时切换信息卡需确认，取消切换保留重做', async t => {
     const page = await open(t, false, true)
     const button = name => page.getByRole('button', { name, exact: true })
