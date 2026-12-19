@@ -73,6 +73,8 @@ export interface Edits {
   readonly mode: Mode
   readonly masks: readonly MaskRegion[]
   readonly choices: readonly FieldChoice[]
+  /** 本次信息卡获准使用的独立照片选区，使用原图像素坐标。 */
+  readonly cardPhoto?: Rect | undefined
   /** 仅控制卡片布局，字段能否展示仍由规则模块判断。 */
   readonly cardOrder: readonly string[]
   readonly rejectedSuggestionIds: readonly string[]

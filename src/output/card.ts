@@ -35,12 +35,13 @@ function wrap(ctx: CanvasRenderingContext2D, value: string, font: string, availa
   return lines
 }
 
-/** 只从规则层交付的展示行排版，不读取原图、未选字段或界面 DOM。 */
-export function drawCard(ctx: CanvasRenderingContext2D, rows: readonly CardRow[]) {
+/** 只从获准的展示行和独立裁片排版，不读取原图、未选字段或界面 DOM。 */
+export function drawCard(ctx: CanvasRenderingContext2D, rows: readonly CardRow[], photo?: ImageBitmap) {
   if (!rows.length) throw new Error('EMPTY_CARD')
   const header = 156
   const footer = 126
-  let bottom = header
+  const photoHeight = photo ? 232 : 0
+  let bottom = header + photoHeight
   const layout = rows.map(({ label, text, corrected }) => {
     if (typeof corrected !== 'boolean') throw new Error('INVALID_CARD')
     const labels = wrap(ctx, label, labelFont, 190)
@@ -93,6 +94,14 @@ export function drawCard(ctx: CanvasRenderingContext2D, rows: readonly CardRow[]
   text('订单信息卡', 884, 93, '600 34px ' + family, '#ffffff')
   ctx.textAlign = 'left'
 
+  if (photo) {
+    const scale = Math.min(600 / photo.width, 184 / photo.height)
+    const w = photo.width * scale
+    const h = photo.height * scale
+    text('商品照片', 76, header + photoHeight / 2, labelFont, muted)
+    ctx.drawImage(photo, 284, header + (photoHeight - h) / 2, w, h)
+  }
+
   for (const { labels, lines, corrected, top, height } of layout) {
     if (top > header) rect(76, top - 1, 808, 2, 0, '#e7e8e4')
     const labelY = top + (height - (labels.length - 1 + Number(corrected)) * lineHeight) / 2
@@ -115,4 +124,8 @@ export function drawCard(ctx: CanvasRenderingContext2D, rows: readonly CardRow[]
   text('信息整理，非正式凭证', 76, bottom + 48, '500 28px ' + family, muted)
   ctx.textAlign = 'right'
   text(rows.length + ' 项', 884, bottom + 48, '500 28px ' + family, muted)
+  // 与成图共用换行结果，返回相对坐标用于点击，绝不写入 PNG。
+  const regions = layout.map(({ top, height }) => ({ top, height }))
+  if (photo) regions.unshift({ top: header, height: photoHeight })
+  return regions.map(({ top, height }) => ({ top: top / ctx.canvas.height, height: height / ctx.canvas.height }))
 }

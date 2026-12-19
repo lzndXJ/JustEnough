@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { after, before, describe, test } from 'node:test'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { createServer } from 'vite'
+import { cropBounds } from './photo-crop.mjs'
 import { checkPng } from '../src/output/structure.ts'
 
 const executablePath = process.env.CHROMIUM_PATH || [
@@ -292,6 +293,41 @@ function outputTests(engine, browserPath) {
     })
     const digest = await imageHash(page.getByAltText('即将交付的处理副本'))
     assert.equal(digest, Buffer.from(expected).toString('hex'))
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await download.path())), digest)
+  })
+
+  test('直接点卡片切换粒度，照片可移除和重选，禁止覆盖隐私字段', async t => {
+    const page = await openSampleEditor(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('信息卡').click()
+    await button('调整商品照片').waitFor()
+    const image = page.getByAltText('即将交付的处理副本')
+    const before = await imageHash(image)
+    await button('调整单价展示粒度').click()
+    await button('66%').click()
+    await button('调整单价展示粒度').waitFor()
+    assert.ok((await page.locator('.card-row-value').allTextContents()).includes('约 600–700 元'))
+    assert.notEqual(before, await imageHash(image))
+    await button('调整商品照片').click()
+    await page.locator('.quick-bar').getByText('移除照片').click()
+    await button('调整单价展示粒度').waitFor()
+    const plain = await imageHash(image)
+    await button('添加照片').click()
+    const box = await cropBounds(page)
+    async function drag(x, y, w, h) {
+      await page.mouse.move(box.x + x * box.width, box.y + y * box.height)
+      await page.mouse.down()
+      await page.mouse.move(box.x + (x + w) * box.width, box.y + (y + h) * box.height)
+      await page.mouse.up()
+    }
+    await drag(.3, .49, .2, .1)
+    assert.ok(await button('使用选区').isDisabled())
+    await drag(.06, .18, .20, .20)
+    await button('使用选区').click()
+    await button('调整商品照片').waitFor()
+    const digest = await imageHash(image)
+    assert.notEqual(plain, digest)
     const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
     assert.equal(hash('sha256', await readFile(await download.path())), digest)
   })

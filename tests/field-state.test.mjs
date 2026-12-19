@@ -1,3 +1,4 @@
+import { photoAllowed } from '../src/rules/photo.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
@@ -311,9 +312,40 @@ test('复用 ID 的新识别批次不能继承上一次的卡片授权或修正�
   const { session, edits } = await start([order], [{ ...order, value: '新编号' }])
   session.update({
     ...edits(), mode: 'card', cardOrder: [order.id], rejectedSuggestionIds: [order.id],
+    cardPhoto: { x: 0, y: 0, width: 10, height: 10 },
     choices: [{ fieldId: order.id, visibility: 'full', correctedValue: '旧编号' }],
   })
   await session.recognize()
   assert.deepEqual(edits(), { mode: 'card', masks: [], choices: [], cardOrder: [], rejectedSuggestionIds: [] })
   await assert.rejects(session.preview(), /EMPTY_CARD/)
+})
+
+test('照片只接受图内整像素，手动遮挡与已定位字段均不能进入选区', () => {
+  const image = { width: 100, height: 100 }
+  const crop = { x: 0, y: 0, width: 40, height: 40 }
+  const edge = { ...crop, x: 40 }
+  const overlap = { ...crop, x: 39 }
+  assert.ok(photoAllowed(crop, image, [], { masks: [edge] }))
+  assert.ok(!photoAllowed(crop, image, [], { masks: [overlap] }))
+  assert.ok(!photoAllowed(crop, image, [{ occurrences: [{ rect: edge }, { rect: overlap }] }], { masks: [] }))
+  for (const x of [-1, .4, 61]) assert.ok(!photoAllowed({ ...crop, x }, image, [], { masks: [] }))
+})
+
+test('会话在生成与确认时均检查整图识别状态和最新照片范围', async () => {
+  let complete
+  const session = createSession(source, 'custom', {
+    ...services, recognizer: { recognize: () => new Promise(resolve => { complete = resolve }) },
+  })
+  const edits = { ...session.editorProps().edits, mode: 'card' }
+  session.update(edits)
+  const old = await session.preview()
+  const pending = session.recognize()
+  session.update({ ...edits, cardPhoto: mask })
+  await assert.rejects(session.preview(), /PHOTO_PENDING/)
+  assert.throws(() => session.confirm(old), /PHOTO_PENDING/)
+  complete([address])
+  await pending
+  await assert.rejects(session.preview(), /INVALID_PHOTO/)
+  assert.throws(() => session.confirm(old), /INVALID_PHOTO/)
+  session.close()
 })

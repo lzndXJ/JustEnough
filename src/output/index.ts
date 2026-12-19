@@ -1,13 +1,13 @@
 import type { CardRow, ConfirmedFile, Rect, SourceImage } from '../contracts/index.ts'
 
-export { encodePng, renderAndVerify } from './png.ts'
+export { encodePng, renderAndVerify, cardRegions } from './png.ts'
 
 export type RenderInput =
   | { readonly mode: 'original'; readonly source: SourceImage; readonly masks: readonly Rect[] }
   | { readonly mode: 'card'; readonly rows: readonly CardRow[] }
 
 /** D 编码后重新解码，校验通过才返回新文件。失败要抛错，不能用原图兜底。 */
-export type RenderAndVerify = (input: RenderInput, signal?: AbortSignal) => Promise<File>
+export type RenderAndVerify = (input: RenderInput, signal?: AbortSignal, photo?: ImageBitmap) => Promise<File>
 export type Download = (file: ConfirmedFile) => void
 
 export interface Preview {

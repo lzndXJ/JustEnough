@@ -1,7 +1,7 @@
 import type { CustomPurposeTemplate, Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
-import { getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
+import { photoAllowed, getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
 import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
 import { priceValue } from '../priceLabels.ts'
 
@@ -86,6 +86,14 @@ function sameCustomTemplate(a?: CustomPurposeTemplate, b?: CustomPurposeTemplate
     && a.hideKinds.every((kind, index) => kind === b.hideKinds[index])
 }
 
+/** 两个入口、生成和确认都使用当前识别批次的证据。 */
+export function photoIssue({ edits, recognition, fields, image }: Pick<EditorProps, 'edits' | 'recognition' | 'fields' | 'image'>) {
+  if (edits.mode !== 'card' || !edits.cardPhoto) return
+  if (recognition === 'unavailable') return 'PHOTO_UNAVAILABLE'
+  if (recognition !== 'ready') return 'PHOTO_PENDING'
+  if (!photoAllowed(edits.cardPhoto, image, fields, edits)) return 'INVALID_PHOTO'
+}
+
 /** A 的页面和嵌入弹窗共用此会话。每次选图新建，退出时 close。 */
 export function createSession(
   image: SourceImage,
@@ -95,7 +103,19 @@ export function createSession(
 ) {
   let customTemplate: CustomPurposeTemplate | undefined = purpose === 'custom' ? initialCustomTemplate : undefined
   const output = createOutput(async (input, signal) => {
-    const file = await services.renderAndVerify(input, signal)
+    const crop = input.mode === 'card' && edits.cardPhoto
+    let photo: ImageBitmap | undefined
+    let file: File
+    try {
+      if (crop) {
+        // 先独立裁切，再交给输出模块缩放，避免采样到框外像素。
+        photo = await createImageBitmap(image.file, crop.x, crop.y, crop.width, crop.height)
+        signal?.throwIfAborted()
+      }
+      file = await services.renderAndVerify(input, signal, photo)
+    } finally {
+      photo?.close()
+    }
     // 卡片渲染器不接收原图，只有会话能在此模式下排除误返回的原文件。
     if (file === image.file) throw new Error('INVALID_OUTPUT')
     return file
@@ -217,12 +237,13 @@ export function createSession(
     purpose = next
     customTemplate = resolvedTemplate
     // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
-    const needsReset = edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
+    const needsReset = !!edits.cardPhoto || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
     update(needsReset ? resetForPurpose(edits) : edits)
   }
 
   async function recognize() {
     ensureOpen()
+    if (edits.mode === 'card' && edits.cardPhoto) output.invalidate()
     if (!services.recognizer) {
       recognition = 'unavailable'
       return
@@ -250,7 +271,7 @@ export function createSession(
             }
           }
         }
-        edits = { ...edits, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
+        edits = { mode: edits.mode, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
       }
       baseFields = result
       merged = undefined
@@ -263,9 +284,15 @@ export function createSession(
     }
   }
 
+  function checkPhoto() {
+    const issue = photoIssue({ edits, recognition, image, fields: currentResult().fields })
+    if (issue) throw new Error(issue)
+  }
+
   async function preview(): Promise<Preview> {
     ensureOpen()
     return output.preview(() => {
+      checkPhoto()
       const content = services.rules.resolve(
         customTemplate
           ? { purpose, customTemplate, fields: currentResult().fields, edits }
@@ -281,6 +308,7 @@ export function createSession(
 
   function confirm(shown: Preview) {
     ensureOpen()
+    checkPhoto()
     return output.confirm(shown)
   }
 
