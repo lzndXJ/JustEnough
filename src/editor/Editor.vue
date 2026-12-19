@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, IdCard, Minus, Pencil, Redo2, Undo2 } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, IdCard, LoaderCircle, Minus, Pencil, Redo2, Undo2 } from '@lucide/vue'
 import type { Edits, Rect, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
-import CanvasBoard from './CanvasBoard.vue'
+import CanvasBoard, { type MaskDisplayMode } from './CanvasBoard.vue'
 import { applySuggestions, canvasAreas, chooseFields, editArea, fieldRows, keepVisible, type FieldRow } from './fieldState.ts'
 import CardLayout from './CardLayout.vue'
 import FieldDialog from './FieldDialog.vue'
-import { clearInvalidOriginalChoices, setFieldVisibility } from './fields.ts'
+import { clearInvalidOriginalChoices, FIELD_KIND_LABELS, setFieldVisibility } from './fields.ts'
 import { buildCardLayoutItems, setEditorMode } from './card.ts'
 import { createHistory, isEditableTarget, matchHistoryShortcut, pushHistory, redoHistory, undoHistory } from './history.ts'
 import { addMask } from './masks.ts'
@@ -19,15 +19,17 @@ const board = ref<InstanceType<typeof CanvasBoard>>()
 const controls = ref<HTMLElement>()
 const history = shallowRef(createHistory())
 const editing = ref<string>()
+const maskDisplay = ref<MaskDisplayMode>('solid')
 const currentField = computed(() => props.fields.find(f => f.id === editing.value))
 const card = computed(() => props.edits.mode === 'card')
 const cleaned = computed(() => clearInvalidOriginalChoices(props.edits, props.fields))
 const collapsed = ref(matchMedia('(max-width: 760px) and (max-height: 620px)').matches)
 const rows = computed(() => fieldRows(props))
+const maskExtractedFields = computed(() => props.fields.filter(f => Boolean(f.sourceMaskId)))
+const baseFieldIds = computed(() => props.fields.filter(f => !f.sourceMaskId).map(f => f.id).join('\0'))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
 const included = computed(() => cardRows.value.filter(row => row.included).length)
 const blocked = computed(() => cardRows.value.find(row => row.blockedReason))
-const cardLabels = computed(() => new Map(cardRows.value.map(item => [item.field.id, item.visibilityLabel])))
 const areas = computed(() => canvasAreas(rows.value, props.edits))
 const pending = computed(() => rows.value.flatMap(r => r.pending))
 const count = computed(() => areas.value.filter(a => a.kind === 'mask').length)
@@ -189,10 +191,10 @@ function fieldStatus(row: FieldRow) {
 watch(pending, list => {
   if (!list.length) batchHover.value = batchFocus.value = false
 })
-watch([() => props.purpose, () => props.fields, () => props.edits, () => props.image],
-  ([purpose, fields, edits, image], [prevPurpose, prevFields, prevEdits, prevImage]) => {
-    // 首次识别期间只存在手动画框，保留进行中的拖动及其历史。
-    const changedSource = (fields !== prevFields && prevFields.length > 0) || image !== prevImage
+watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image],
+  ([purpose, baseIds, edits, image], [prevPurpose, prevBaseIds, prevEdits, prevImage]) => {
+    // 首次识别期间及局部遮挡框增量识别时保留进行中的拖动与撤销历史。
+    const changedSource = (baseIds !== prevBaseIds && prevBaseIds.length > 0) || image !== prevImage
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
     editing.value = selected.value = fieldsHover.value = fieldsFocus.value = undefined
@@ -204,7 +206,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 </script>
 
 <template>
-  <div ref="root" class="workspace" :class="{ 'manual-view': !rows.length, collapsed }">
+  <div ref="root" class="workspace" :class="{ 'manual-view': !rows.length && !card, collapsed }">
     <section v-if="card" class="board" aria-label="信息卡编辑">
       <div class="toolbar">
         <button type="button" class="mode-switch" @click="switchMode"><ArrowLeft />原图遮挡</button>
@@ -217,23 +219,53 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
       </div>
     </section>
     <CanvasBoard v-else ref="board" :image="image" :areas="areas" :highlight="highlight" :sample="!!sample"
-      :can-undo="!!history.past.length" :can-redo="!!history.future.length" @undo="step('undo')" @redo="step('redo')"
+      :mask-display="maskDisplay" :can-undo="!!history.past.length" :can-redo="!!history.future.length"
+      @undo="step('undo')" @redo="step('redo')"
       @draw="draw" @adjust="edit" @remove="edit" @hide="edit" @select="onSelect" @hover="hovered = $event">
-      <template v-if="rows.length" #mode>
+      <template v-if="props.fields.length" #mode>
         <button type="button" class="mode-switch" aria-label="信息卡" title="编辑信息卡布局" :disabled="busy"
           @click="switchMode"><IdCard /><span>信息卡</span></button>
       </template>
     </CanvasBoard>
     <section class="panel" aria-label="遮挡设置">
-      <div v-if="rows.length" class="panel-controls" ref="controls">
+      <div v-if="rows.length || card" class="panel-controls" ref="controls">
         <slot name="purpose" />
         <div v-if="card" class="card-fields">
           <h2>展示范围</h2>
-          <button v-for="row in rows" :key="row.id" type="button" :aria-label="'编辑' + row.label" @click="editing = row.id">
-            {{ row.label }}<span>{{ cardLabels.get(row.id) }}</span><Pencil />
+          <button v-for="item in cardRows" :key="item.field.id" type="button"
+            :aria-label="'编辑' + FIELD_KIND_LABELS[item.field.kind]" @click="editing = item.field.id">
+            {{ FIELD_KIND_LABELS[item.field.kind] }}<span>{{ item.visibilityLabel }}</span><Pencil />
           </button>
         </div>
         <template v-else>
+          <div class="mask-display-group" role="group" aria-label="框选显示">
+            <span class="mask-display-label">框选显示</span>
+            <div class="mask-display-options">
+              <button type="button" class="mask-display-btn" :aria-pressed="maskDisplay === 'solid'"
+                @click="maskDisplay = 'solid'">遮挡</button>
+              <button type="button" class="mask-display-btn" :aria-pressed="maskDisplay === 'outline'"
+                @click="maskDisplay = 'outline'">中空线框</button>
+            </div>
+          </div>
+          <div v-if="maskOcr?.pending || maskExtractedFields.length || maskOcr?.ignoredImages" class="mask-ocr-card" role="status">
+            <div v-if="maskOcr?.pending" class="mask-ocr-head">
+              <LoaderCircle class="spin" /><span>正在识别遮挡区文字…</span>
+            </div>
+            <template v-else-if="maskExtractedFields.length">
+              <div class="mask-ocr-head">
+                <span>已从遮挡区识别 {{ maskExtractedFields.length }} 项文字</span>
+                <button type="button" class="mask-ocr-link" :disabled="busy" @click="switchMode">查看信息卡</button>
+              </div>
+              <ul class="mask-ocr-list">
+                <li v-for="item in maskExtractedFields" :key="item.id">
+                  <b>{{ FIELD_KIND_LABELS[item.kind] }}</b>：{{ item.value }}
+                </li>
+              </ul>
+            </template>
+            <div v-else class="mask-ocr-head muted">
+              <span>遮挡区为图片，暂不做后续处理</span>
+            </div>
+          </div>
           <div class="field-head">
             <h2 :title="sample ? '示例订单字段' : undefined">信息遮挡</h2>
             <button class="collapse-fields" type="button" :aria-expanded="!collapsed" aria-controls="field-list"
@@ -248,11 +280,11 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
             @click="commit(cleaned)">清除无效选择</button>
           <div class="options" id="field-list">
             <div v-for="row in rows" :key="row.id" class="field-row" :data-field="row.id"
-              :class="{ 'is-linked': linked === row.id, 'is-checked': row.count + row.handCovered > 0 }"
+              :class="{ 'is-linked': linked === row.id, 'is-checked': row.available && row.count + row.handCovered > 0 }"
               @pointerenter="fieldsHover = row.id" @pointerleave="fieldsHover = undefined"
               @focusin="fieldsFocus = focusVisible($event) ? row.id : undefined" @focusout="fieldsFocus = undefined">
               <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined" :disabled="!row.available"
-                :aria-checked="row.partial ? 'mixed' : row.count + row.handCovered > 0"
+                :aria-checked="row.available ? (row.partial ? 'mixed' : row.count + row.handCovered > 0) : false"
                 @click="choose(row)">
                 <span class="tick"><Minus v-if="row.partial" /><Check v-else-if="row.count || row.handCovered" /></span>
                 {{ row.label }}
@@ -269,13 +301,30 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         </template>
       </div>
       <div v-else class="manual">
-        <p v-if="recognition === 'loading'">正在检查图片，仍可手动框选</p>
-        <p v-else-if="selected">拖动边缘调整大小</p>
-        <p v-else-if="recognition === 'unavailable'">识别不可用，请手动框选</p>
-        <p v-else-if="recognition === 'ready'">未识别到字段，请手动框选</p>
-        <p v-else>选择「框选」添加遮挡</p>
-        <button v-if="cleaned !== edits" type="button" class="invalid-choice"
-          @click="commit(cleaned)">清除无效选择</button>
+        <div class="manual-info">
+          <p v-if="maskOcr?.pending" class="manual-ocr"><LoaderCircle class="spin" />正在识别遮挡区文字…</p>
+          <p v-else-if="maskExtractedFields.length" class="manual-ocr">
+            已识别 {{ maskExtractedFields.length }} 项遮挡文字
+            <button type="button" class="mask-ocr-link" :disabled="busy" @click="switchMode">查看信息卡</button>
+          </p>
+          <p v-else-if="maskOcr?.ignoredImages">遮挡区为图片，暂不做后续处理</p>
+          <p v-else-if="recognition === 'loading'">正在检查图片，仍可手动框选</p>
+          <p v-else-if="selected">拖动边缘调整大小</p>
+          <p v-else-if="recognition === 'unavailable'">识别不可用，请手动框选</p>
+          <p v-else-if="recognition === 'ready'">未识别到字段，请手动框选</p>
+          <p v-else>选择「框选」添加遮挡</p>
+          <button v-if="cleaned !== edits" type="button" class="invalid-choice"
+            @click="commit(cleaned)">清除无效选择</button>
+        </div>
+        <div class="mask-display-group manual-display" role="group" aria-label="框选显示">
+          <span class="mask-display-label">框选显示</span>
+          <div class="mask-display-options">
+            <button type="button" class="mask-display-btn" :aria-pressed="maskDisplay === 'solid'"
+              @click="maskDisplay = 'solid'">遮挡</button>
+            <button type="button" class="mask-display-btn" :aria-pressed="maskDisplay === 'outline'"
+              @click="maskDisplay = 'outline'">中空线框</button>
+          </div>
+        </div>
       </div>
       <div v-if="card && (blocked || !included)" class="panel-end card-note">
         <p role="status">{{ blocked ? blocked.visibilityLabel + '，请核对或隐藏该项' : '请先允许展示至少一项' }}</p>

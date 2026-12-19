@@ -239,3 +239,127 @@ export function extractFields(
   }
   return [...groups.values()]
 }
+
+/** 清理单行局部识别词文本，去除控制字符并合并合理空格。 */
+function formatLineText(words: readonly OcrWord[]): string {
+  let result = ''
+  for (const word of words) {
+    const token = word.text.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()
+    if (!token) continue
+    if (result) {
+      const prev = result[result.length - 1]!
+      const next = token[0]!
+      // 仅在英文/数字相邻时补空格，保持中文紧凑可读。
+      if (/[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next)) result += ' '
+    }
+    result += token
+  }
+  return result.trim()
+}
+
+/** 统计字符串中的有效文字字符数（汉字、拉丁字母、数字）。 */
+function countReadableChars(text: string): number {
+  return (text.match(/[\p{Script=Han}A-Za-z0-9]/gu) ?? []).length
+}
+
+/** 将局部裁剪图中的坐标映射回原图坐标系。 */
+function mapRectToSource(rect: Rect, region: Rect, source: Size): Rect {
+  const x = Math.max(0, Math.min(source.width - 1, Math.floor(region.x + rect.x)))
+  const y = Math.max(0, Math.min(source.height - 1, Math.floor(region.y + rect.y)))
+  const right = Math.max(x + 1, Math.min(source.width, Math.ceil(region.x + rect.x + rect.width)))
+  const bottom = Math.max(y + 1, Math.min(source.height, Math.ceil(region.y + rect.y + rect.height)))
+  return { x, y, width: right - x, height: bottom - y }
+}
+
+/**
+ * 判别局部遮挡区域是否为文字信息并提取用于信息卡的字段：
+ * - 过滤低置信度与无有效文字的图形/照片噪点；若判定为纯图片则返回空数组（不做后续处理）；
+ * - 若为文字信息，优先走结构化敏感字段提取，未命中模板时回退为 `other` 普通文字字段；
+ * - 所有生成字段均绑定 `sourceMaskId`，便于信息卡与来源遮挡框生命周期联动。
+ */
+export function extractRegionFields(
+  lines: readonly (readonly OcrWord[])[],
+  raster: Size,
+  region: Rect,
+  source: Size,
+  maskId: string,
+  padPx = 0,
+): Field[] {
+  const contentWidth = Math.max(1, raster.width - padPx * 2)
+  const contentHeight = Math.max(1, raster.height - padPx * 2)
+
+  // 过滤有效置信度词框并扣除裁剪白边偏移。
+  const confidentLines: OcrWord[][] = []
+  let readableChars = 0
+  let weightedConfidence = 0
+
+  for (const line of lines) {
+    const validWords: OcrWord[] = []
+    for (const word of line) {
+      if (!Number.isFinite(word.confidence) || word.confidence < 45) continue
+      const clean = word.text.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()
+      if (!clean) continue
+      const chars = countReadableChars(clean)
+      if (chars > 0) {
+        readableChars += chars
+        weightedConfidence += chars * word.confidence
+      }
+      const x0 = Math.max(0, Math.min(contentWidth, word.bbox.x0 - padPx))
+      const y0 = Math.max(0, Math.min(contentHeight, word.bbox.y0 - padPx))
+      const x1 = Math.max(0, Math.min(contentWidth, word.bbox.x1 - padPx))
+      const y1 = Math.max(0, Math.min(contentHeight, word.bbox.y1 - padPx))
+      if (x1 <= x0 || y1 <= y0) continue
+      validWords.push({
+        text: word.text,
+        confidence: word.confidence,
+        bbox: { x0, y0, x1, y1 },
+      })
+    }
+    if (validWords.length) confidentLines.push(validWords)
+  }
+
+  if (readableChars === 0) return []
+
+  const avgConfidence = weightedConfidence / readableChars
+  const structured = extractFields(
+    confidentLines,
+    { width: contentWidth, height: contentHeight },
+    { width: region.width, height: region.height },
+  )
+
+  // 非文字图片常见零散低置信度误检：未命中结构化模板时要求至少 2 个可读字符且平均置信度达标。
+  if (!structured.length && (readableChars < 2 || avgConfidence < 55)) return []
+
+  if (structured.length) {
+    return structured.map((field, index) => {
+      const id = `mask-ocr-${maskId}-${index + 1}`
+      return {
+        id,
+        kind: field.kind,
+        value: field.value,
+        sourceMaskId: maskId,
+        occurrences: field.occurrences.map((occ, occIdx) => ({
+          id: `${id}-${occIdx + 1}`,
+          rect: occ.rect ? mapRectToSource(occ.rect, region, source) : { ...region },
+        })),
+      }
+    })
+  }
+
+  const joined = confidentLines
+    .map(formatLineText)
+    .filter(Boolean)
+    .join(' ')
+    .trim()
+
+  if (!joined || countReadableChars(joined) < 2) return []
+
+  const id = `mask-ocr-${maskId}-1`
+  return [{
+    id,
+    kind: 'other',
+    value: joined,
+    sourceMaskId: maskId,
+    occurrences: [{ id: `${id}-1`, rect: { ...region } }],
+  }]
+}

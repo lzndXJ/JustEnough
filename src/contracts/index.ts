@@ -38,6 +38,8 @@ export interface Field {
     readonly id: string
     readonly rect: Rect | null
   }[]
+  /** 由手动遮挡框局部 OCR 提取并用于建立信息卡的来源框标识。 */
+  readonly sourceMaskId?: string
 }
 
 export type Visibility = 'hidden' | 'full' | 'last_four' | 'city' | 'masked_name' | 'price_range' | 'date_only'

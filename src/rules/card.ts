@@ -93,9 +93,13 @@ type CardReview = { row: CardRow } | {
 function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
   const corrected = choice.correctedValue !== undefined
   const rects = getFieldMasks(field)
+  // 由手动遮挡框 OCR 提取建卡的字段不与自身来源框冲突，但仍受其他手动框保护。
+  const otherMasks = field.sourceMaskId
+    ? edits.masks.filter(mask => mask.id !== field.sourceMaskId)
+    : edits.masks
   // 定位缺失时仅可在无手动框时使用明确修正值。
-  if (!rects && (!corrected || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
-  if (rects?.some(rect => edits.masks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
+  if (!rects && (!corrected || otherMasks.length > 0)) return { issue: 'MISSING_POSITION' }
+  if (rects?.some(rect => otherMasks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
   const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
   if (result.issue) return { issue: result.issue }
   const { text } = result

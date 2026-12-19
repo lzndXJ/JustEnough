@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Check, ChevronDown, Eye, EyeOff, Hand, Minus, Plus, Redo2, SquareDashed, Trash2, Undo2 } from '@lucide/vue'
+import { Check, ChevronDown, Eye, EyeOff, Hand, Maximize2, Minus, Plus, Redo2, SquareDashed, Trash2, Undo2 } from '@lucide/vue'
 import type { Rect, SourceImage } from '../contracts/index.ts'
 import { adjustArea, clamp, type Area } from './canvas.ts'
 import {
   clientToImagePoint, createRectFromDrag, rectsEqual, rectToPercentStyle, rectToStageBox, resolveMinDragExtent,
   type Point, type ResizeHandle,
 } from './masks.ts'
-import { useCanvasView } from './useCanvasView.ts'
+import { useCanvasView, type CanvasZoomTarget } from './useCanvasView.ts'
+
+export type MaskDisplayMode = 'solid' | 'outline'
 
 const props = defineProps<{
   image: SourceImage
@@ -16,6 +18,7 @@ const props = defineProps<{
   canUndo: boolean
   canRedo: boolean
   sample: boolean
+  maskDisplay?: MaskDisplayMode
 }>()
 const emit = defineEmits<{
   draw: [rect: Rect]
@@ -35,7 +38,8 @@ const stage = ref<HTMLElement>()
 const tools = ref<HTMLElement>()
 const zoomTrigger = ref<HTMLButtonElement>()
 const magnifier = ref<HTMLCanvasElement>()
-const { size, scale, pixels, canZoomIn, canZoomOut, scrolls, zoom, reveal } = useCanvasView(props.image, viewport, stage)
+const { size, scale, pixels, canZoomIn, canZoomOut, isAutoFit, isFitWidth, scrolls, zoom, reveal } = useCanvasView(props.image, viewport, stage)
+const displayMode = computed<MaskDisplayMode>(() => props.maskDisplay ?? 'solid')
 const drawing = ref(!matchMedia('(pointer: coarse), (max-width: 760px)').matches)
 const comparing = ref(false)
 const zoomOpen = ref(false)
@@ -99,10 +103,18 @@ function linked(id: string) {
   return props.highlight.includes(id) || flashed.value === id
 }
 
-function changeZoom(next: number | 'fit') {
+function changeZoom(next: CanvasZoomTarget) {
   if (zoomOpen.value) zoomTrigger.value?.focus({ preventScroll: true })
   zoomOpen.value = false
   void zoom(next)
+}
+
+function onWheel(e: WheelEvent) {
+  if (!e.ctrlKey && !e.metaKey) return
+  e.preventDefault()
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+  const point = { x: e.clientX, y: e.clientY }
+  void zoom(scale.value * factor, point, point)
 }
 
 function leaveZoom(e: FocusEvent) {
@@ -258,12 +270,17 @@ function showDetail(e: PointerEvent, end: Point, rect: Rect) {
   ctx.translate(-end.x, -end.y)
   ctx.drawImage(image, 0, 0)
   ctx.strokeStyle = getComputedStyle(lens).getPropertyValue('--mask-outline')
+  ctx.fillStyle = '#111'
   ctx.lineWidth = 1 / scale.value
-  const mark = (box: Rect) => ctx.strokeRect(box.x, box.y, box.width, box.height)
-  for (const item of props.areas) {
-    if (item.kind === 'mask') mark(item.rect)
+  const mark = (box: Rect, solid = false) => {
+    if (solid) ctx.fillRect(box.x, box.y, box.width, box.height)
+    ctx.strokeRect(box.x, box.y, box.width, box.height)
   }
-  mark(rect)
+  const solid = displayMode.value === 'solid'
+  for (const item of props.areas) {
+    if (item.kind === 'mask') mark(item.rect, solid)
+  }
+  mark(rect, false)
   ctx.restore()
   ctx.fillStyle = '#111'
   ctx.fillRect(81, 94, 30, 4)
@@ -347,6 +364,11 @@ function keydown(e: KeyboardEvent) {
     reset()
     return
   }
+  if ((e.ctrlKey || e.metaKey) && e.key === '0' && !e.altKey && !e.isComposing) {
+    e.preventDefault()
+    changeZoom('fit')
+    return
+  }
   if (!viewport.value?.contains(target)) return
   if (comparing.value || pointers.size || e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return
   const current = selection.value
@@ -407,20 +429,23 @@ defineExpose({ locate, reset, focusCanvas, drawing })
       <button type="button" class="icon" title="重做" aria-label="重做" :disabled="!canRedo" @click="emit('redo')"><Redo2 /></button>
       <slot name="mode" />
       <div class="zoom-controls" @focusout="leaveZoom">
-        <button v-if="size.width >= 446" type="button" aria-label="缩小" class="zoom-out" title="缩小"
+        <button type="button" class="zoom-auto-fit" aria-label="自适应图片大小" title="自适应图片大小 (Ctrl+0)"
+          :aria-pressed="isAutoFit" @click="changeZoom('fit')"><Maximize2 /><span>自适应</span></button>
+        <button v-if="size.width >= 490" type="button" aria-label="缩小" class="zoom-out" title="缩小"
           :disabled="!canZoomOut" @click="changeZoom(scale / 1.4)"><Minus /></button>
         <button type="button" ref="zoomTrigger" class="zoom-trigger" aria-label="缩放选项" title="缩放选项"
           :aria-expanded="zoomOpen" @click="zoomOpen = !zoomOpen">
           {{ Math.max(1, Math.round(scale * 100)) }}%<ChevronDown />
         </button>
-        <button v-if="size.width >= 446" type="button" aria-label="放大" class="zoom-in" title="放大"
+        <button v-if="size.width >= 490" type="button" aria-label="放大" class="zoom-in" title="放大"
           :disabled="!canZoomIn" @click="changeZoom(scale * 1.4)"><Plus /></button>
         <div v-if="zoomOpen" class="zoom-options">
-          <template v-if="size.width < 446">
+          <template v-if="size.width < 490">
             <button type="button" class="zoom-in" :disabled="!canZoomIn" @click="changeZoom(scale * 1.4)">放大<Plus /></button>
             <button type="button" class="zoom-out" :disabled="!canZoomOut" @click="changeZoom(scale / 1.4)">缩小<Minus /></button>
           </template>
-          <button type="button" class="zoom-fit" @click="changeZoom('fit')">适应窗口</button>
+          <button type="button" class="zoom-fit" :aria-pressed="isAutoFit" @click="changeZoom('fit')">自适应大小</button>
+          <button type="button" class="zoom-fit-width" :aria-pressed="isFitWidth" @click="changeZoom('fit-width')">适应宽度</button>
           <button type="button" class="zoom-original" @click="changeZoom(1)">原始大小</button>
         </div>
       </div>
@@ -436,8 +461,8 @@ defineExpose({ locate, reset, focusCanvas, drawing })
       <div class="canvas-area" ref="viewport" role="group" aria-label="截图画布" tabindex="0"
         :aria-description="drawing ? '回车添加遮挡，方向键移动，按住 Shift 和方向键调整大小，删除键删除' : '方向键浏览截图'"
         @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="cancelPointer"
-        @lostpointercapture="cancelPointer" @scroll="placeTools">
-        <div class="picture" ref="stage" :class="{ comparing, sample, drawing, scrolls }"
+        @lostpointercapture="cancelPointer" @scroll="placeTools" @wheel="onWheel">
+        <div class="picture" ref="stage" :class="[displayMode === 'solid' ? 'mask-solid' : 'mask-outline', { comparing, sample, drawing, scrolls }]"
           :style="{ width: pixels.width + 'px', height: pixels.height + 'px' }">
           <img :src="source" alt="待处理的截图" draggable="false" />
           <template v-if="!comparing">

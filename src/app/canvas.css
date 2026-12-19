@@ -117,16 +117,34 @@
   outline-offset: 2px;
   box-shadow: 0 0 0 2px #fff;
 }
-/* 编辑时保留框内原图，预览和交付使用已遮黑的 PNG。 */
+/* 框选支持实心遮挡（默认）与中空线框两种编辑视图；预览与交付始终输出纯黑 PNG。 */
 .picture :is(.mask, .draft) {
-  background: transparent;
   border-radius: 4px;
+}
+.picture.mask-solid .mask {
+  background: #111;
+  outline: 1.5px solid #111;
+  outline-offset: -1px;
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.picture.mask-solid .draft {
+  background: rgba(17, 17, 17, 0.72);
+  outline: 2px solid var(--mask-outline);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 2px #fff;
+}
+.picture.mask-solid .mask:is(:hover, :focus-visible, .is-linked, .is-selected) {
+  outline: 2.5px solid var(--mask-outline);
+  box-shadow: 0 0 0 3px #fff;
+}
+.picture.mask-outline :is(.mask, .draft) {
+  background: transparent;
   outline: 2px solid var(--mask-outline);
   outline-offset: -1px;
   box-shadow: 0 0 0 2px #fff;
 }
 .picture .mask { z-index: 1; }
-.picture .mask:is(:hover, :focus-visible, .is-linked, .is-selected) {
+.picture.mask-outline .mask:is(:hover, :focus-visible, .is-linked, .is-selected) {
   outline-width: 3px;
   box-shadow: 0 0 0 3px #fff;
 }
@@ -232,7 +250,8 @@
 }
 
 @container (max-width: 650px) {
-  .toolbar .mode-switch span { display: none; }
+  .toolbar .mode-switch span,
+  .toolbar .zoom-auto-fit span { display: none; }
 }
 @container (max-width: 560px) {
   .toolbar:has(.mode-switch) .divider { display: none; }

@@ -29,6 +29,11 @@ const purposes = [
 const session = createSession(props.image, props.initialPurpose ?? 'public_post', {
   rules: basicRules, renderAndVerify,
   recognizer: props.sample ? sampleRecognizer(props.image.file) : localRecognizer,
+  regionRecognizer: localRecognizer,
+  onAsyncUpdate() {
+    if (closed) return
+    state.value = session.editorProps()
+  },
 })
 const state = shallowRef(session.editorProps())
 let saved = state.value.edits

@@ -51,16 +51,39 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(black, '预览文件的整个指定区域应为不透明纯黑')
   }
 
-  await t.test('示例和上传图片共用空心绿框，预览遮黑，返回编辑后恢复绿框', async t => {
+  await t.test('框选默认实心遮挡并支持切换中空线框，预览始终遮黑且自适应大小有效', async t => {
     const page = await open(t)
     const mask = page.locator('.picture .mask').first()
     const readMark = () => mask.evaluate(el => {
       const style = getComputedStyle(el)
       return [style.backgroundColor, style.outlineStyle, style.outlineColor]
     })
-    const mark = await readMark()
-    assert.deepEqual(mark, ['rgba(0, 0, 0, 0)', 'solid', 'rgb(22, 133, 84)'])
+    const solidBtn = page.getByRole('button', { name: '遮挡', exact: true })
+    const outlineBtn = page.getByRole('button', { name: '中空线框', exact: true })
+    assert.equal(await solidBtn.getAttribute('aria-pressed'), 'true')
+    assert.equal(await outlineBtn.getAttribute('aria-pressed'), 'false')
+    const solidMark = await readMark()
+    assert.deepEqual(solidMark, ['rgb(17, 17, 17)', 'solid', 'rgb(17, 17, 17)'])
     assert.equal(await page.locator('.guide').first().evaluate(el => getComputedStyle(el).borderStyle), 'dashed')
+
+    // 切换为中空线框后显示透明绿线框，再切回遮挡恢复实心遮挡。
+    await outlineBtn.click()
+    assert.equal(await outlineBtn.getAttribute('aria-pressed'), 'true')
+    const outlineMark = await readMark()
+    assert.deepEqual(outlineMark, ['rgba(0, 0, 0, 0)', 'solid', 'rgb(22, 133, 84)'])
+    await solidBtn.click()
+    assert.deepEqual(await readMark(), solidMark)
+
+    // 验证主显示自适应图片大小：手动放大后点击「自适应」或 Ctrl+0 恢复完整适配。
+    const autoFitBtn = page.getByRole('button', { name: '自适应图片大小', exact: true })
+    assert.equal(await autoFitBtn.getAttribute('aria-pressed'), 'true')
+    await page.getByRole('button', { name: '放大', exact: true }).click()
+    assert.equal(await autoFitBtn.getAttribute('aria-pressed'), 'false')
+    await autoFitBtn.click()
+    assert.equal(await autoFitBtn.getAttribute('aria-pressed'), 'true')
+    await page.getByRole('button', { name: '放大', exact: true }).click()
+    await page.keyboard.press('Control+0')
+    assert.equal(await autoFitBtn.getAttribute('aria-pressed'), 'true')
 
     const bytes = await page.locator('.picture img').evaluate(async img => {
       const response = await fetch(img.src)
@@ -78,11 +101,14 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await page.locator('.picture [data-area-id]').count(), 0)
     await page.locator('.draw-tool').click()
     await page.locator('.manual-view .canvas-area').press('Enter')
-    assert.deepEqual(await readMark(), mark)
+    // 键盘新建框会自动选中：实心遮挡底色为深黑，外圈为高对比绿色选中描边。
+    assert.deepEqual(await readMark(), ['rgb(17, 17, 17)', 'solid', 'rgb(22, 133, 84)'])
+    await outlineBtn.click()
+    assert.deepEqual(await readMark(), outlineMark)
     assert.equal(await page.locator('.guide').count(), 0)
     assert.match(await page.locator('.summary').innerText(), /将遮挡\s*1\s*处/)
 
-    // 键盘添加的框位于画布中央，直接从预览文件读取像素。
+    // 即使编辑时切为中空线框，预览文件指定区域仍严格为不透明纯黑，返回编辑保持中空线框。
     await page.getByRole('button', { name: '预览处理结果' }).click()
     const copy = page.getByAltText('即将交付的处理副本')
     await copy.waitFor()
@@ -96,7 +122,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.deepEqual(center, [0, 0, 0, 255])
     await page.getByRole('button', { name: '返回修改' }).click()
     assert.ok(await page.locator('.picture img').isVisible())
-    assert.deepEqual(await readMark(), mark)
+    assert.deepEqual(await readMark(), outlineMark)
   })
 
   for (const embedded of [false, true]) {

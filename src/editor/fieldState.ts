@@ -20,7 +20,8 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
   const suggested = new Map(suggestions.map(s => [s.fieldId, s]))
   const masks = new Set(edits.masks.map(m => m.id))
   const rejected = new Set(edits.rejectedSuggestionIds)
-  return fields.map(field => {
+  // 由手动遮挡框局部 OCR 派生的字段仅用于建立信息卡，不在原图画布上重复生成叠加遮挡框。
+  return fields.filter(field => !field.sourceMaskId).map(field => {
     const id = field.id
     const label = FIELD_KIND_LABELS[field.kind]
     const choice = choices.get(id)

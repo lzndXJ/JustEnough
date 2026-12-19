@@ -1,7 +1,25 @@
 import type { Worker } from 'tesseract.js'
-import type { SourceImage } from '../contracts/index.ts'
+import type { Rect, SourceImage } from '../contracts/index.ts'
 import type { Recognizer } from './index.ts'
-import { extractFields } from './fields.ts'
+import { extractFields, extractRegionFields } from './fields.ts'
+
+const REGION_PAD_PX = 16
+const REGION_DEBOUNCE_MS = 250
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 // 对齐浏览器解码方向。适度放大小字，限制长截图的工作位图大小。
 async function rasterize(image: SourceImage, signal: AbortSignal) {
@@ -22,6 +40,42 @@ async function rasterize(image: SourceImage, signal: AbortSignal) {
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
     return canvas
+  } finally {
+    bitmap.close()
+  }
+}
+
+// 裁剪指定遮挡区域，四周补充纯白留白并适度放大小块文字以提升局部识别准确率。
+async function rasterizeRegion(image: SourceImage, region: Rect, signal: AbortSignal) {
+  const bitmap = await createImageBitmap(image.file)
+  try {
+    signal.throwIfAborted()
+    const { width, height } = bitmap
+    if (width !== image.width || height !== image.height) throw new Error('INVALID_SIZE')
+    const sx = Math.max(0, Math.min(width - 1, Math.floor(region.x)))
+    const sy = Math.max(0, Math.min(height - 1, Math.floor(region.y)))
+    const sw = Math.max(1, Math.min(width - sx, Math.ceil(region.x + region.width) - sx))
+    const sh = Math.max(1, Math.min(height - sy, Math.ceil(region.y + region.height) - sy))
+    const targetScale = Math.max(1, Math.min(3, 480 / Math.max(sw, 1), 96 / Math.max(sh, 1)))
+    const scale = Math.min(
+      targetScale,
+      2400 / Math.max(sw, sh),
+      Math.sqrt(1_500_000 / Math.max(1, sw * sh)),
+    )
+    const contentWidth = Math.max(1, Math.round(sw * scale))
+    const contentHeight = Math.max(1, Math.round(sh * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = contentWidth + REGION_PAD_PX * 2
+    canvas.height = contentHeight + REGION_PAD_PX * 2
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) throw new Error('NO_CANVAS')
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(bitmap, sx, sy, sw, sh, REGION_PAD_PX, REGION_PAD_PX, contentWidth, contentHeight)
+    return {
+      canvas,
+      clamped: { x: sx, y: sy, width: sw, height: sh },
+    }
   } finally {
     bitmap.close()
   }
@@ -76,6 +130,60 @@ export const localRecognizer: Recognizer = {
       const lines = (data.blocks ?? []).flatMap(block =>
         block.paragraphs.flatMap(paragraph => paragraph.lines.map(line => line.words)))
       return extractFields(lines, canvas, image)
+    }
+
+    try {
+      return await Promise.race([run(), stopped])
+    } finally {
+      stop.removeEventListener('abort', onStop)
+      failure.abort()
+      if (canvas) canvas.width = canvas.height = 0
+      await worker?.terminate()
+    }
+  },
+
+  async recognizeRegion(image, rect, maskId, signal) {
+    signal.throwIfAborted()
+    const failure = new AbortController()
+    const stop = AbortSignal.any([signal, failure.signal, AbortSignal.timeout(30_000)])
+    let worker: Worker | undefined
+    let canvas: HTMLCanvasElement | undefined
+    let rejectStopped: (reason: unknown) => void
+    const stopped = new Promise<never>((_, reject) => { rejectStopped = reject })
+    const onStop = () => rejectStopped(stop.reason)
+    stop.addEventListener('abort', onStop, { once: true })
+
+    async function run() {
+      // 短暂防抖：避免键盘连续微调、反复缩放或立即撤销时频繁创建 WASM Worker。
+      await waitAbortable(REGION_DEBOUNCE_MS, stop)
+      const { createWorker, OEM, PSM } = await import('tesseract.js')
+      stop.throwIfAborted()
+      const cropped = await rasterizeRegion(image, rect, stop)
+      canvas = cropped.canvas
+      stop.throwIfAborted()
+      const assets = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', window.location.origin).href
+      const languages = ['chi_sim', 'eng']
+      await Promise.all(languages.map(code => checkLanguage(assets, code, stop)))
+      stop.throwIfAborted()
+      worker = await createWorker(languages.join('+'), OEM.LSTM_ONLY, {
+        workerPath: assets + 'worker.min.js',
+        workerBlobURL: false,
+        corePath: assets,
+        langPath: assets.slice(0, -1),
+        cacheMethod: 'none',
+        errorHandler: () => failure.abort(new Error('OCR_UNAVAILABLE')),
+      })
+      if (stop.aborted) {
+        await worker.terminate()
+        stop.throwIfAborted()
+      }
+      await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
+      stop.throwIfAborted()
+      const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })
+      stop.throwIfAborted()
+      const lines = (data.blocks ?? []).flatMap(block =>
+        block.paragraphs.flatMap(paragraph => paragraph.lines.map(line => line.words)))
+      return extractRegionFields(lines, canvas, cropped.clamped, image, maskId, REGION_PAD_PX)
     }
 
     try {
