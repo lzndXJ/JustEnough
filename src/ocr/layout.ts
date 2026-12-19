@@ -1,12 +1,17 @@
 import type { OcrWord } from './fields.ts'
-import { priceLabel } from '../priceLabels.ts'
+import { currency, priceHeading } from '../priceLabels.ts'
+import { mobileNumber, phoneTitle } from '../phone.ts'
 import { dateName } from '../fieldLabels.ts'
 
-const amountLabel = new RegExp('^(?:' + priceLabel.source + ')(?:\\(.*?\\))?[:^⌃↑]?$')
+const amountLabel = new RegExp(`(?:${priceHeading.source}|${currency.source})$`, 'i')
+const amountStart = new RegExp(`^(?:-?(?:${currency.source}))?\\d`, 'i')
+const phoneLabel = new RegExp(`^${phoneTitle.source}:?$`)
 const timeLabel = new RegExp('^(?:' + dateName.source + '|时间|日期):?$')
 const orderLabel = /^(?:订单编号|订单号码|订单号|订单ID|(?:支付宝|微信)?交易单?号|OrderID|OrderNo\.?)[:#]?$/i
-const phone = /1[3-9]\d(?:\d{4}|\*{2,6})\d{4}/
-const money = /^-?(?:¥|CNY|人民币)\d/
+const money = new RegExp(`^-?(?:${currency.source})\\d`, 'i')
+const trailingMoney = new RegExp(
+  String.raw`(?:${priceHeading.source}(?:-?(?:${currency.source}))?|-?(?:${currency.source}))\d+(?:\.\d{1,2})?元?$`, 'i',
+)
 const compact = (w: OcrWord) => w.text.normalize('NFKC').replace(/\s/g, '')
 const height = (w: OcrWord) => w.bbox.y1 - w.bbox.y0
 const mid = (w: OcrWord) => (w.bbox.y0 + w.bbox.y1) / 2
@@ -14,11 +19,11 @@ const mid = (w: OcrWord) => (w.bbox.y0 + w.bbox.y1) / 2
 function isPair(left: OcrWord, right: OcrWord) {
   const key = compact(left)
   const value = compact(right)
-  if (amountLabel.test(key)) return /^(?:-?¥|CNY|人民币)?\d/.test(value)
+  if (amountLabel.test(key)) return amountStart.test(value)
   if (timeLabel.test(key)) return /^(?:19|20)\d\d/.test(value)
   if (orderLabel.test(key)) return /^[A-Za-z0-9-]{6,40}(?:[|｜]?复制)?$/.test(value)
-  if (/^(?:姓名|收件人|收货人|联系人|收件地址|收货地址|配送地址|地址|商品名称|商品标题|电话|手机号|联系电话):?$/.test(key)) return true
-  return /^[\p{Script=Han}*·]{2,5}[,，]?$/u.test(key) && phone.test(value)
+  if (phoneLabel.test(key) || /^(?:姓名|收件人|收货人|联系人|收件地址|收货地址|配送地址|地址|商品名称|商品标题):?$/.test(key)) return true
+  return /^[\p{Script=Han}*·]{2,5}[,，]?$/u.test(key) && mobileNumber.test(value)
     && right.bbox.x0 - left.bbox.x1 <= 2 * height(right)
 }
 
@@ -48,7 +53,7 @@ export function layoutLines(words: readonly OcrWord[]): OcrWord[][] {
         continue
       }
       // 商品名可能和标价共用检测框，也可能靠近独立价格框。不得将上方的优惠说明当作标题。
-      const title = text.replace(/¥\d+(?:\.\d{1,2})?$/, '')
+      const title = text.replace(trailingMoney, '')
       const besidePrice = right && money.test(compact(right)) && right.bbox.x0 - word.bbox.x1 < 16 * height(word)
       const aboveQuantity = sorted.slice(i, i + 5).some(next => /^[xX×]\d+$/.test(compact(next))
         && mid(next) - mid(word) < 3 * height(word) && next.bbox.x0 >= word.bbox.x1 - 2 * height(word))
@@ -60,7 +65,7 @@ export function layoutLines(words: readonly OcrWord[]): OcrWord[][] {
         && !/订单|客服|取件码|商品|[:¥]/.test(text)
         && (!/签收|快递|物流|已送达/.test(text) || /社区|小区|街道|校区|园区|公寓|驿站/.test(text))
         && sorted.some(other => Math.abs(mid(other) - mid(word)) < 3 * height(word)
-          && other.bbox.x0 < word.bbox.x1 && other.bbox.x1 > word.bbox.x0 && phone.test(compact(other)))) {
+          && other.bbox.x0 < word.bbox.x1 && other.bbox.x1 > word.bbox.x0 && mobileNumber.test(compact(other)))) {
         lines.push([{ ...word, inferred: 'address' }])
       } else {
         lines.push([word])

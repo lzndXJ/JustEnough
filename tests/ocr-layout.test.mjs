@@ -47,6 +47,49 @@ test('同一框里的姓名与电话使用实测整框，客服热线不生成�
   assert.deepEqual(getFieldMasks(fields[0]), getFieldMasks(fields[1]))
 })
 
+test('分栏的姓名和点分手机仍可关联，同列小区地址保留核对要求', () => {
+  const fields = extract(word('小林', 20, 20, 60), word('138.0000.0268', 90, 20, 210),
+    word('杭州市示例区春天小区', 20, 70, 360))
+  assert.deepEqual(fields.map(f => f.kind), ['recipient', 'phone', 'address'])
+  assert.equal(fields[2].needsTextReview, true)
+  const [address, phone] = extract(word('杭州市示例区春天小区138.0000.0268', 20, 20, 620))
+  assert.equal(address.value, '杭州市示例区春天小区')
+  assert.equal(address.needsTextReview, true)
+  assert.equal(phone.value, '13800000268')
+  assert.ok(!phone.needsTextReview)
+  assert.deepEqual(getFieldMasks(address), getFieldMasks(phone))
+})
+
+test('金额和座机跨检测框时仍分离字段，保留实际数字位置', () => {
+  for (const [heading, value] of [
+    ['单价【元】', '649.00'], ['单价（元）：', 'RMB649.00'], ['商品名称：无线耳机 单价（元）：', '649.00'],
+  ]) {
+    const fields = extract(word(heading, 20, 20, 440), word(value, 480, 20, 200))
+    const price = fields.find(f => f.kind === 'price')
+    assert.equal(price?.value, value)
+    assert.deepEqual(price.labels, ['单价'])
+    assert.ok(getFieldMasks(price)[0].x > 460)
+    if (heading.startsWith('商品')) assert.equal(fields[0].value, '无线耳机')
+  }
+  assert.equal(extract(word('座机', 20, 20), word('0571-88881234', 180, 20, 220))[0].value, '057188881234')
+})
+
+test('地址紧邻价格时优先识别门牌，不能当作待确认的商品名', () => {
+  const fields = extract(word('杭州市示例路88号', 30, 60, 230), word('¥649.00', 340, 60))
+  assert.deepEqual(fields.map(f => f.kind), ['address', 'price'])
+  assert.ok(getFieldMasks(fields[0])[0].x < 30)
+  for (const suffix of ['¥649.00', '单价（元）：649.00']) {
+    const shared = extract(word('杭州市示例路88号' + suffix, 20, 20, 360), word('×1', 390, 60, 35))
+    assert.deepEqual(shared.map(f => f.kind), ['address', 'price'])
+    assert.equal(shared[0].value, '杭州市示例路88号')
+    assert.deepEqual(getFieldMasks(shared[0]), getFieldMasks(shared[1]))
+    const title = extract(word('无线蓝牙耳机' + suffix, 20, 20, 360), word('×1', 390, 60, 35))
+    assert.deepEqual(title.map(f => f.kind), ['product', 'price'])
+    assert.equal(title[0].value, '无线蓝牙耳机')
+    assert.equal(title[0].needsTextReview, true)
+  }
+})
+
 test('商品候选分离标价，邻栏优惠不建商品，推测字段核对前不得展示', () => {
   const fields = extract(word('无线蓝牙耳机 ¥129.00', 240, 20, 700), word('×1', 910, 72, 40),
     word('店铺优惠金额', 40, 180), word('¥10', 720, 180), word('202612081234567891', 460, 280))

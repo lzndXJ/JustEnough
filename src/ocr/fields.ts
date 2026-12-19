@@ -1,5 +1,6 @@
 import type { Field, FieldKind, Rect } from '../contracts/index.ts'
-import { currency, priceLabel } from '../priceLabels.ts'
+import { currency, priceHeading } from '../priceLabels.ts'
+import { landline, mobileNumber, phoneTitle } from '../phone.ts'
 import { dateName } from '../fieldLabels.ts'
 
 /** 与识别引擎解耦，坐标使用送入 OCR 的位图像素。 */
@@ -14,22 +15,23 @@ export interface OcrWord {
 type Size = { width: number; height: number }
 type Candidate = Pick<Field, 'positionOnly'> & { kind: Field['kind']; value: string; start: number; end: number; review: boolean }
 
-// OCR 可能把分隔符读成不换行连字符、短横线或减号。匹配原字符以保留词框位置。
-const phone = /(?:(?:\(\+?86\)|\+?86)\p{Dash}?)?1[3-9]\d\p{Dash}?(?:\d{4}|\*{2,6})\p{Dash}?\d{4}/gu
+const phone = new RegExp(mobileNumber.source, 'gu')
 const phoneRun = new RegExp(`(?:${phone.source})+`, phone.flags)
 const phoneSuffix = new RegExp(`^${phoneRun.source}`, 'u')
 const unclearPhone = /(?:电话|手机号码|手机号|手机):?([1Il][0-9OoIl*]{10})(?![0-9OoIl*])/g
 const order = /(?:订单编号|订单号码|订单号|订单ID|交易单号|交易号|OrderID|OrderNo\.?)[:#]?([a-z0-9][a-z0-9-]{5,})/gi
 const recipient = /(?:收件人|收货人|联系人|姓名)(?:姓名)?:?(\p{Script=Han}[\p{Script=Han}·*]{1,7}?)(?=电话|联系|手机|收货地址|地址|[+0-9,(]|$)/gu
 const productLabel = /商品名称|商品名|商品标题|产品名称|宝贝名称|品名|商品(?=:)/
-const phoneLabel = /(?:备用|联系)?(?:电话|手机号码|手机号|手机)(?=[:+(0-9])/
-const amount = /(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.\d{1,2})?元?(?![\d.,])/
+const labeledLandline = new RegExp(`${phoneTitle.source}:?(${landline.source})(?![0-9])`, 'gu')
+const phoneLabel = new RegExp(phoneTitle.source + '(?=[:+(0-9])')
+const precedingPhone = new RegExp(phoneTitle.source + ':?$')
+const amount = /(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.\d{1,2})?元?(?!\d|[.,]\d)/
 const dateLabel = new RegExp(`(?:${dateName.source}|日期|时间)(?=:|[0-9])`)
 const precedingDate = new RegExp(`(${dateName.source}):?$`)
-const precedingPrice = new RegExp(`(${priceLabel.source})(?:\\((?:快递|配送)\\))?[:^⌃↑]?$`)
+const precedingPrice = new RegExp(priceHeading.source + '$', 'i')
 const calendar = /(?:19|20)\d{2}(?:年\d{1,2}月\d{1,2}日|[-./]\d{1,2}[-./]\d{1,2})/
 // “特价版”等商品名片段不能单独触发切分。
-const priceBoundary = new RegExp(`(?:${priceLabel.source})(?=:|[0-9]|-?(?:${currency.source}))`)
+const priceBoundary = new RegExp(`${priceHeading.source}(?=:|[0-9]|-?(?:${currency.source}))`)
 const addressEnd = new RegExp(
   `订单|交易单号|收件人|${phoneLabel.source}|${productLabel.source}|${priceBoundary.source}|${dateLabel.source}`,
   'i',
@@ -43,7 +45,7 @@ const product = new RegExp(
   'gi',
 )
 const price = new RegExp(
-  `(?:(?:${priceLabel.source}):?|(?=-?(?:${currency.source})))((?:-?(?:${currency.source}))?${amount.source})`,
+  `(?:${priceHeading.source}|(?=-?(?:${currency.source})))(?<value>(?:-?(?:${currency.source}))?${amount.source})`,
   'gi',
 )
 const date = new RegExp(
@@ -97,9 +99,13 @@ function candidates(text: string, wordStarts: ReadonlySet<number>): Candidate[] 
     for (const number of numbers) {
       const start = run.index + number.index
       // 去掉国家码和分隔符，保留原有星号，绝不推断缺失数字。
-      const value = number[0].replace(/[^\d*]/g, '').replace(/^86/, '')
+      const value = number[0].replace(/[•●·]{2,6}/g, s => '*'.repeat(s.length)).replace(/[^\d*]/g, '').replace(/^86/, '')
       result.push({ kind: 'phone', value, start, end: start + number[0].length, review })
     }
+  }
+  // 座机只在明确电话标签后提取，避免把长订单编号误作区号和号码。
+  for (const match of text.matchAll(labeledLandline)) {
+    add('phone', match, match[1]!, match[1]!.replace(/\D/g, ''))
   }
   for (const match of text.matchAll(unclearPhone)) {
     const value = match[1]!
@@ -119,7 +125,7 @@ function candidates(text: string, wordStarts: ReadonlySet<number>): Candidate[] 
     // 缺少标签的金额或时刻可能与型号粘连，无法确定切分点时请用户核对。
     add('product', match, value, value, /\d元|\d:\d{2}/.test(value))
   }
-  for (const match of text.matchAll(price)) add('price', match, match[1]!)
+  for (const match of text.matchAll(price)) add('price', match, match.groups!.value!)
   for (const match of text.matchAll(date)) {
     if (result.some(c => c.kind === 'order_id' && match.index >= c.start && match.index < c.end)) continue
     const value = match[2] ? match[1] + ' ' + match[2] : match[1]!
@@ -163,6 +169,28 @@ function locate(words: readonly OcrWord[], raster: Size, source: Size, hit: Cand
   return { x, y, width: right - x, height: bottom - y }
 }
 
+// 只剥离已识别的末尾号码，不按数字截断门牌。若号码后还有地址正文，保留整段用于遮挡，
+// 卡片全文必须另行修正。共用词框时 locate 仍会覆盖整个词框。
+function addressValueEnd(text: string, start: number, end: number, phones: readonly Candidate[]) {
+  for (let i = phones.length - 1; i >= 0; i--) {
+    const hit = phones[i]!
+    if (hit.end > end) continue
+    if (hit.start < start || !/^[,;、|)]*$/.test(text.slice(hit.end, end))) break
+    end = hit.start
+    const label = precedingPhone.exec(text.slice(start, end))
+    if (label) end = start + label.index
+    while (end > start && /[,;、|(]/.test(text[end - 1]!)) end--
+  }
+  return end
+}
+
+// 地址被电话字段截断，但同一行后面仍有楼栋或房号时，不能只遮前半段。
+function roomAfterPhone(text: string, end: number, hits: readonly Candidate[]) {
+  const phone = hits.find(hit => hit.kind === 'phone' && hit.start >= end)
+  if (!phone || (phone.start !== end && precedingPhone.exec(text.slice(end, phone.start))?.index !== 0)) return false
+  return /^[,;、|)]*[A-Za-z\d\p{Dash}]+(?:号|栋|幢|室|座|楼|层|单元)/u.test(text.slice(phone.end))
+}
+
 function lineOf(words: readonly OcrWord[]) {
   let text = ''
   // 匹配用紧凑文本。保留原来的空格位置，避免英文商品名连成一个词。
@@ -187,41 +215,61 @@ function lineOf(words: readonly OcrWord[]) {
       value: digits, review: false }]
     : candidates(text, new Set(spans.map(s => s.start)))
   const inferred = words.length === 1 && words[0]?.inferred
-  if (inferred === 'product' && hits.length === 1 && hits[0]!.kind === 'price' && hits[0]!.start > 0) {
-    const end = hits[0]!.start
-    hits.unshift({ kind: 'product', value: text.slice(0, end), start: 0, end, review: false })
-  } else if (inferred && inferred !== 'address' && !hits.length) {
-    hits.push({ kind: inferred, value: text, start: 0, end: text.length, review: false })
+  // 末尾价格可能与商品或门牌共用检测框。只拆文字，原图仍按实际词框定位。
+  const last = hits.at(-1)
+  let contentEnd = text.length
+  const trailingPrice = last?.kind === 'price' && last.end === text.length
+  if (trailingPrice) {
+    const prefix = text.slice(0, last.start)
+    contentEnd = precedingPrice.exec(prefix)?.index ?? prefix.length
+  }
+  const phones = hits.filter(hit => hit.kind === 'phone')
+  const addressLineEnd = addressValueEnd(text, 0, contentEnd, phones)
+  for (const hit of hits) {
+    if (hit.kind !== 'address') continue
+    hit.review ||= roomAfterPhone(text, hit.end, phones)
+    hit.end = hit.end >= addressLineEnd
+      ? Math.max(hit.start, addressLineEnd)
+      : addressValueEnd(text, hit.start, hit.end, phones)
+    hit.value = text.slice(hit.start, hit.end)
   }
   // 没有“收货地址”标签时，按词框间距先拆开左右栏，再核对行政区、街道和门牌。
   if (!hits.some(hit => hit.kind === 'address')) {
     let start = 0
     for (const [i, span] of spans.entries()) {
+      if (start >= contentEnd) break
       const box = span.word.bbox
       const next = spans[i + 1]?.word.bbox
       if (next && next.x0 - box.x1 <= 3 * (box.y1 - box.y0)) continue
-      const end = span.end
+      const end = addressValueEnd(text, start, Math.min(span.end, contentEnd), phones)
       const segment = text.slice(start, end)
       const value = segment.replace(/^[^\p{Script=Han}\d]+/u, '')
       const from = end - value.length
       if (value.length <= 100 && /^[\p{Script=Han}]{2,16}(?:省|市|区|县|镇)/u.test(value)
         && /(?:路|街|道|巷|弄|村|小区|大厦).{0,16}\d+(?:号|栋|幢|室|座)/u.test(value)
         && !/[:¥*]|快递|物流|已签收|商品|订单/.test(value)
-        && !hits.some(hit => hit.start < end && hit.end > from)) {
+        && !hits.some(hit => hit.kind !== 'phone' && hit.start < end && hit.end > from)) {
         hits.push({ kind: 'address', start: from, end, value, review: false })
       }
-      start = end
+      start = span.end
     }
     hits.sort((a, b) => a.start - b.start)
   }
+  // 门牌比邻近价格更能说明字段用途，不能优先把地址推断为商品。
+  if (inferred === 'product' && contentEnd > 0 && (!hits.length || (hits.length === 1 && trailingPrice))) {
+    hits.unshift({ kind: 'product', value: text.slice(0, contentEnd), start: 0, end: contentEnd, review: false })
+  }
   // 只有行政区、街道和门牌规则均未命中时，才用邻近电话推断的候选。
-  const inferredAddress = inferred === 'address' && !hits.length
-  if (inferredAddress) hits.push({ kind: 'address', value: text, start: 0, end: text.length, review: false })
+  const inferredAddress = inferred === 'address' && addressLineEnd > 0
+    && hits.every(hit => hit.kind === 'phone' && hit.start >= addressLineEnd)
+  if (inferredAddress) {
+    hits.unshift({ kind: 'address', value: text.slice(0, addressLineEnd), start: 0, end: addressLineEnd, review: false })
+  }
   for (const hit of hits) {
     if (hit.kind !== 'product') continue
     hit.value = hit.value.replace(/(?<=[a-z0-9])(?=[a-z0-9])/gi, (_, i) => spaces.has(hit.start + i) ? ' ' : '')
   }
-  return { text, spans, hits, longCode, inferredAddress }
+  return { text, spans, hits, longCode, inferredAddress, addressLineEnd }
 }
 
 type Line = ReturnType<typeof lineOf>
@@ -251,7 +299,7 @@ function recipientBeforePhone(line: Line, previous: Line | undefined) {
     const label = /(?:收货信息|收件信息|收件人|收货人|联系人|姓名)[:>›]?/.exec(prefix)
     const start = label ? label.index + label[0].length : 0
     const name = prefix.slice(start).replace(/[,、，]$/, '')
-    if (!name || name.length > 5 || /电话|联系|手机|客服|热线|商家|快递|订单|编号|备用|商户|配送/.test(name)) continue
+    if (!name || name.length > 5 || phoneTitle.test(name) || /联系|客服|热线|商家|快递|订单|编号|备用|商户|配送/.test(name)) continue
     const end = start + name.length
     if (hits.some(hit => hit.start < end && hit.end > start)) continue
     const parts = spans.filter(s => s.start < end && s.end > start)
@@ -297,16 +345,18 @@ function addressPrefix(next: Line) {
   // 命中位置指向字段值，标签通常更靠前。续行只取两者之前的独立词框。
   const label = next.text.search(addressEnd)
   const end = Math.min(label < 0 ? next.text.length : label, next.hits[0]?.start ?? next.text.length)
+  if (roomAfterPhone(next.text, end, next.hits)) return 'review'
   const text = next.text.slice(0, end)
   if (!text || /快递|物流|订单|商品|备注/.test(text)) return
-  const partial = end < next.text.length
+  // 续行末尾的独立电话号码不影响继续读取下一行楼栋和房号。
+  const partial = end < next.addressLineEnd
   if (!/[省市区县镇村街路巷弄号楼栋幢层室座]|单元|小区|大厦/.test(text)) {
     // 独占一行的 A-306 与电话标签前的 A-306 同样需要核对，不能只遮首行。
     return /\d/.test(text) && /^[A-Za-z\d\p{Dash}]+$/u.test(text) ? 'review' : undefined
   }
   const spans = next.spans.filter(s => s.start < end)
   if (text.length > 60 || /[:¥]/.test(text) || spans.at(-1)?.end !== end) return 'review'
-  return { text, words: spans.map(s => s.word), partial }
+  return { text: text.replace(/[,;、|]+$/, ''), words: spans.map(s => s.word), partial }
 }
 
 export function extractFields(
@@ -331,7 +381,7 @@ export function extractFields(
       let { value, review } = hit
       if (hit.kind === 'address') {
         // 分行保留矩形，避免把短行右侧或两行之间的内容一并遮住。
-        if (hit.end === line.text.length) {
+        if (hit.end === line.addressLineEnd) {
           let previousRow = index
           for (let count = 0; count < 3; count++) {
             const i = adjacentRow(rows, previousRow, 1)
@@ -363,7 +413,7 @@ export function extractFields(
       const id = previous?.id ?? hit.kind + '-' + batch + '-' + (groups.size + 1)
       const occurrences = [...(previous?.occurrences ?? [])]
       const needsTextReview = previous?.needsTextReview || (line.longCode && /1[3-9]\d{9}/.test(hit.value))
-        || line.inferredAddress
+        || (hit.kind === 'address' && line.inferredAddress)
         || parts.some(part => part.some(w => w.uncertain || (hit.kind !== 'address' && w.inferred === hit.kind)
           || (hit.kind === 'address' && w.confidence < 45)))
       for (const part of parts) {

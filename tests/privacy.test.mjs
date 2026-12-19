@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
 import {
-  applyCardPurpose, basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, setFieldVisibility, visibilityOptions,
+  applyCardPurpose, basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, reviewCardFields,
+  setFieldVisibility, visibilityOptions,
 } from '../src/rules/index.ts'
 import { source } from './fixtures.ts'
 
@@ -176,6 +177,55 @@ test('手动修正的号码使用不同横线时仍能按尾号展示，其他�
   data.fields = fields.map(f => f.kind === 'product' ? { ...f, value: '耳机 139–0000–3742' } : f)
   assert.throws(() => rows(data), /REVIEW_FIELD/)
   assert.throws(() => render('product', '耳机 138‑0000‑0268', 'full'), /REVIEW_FIELD/)
+})
+
+test('没有独立价格或电话字段时，识别原文和手动修正都不能绕过卡片复核', () => {
+  for (const [kind, value] of [
+    ['product', '无线耳机 单 价 （ 元 ） ： 6 4 9 . 0 0'],
+    ['product', '无线耳机 售价(元/件)649.00'],
+    ['product', '耳机 RMB 649.00'],
+    ['product', '耳机 649元'],
+    ['address', '杭州市示例路88号138.0000.0268'],
+    ['address', '杭州市示例路88号 １３８／＊＊＊＊／０２６８'],
+    ['address', '杭州市示例路88号138••••0268'],
+    ['address', '杭州市示例路88号 (+86)138·0000·0268'],
+    ['address', '杭州市示例路88号 0571-88881234'],
+  ]) {
+    const data = context([select(kind, 'full')])
+    const original = fields.find(f => f.kind === kind)
+    data.fields = [{ ...original, value }]
+    assert.deepEqual(reviewCardFields(data.fields, data.edits).get(kind), { issue: 'PROTECTED_VALUE' })
+    assert.throws(() => rows(data), /REVIEW_FIELD/, value)
+    data.fields = [original]
+    data.edits = correctField(data, kind, value)
+    data.edits = setFieldVisibility(data, kind, 'full')
+    assert.throws(() => rows(data), /REVIEW_FIELD/, value)
+    if (kind === 'address') {
+      data.edits = setFieldVisibility(data, kind, 'city')
+      assert.equal(rows(data)[0].text, '杭州市')
+    }
+  }
+})
+
+test('金额须由匹配且有效的价格全文单独授权，型号、尺寸和门牌保持原样', () => {
+  const product = '无线耳机 单价（元）：649.00'
+  const data = context([select('product', 'full')])
+  data.fields = fields.map(f => f.kind === 'product' ? { ...f, value: product } : f)
+  for (const visibility of ['hidden', 'price_range', 'price_band', 'full']) {
+    data.edits = setFieldVisibility(data, 'price', visibility)
+    if (visibility === 'full') assert.equal(rows(data)[0].text, product)
+    else assert.throws(() => rows(data), /REVIEW_FIELD/)
+  }
+  data.edits = correctField(data, 'price', '799元')
+  data.edits = setFieldVisibility(data, 'price', 'full')
+  assert.throws(() => rows(data), /REVIEW_FIELD/)
+  for (const value of ['无线耳机 Pro6490 特价版', '3.5mm 耳机', 'iPhone 16']) {
+    assert.equal(render('product', value, 'full'), value)
+  }
+  const address = '杭州市示例路88号138栋2楼0268室'
+  assert.equal(render('address', address, 'full'), address)
+  assert.equal(render('phone', '+86 138.0000.0268', 'last_four'), '*******0268')
+  assert.equal(render('phone', '+86 138.0000.0268', 'last_two'), '*********68')
 })
 
 test('地址不能夹带隐藏商品的原名或修正名，即使商品字段没有加入卡片', () => {

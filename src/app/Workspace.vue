@@ -94,18 +94,28 @@ function changed() {
   emit('change', !editsEqual(state.value.edits, saved))
 }
 
-let manualBeforeCard = new Set<string>()
+let manuallyHidden = new Set<string>()
+
+// 切换前读取最终快照，以便尊重撤销。未出现在当前推荐中的字段保留原有隐藏决定。
+function rememberCardChoices(edits: Edits) {
+  for (const choice of edits.choices) {
+    if (choice.visibility === 'hidden') manuallyHidden.add(choice.fieldId)
+    else manuallyHidden.delete(choice.fieldId)
+  }
+}
+
 function applyEdits(edits: Edits) {
   // 撤销到起点仍有重做记录，下载后也可能有历史，不能只比较 saved。
   editedInMode = edits.mode === state.value.edits.mode
   if (edits.mode !== state.value.edits.mode) {
     if (edits.mode === 'card') {
-      manualBeforeCard = new Set(state.value.edits.choices
+      manuallyHidden = new Set(state.value.edits.choices
         .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
-      edits = applyCardPurpose({ ...session.editorProps(), edits }, manualBeforeCard)
+      edits = applyCardPurpose({ ...session.editorProps(), edits }, manuallyHidden)
     } else {
+      rememberCardChoices(state.value.edits)
       // 从信息卡返回时默认遮挡全部可定位项，下次切换用途仍可替换这些默认值。
-      automatic = new Set(edits.choices.filter(c => !manualBeforeCard.has(c.fieldId) && c.correctedValue === undefined))
+      automatic = new Set(edits.choices.filter(c => !manuallyHidden.has(c.fieldId) && c.correctedValue === undefined))
     }
   }
   session.update(edits)
@@ -165,9 +175,9 @@ function changePurpose(purpose: Purpose) {
     const choices = edits.choices.filter(choice => !automatic.has(choice) &&
       (choice.visibility === 'hidden' || choice.correctedValue !== undefined))
     session.update({ ...edits, choices })
-  }
+  } else rememberCardChoices(edits)
   session.changePurpose(purpose)
-  if (edits.mode === 'card') session.update(applyCardPurpose(session.editorProps(), manualBeforeCard))
+  if (edits.mode === 'card') session.update(applyCardPurpose(session.editorProps(), manuallyHidden))
   else applyOriginalSuggestions()
   editedInMode = false
   changed()

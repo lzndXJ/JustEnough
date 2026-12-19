@@ -2,6 +2,8 @@ import areas from '@province-city-china/area'
 import cities from '@province-city-china/city'
 import provinces from '@province-city-china/province'
 import type { FieldKind, Mode, Visibility } from '../contracts/index.ts'
+import { completePhone } from '../phone.ts'
+import { priceValuePattern } from '../priceLabels.ts'
 
 const partial: Partial<Record<FieldKind, readonly [Visibility, Visibility]>> = {
   recipient: ['masked_name', 'name_edges'],
@@ -85,9 +87,8 @@ export function displayText(kind: FieldKind, raw: string, visibility: Visibility
     }
     case 'last_two':
     case 'last_four': {
-      const number = value.replace(/\p{Dash}/gu, '-').replace(/^(?:\(\+?86\)|\+?86)-?/, '')
-      if (/^1[3-9]\d-?(?:\d{4}|\*{2,6})-?\d{4}$/.test(number)) {
-        return visibility === 'last_two' ? '*********' + number.slice(-2) : '*******' + number.slice(-4)
+      if (completePhone.test(value)) {
+        return visibility === 'last_two' ? '*********' + value.slice(-2) : '*******' + value.slice(-4)
       }
       break
     }
@@ -111,7 +112,7 @@ export function displayText(kind: FieldKind, raw: string, visibility: Visibility
     }
     case 'price_band':
     case 'price_range': {
-      const amount = /^(?:-?(?:¥|CNY|人民币))?(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?元?$/i.exec(value)
+      const amount = priceValuePattern.exec(value)
       if (!amount) break
       const [low, high] = priceBounds(Number(amount[1]!.replaceAll(',', '')), visibility === 'price_band')
       return (value.startsWith('-') ? '减免 ' : '') + '约 ' + low + '–' + high + ' 元'

@@ -1,5 +1,6 @@
 import type { CardRow, EditContext, Edits, Field, FieldChoice, FieldKind, Visibility } from '../contracts/index.ts'
-import { currency, priceLabel } from '../priceLabels.ts'
+import { currency, priceHeading, priceValue } from '../priceLabels.ts'
+import { landline, mobileNumber } from '../phone.ts'
 import { fieldTitle } from '../fieldLabels.ts'
 import { getFieldMasks, overlaps } from './positions.ts'
 import { displayText } from './visibility.ts'
@@ -17,13 +18,17 @@ function comparable(value: string) {
     .replace(/[()\p{Dash}]/gu, '')
 }
 
-const pricePrefix = new RegExp(`(?:${priceLabel.source}|金额|总额|${currency.source}):?$`, 'i')
+const pricePrefix = new RegExp(`(?:${priceHeading.source}|${currency.source}):?[+-]?$`, 'i')
+
+// 只把合法的千分位并入数字，避免「649.00，1件」被误读成 649.001。
+const numberPart = /\d+(?:,\d{3}(?!\d))*(?:\.\d+)?/
+const numberRun = new RegExp(`${numberPart.source}(?: ${numberPart.source})*`, 'g')
 
 // 默认只检查金额字段、金额标签或货币单位标记的数字。局部框另结合位置核对无标签数字。
 function amountsIn(text: string, kind: FieldKind, includeBare = false) {
   const value = text.normalize('NFKC').replace(/\s+/g, ' ').replace(/ ?([.,]) ?/g, '$1')
   const amounts = new Set<number>()
-  for (const match of value.matchAll(/\d+(?:[ .,]\d+)*/g)) {
+  for (const match of value.matchAll(numberRun)) {
     const before = value.slice(0, match.index).replace(/\s/g, '')
     const labeled = kind === 'price' || pricePrefix.test(before)
     const yuan = /^ ?元/.test(value.slice(match.index + match[0].length))
@@ -67,9 +72,9 @@ function protectedValues(field: Field, choice: FieldChoice | undefined, allowed:
     if (field.kind === 'recipient' && raw.includes('*')) keys.push(comparable(raw))
     if (field.kind === 'phone') key = key.replace(/^86(?=1\d{10}$)/, '')
     if (field.kind === 'price') {
-      const amount = /^(?:¥|cny|人民币)?(\d+(?:\.\d+)?)元?$/.exec(comparable(raw).replaceAll(',', ''))
-      if (amount) {
-        keys.push(Number(amount[1]))
+      const amount = priceValue(raw)
+      if (amount !== undefined) {
+        keys.push(amount)
         continue
       }
     }
@@ -131,14 +136,19 @@ function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
   const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
   if (result.issue) return { issue: result.issue }
   const { text } = result
-  if ((field.kind === 'product' || field.kind === 'other') &&
-    (/1[3-9]\d{9}/.test(compact(text)) || /1[3-9]\d\*{2,6}\d{4}/.test(comparable(text)))) {
-    return { issue: 'PROTECTED_VALUE' }
+  if (field.kind === 'product' || field.kind === 'other' || field.kind === 'address') {
+    // 不能依赖 OCR 一定生成独立号码字段。保留星号，兼顾被部分打码的号码。
+    const masked = text.normalize('NFKC').replace(/[•●·]{2,6}/g, '****')
+      .replace(/[\s\p{P}\p{S}]/gu, c => c === '*' ? c : '')
+    const plain = compact(text)
+    if (mobileNumber.test(masked) || mobileNumber.test(plain) || (field.kind === 'address' && landline.test(plain))) {
+      return { issue: 'PROTECTED_VALUE' }
+    }
   }
   return { row: { label: fieldTitle(field, labels[field.kind]), text, corrected } }
 }
 
-// 裁剪可能去掉价格标签。位置重叠或无法确定两者分离时也要核对无标签数字。
+// 商品与金额可能共用词框，局部裁剪也可能去掉价格标签。位置重叠或不明时核对无标签数字。
 function sharesPriceArea(field: Field, price: Field) {
   return field.occurrences.some(({ rect }) => price.occurrences.some(other =>
     !rect || !other.rect || overlaps(rect, other.rect)))
@@ -151,9 +161,10 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
     normalized: string
     compact: string
     amounts: Set<number> | undefined
-    localAmounts: Set<number> | undefined
+    bareAmounts: Set<number> | undefined
   }>()
   const restricted: { field: Field; keys: (string | number)[] }[] = []
+  const publishedPrices = new Set<number>()
   for (const field of fields) {
     const choice = choices.get(field.id)
     const review = choice && choice.visibility !== 'hidden' ? checkRow(field, choice, edits) : undefined
@@ -163,14 +174,31 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
     if (!allowed) continue
 
     const { text } = review.row
+    if (field.kind === 'price' && choice?.visibility === 'full') {
+      const price = priceValue(text)
+      if (price !== undefined) publishedPrices.add(price)
+    }
+    const checkBare = field.kind === 'product' || field.sourceMaskId || field.occurrences.some(o => o.sourceMaskId)
     candidates.set(field.id, {
       field, normalized: comparable(text), compact: compact(text),
       // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
       amounts: choice?.visibility === 'full' ? amountsIn(text, field.kind) : undefined,
-      localAmounts: field.sourceMaskId && field.kind !== 'price' && choice?.visibility === 'full'
+      bareAmounts: checkBare && field.kind !== 'price' && choice?.visibility === 'full'
         ? amountsIn(text, field.kind, true)
         : undefined,
     })
+  }
+
+  function block(id: string, field: Field) {
+    reviews.set(id, { issue: 'PROTECTED_VALUE' })
+    candidates.delete(id)
+    restricted.push({ field, keys: protectedValues(field, choices.get(id), false) })
+  }
+
+  // 商品名里的明确金额需要独立且匹配的全文许可。漏识别、只选区间或仅核对商品名都不算授权。
+  for (const [id, candidate] of candidates) {
+    if (candidate.field.kind !== 'product' || !candidate.amounts) continue
+    if ([...candidate.amounts].some(amount => !publishedPrices.has(amount))) block(id, candidate.field)
   }
 
   // 某行被拦截后，其原有许可也失效。把新增的受保护内容加入队列，每行最多撤权一次。
@@ -179,11 +207,9 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
     for (const [other, candidate] of candidates) {
       if (other === field.id || !keys.some(key => typeof key === 'number'
         ? candidate.amounts?.has(key)
-          || (candidate.localAmounts?.has(key) && sharesPriceArea(candidate.field, field))
+          || (candidate.bareAmounts?.has(key) && sharesPriceArea(candidate.field, field))
         : candidate.normalized.includes(key) || candidate.compact.includes(key))) continue
-      reviews.set(other, { issue: 'PROTECTED_VALUE' })
-      candidates.delete(other)
-      restricted.push({ field: candidate.field, keys: protectedValues(candidate.field, choices.get(other), false) })
+      block(other, candidate.field)
     }
   }
   return reviews
