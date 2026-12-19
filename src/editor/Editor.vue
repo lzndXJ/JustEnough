@@ -246,7 +246,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
                 @click="maskDisplay = 'outline'">中空线框</button>
             </div>
           </div>
-          <div v-if="maskOcr?.pending || maskExtractedFields.length || maskOcr?.ignoredImages" class="mask-ocr-card" role="status">
+          <div v-if="maskOcr?.pending || maskExtractedFields.length || maskOcr?.matchedExisting || maskOcr?.ignoredImages" class="mask-ocr-card" role="status">
             <div v-if="maskOcr?.pending" class="mask-ocr-head">
               <LoaderCircle class="spin" /><span>正在识别遮挡区文字…</span>
             </div>
@@ -261,6 +261,10 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
                 </li>
               </ul>
             </template>
+            <div v-else-if="maskOcr?.matchedExisting" class="mask-ocr-head">
+              <span>遮挡区文字已关联现有字段</span>
+              <button type="button" class="mask-ocr-link" :disabled="busy" @click="switchMode">查看信息卡</button>
+            </div>
             <div v-else class="mask-ocr-head muted">
               <span>遮挡区为图片，暂不做后续处理</span>
             </div>
@@ -307,6 +311,10 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
           <p v-if="maskOcr?.pending" class="manual-ocr"><LoaderCircle class="spin" />正在识别遮挡区文字…</p>
           <p v-else-if="maskExtractedFields.length" class="manual-ocr">
             已识别 {{ maskExtractedFields.length }} 项遮挡文字
+            <button type="button" class="mask-ocr-link" :disabled="busy" @click="switchMode">查看信息卡</button>
+          </p>
+          <p v-else-if="maskOcr?.matchedExisting" class="manual-ocr">
+            遮挡区文字已关联现有字段
             <button type="button" class="mask-ocr-link" :disabled="busy" @click="switchMode">查看信息卡</button>
           </p>
           <p v-else-if="maskOcr?.ignoredImages">遮挡区为图片，暂不做后续处理</p>

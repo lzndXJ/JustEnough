@@ -312,4 +312,41 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await button('撤销').isDisabled())
     assert.ok(await button('重做').isDisabled())
   })
+
+  for (const embedded of [false, true]) {
+    const entry = embedded ? '售后确认' : '独立下载'
+    await t.test(entry + '：画框后立即预览，局部 OCR 返回新字段时自动关闭旧预览并引导重新预览', async t => {
+      const page = await open(t, false, embedded)
+      page.setDefaultTimeout(20000)
+
+      // 在示例订单底部「下单时间」行拖画一个手动遮挡框，立即触发预览（早于 250ms 防抖 + OCR 完成）
+      const pic = await page.locator('.picture').boundingBox()
+      assert.ok(pic)
+      await page.mouse.move(pic.x + pic.width * 0.08, pic.y + pic.height * 0.87)
+      await page.mouse.down()
+      await page.mouse.move(pic.x + pic.width * 0.62, pic.y + pic.height * 0.94, { steps: 3 })
+      await page.mouse.up()
+
+      await page.getByRole('button', { name: '预览处理结果' }).click()
+      const copy = page.getByAltText('即将交付的处理副本')
+      await copy.waitFor()
+
+      // 局部 OCR 返回新字段后，旧预览弹窗必须自动关闭并显示重新预览提示
+      await page.getByText('遮挡区识别结果已更新，请核对后重新预览。').waitFor()
+      assert.equal(await copy.count(), 0)
+
+      // 重新预览后，可正常发起下载或确认加入售后附件
+      await page.getByRole('button', { name: '预览处理结果' }).click()
+      await copy.waitFor()
+      if (embedded) {
+        await page.getByRole('button', { name: '确认并添加凭证' }).click()
+        await page.getByText('JustEnough.png').waitFor()
+      } else {
+        const downloadPromise = page.waitForEvent('download')
+        await page.getByRole('button', { name: '确认并下载' }).click()
+        const file = await downloadPromise
+        assert.equal(file.suggestedFilename(), 'JustEnough.png')
+      }
+    })
+  }
 })

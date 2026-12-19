@@ -15,8 +15,8 @@ export interface Services {
   /** 用于手动遮挡区局部 OCR 识别；未单独指定时回落到 recognizer.recognizeRegion。 */
   readonly regionRecognizer?: Pick<Recognizer, 'recognizeRegion'>
   readonly renderAndVerify: RenderAndVerify
-  /** 后台异步状态更新回调（如遮挡区局部 OCR 完成）。 */
-  readonly onAsyncUpdate?: () => void
+  /** 后台异步状态更新回调（如遮挡区局部 OCR 完成）；invalidated 为 true 时表示当前预览已失效。 */
+  readonly onAsyncUpdate?: (event: { readonly invalidated: boolean }) => void
 }
 
 function rectKey(rect: Rect): string {
@@ -31,14 +31,11 @@ function isUserManualMask(mask: MaskRegion): boolean {
   return !mask.id.startsWith('spot:')
 }
 
-/** 判断局部识别字段是否已与整图字段重复，避免在信息卡中产生重复行。 */
-function duplicatesBaseField(candidate: Field, baseFields: readonly Field[], region: Rect): boolean {
-  const target = normalizeText(candidate.value)
-  return baseFields.some(base => {
-    if (base.kind !== candidate.kind) return false
-    if (normalizeText(base.value) !== target) return false
-    return base.occurrences.some(occ => occ.rect !== null && rectsOverlap(occ.rect, region))
-  })
+/** 仅允许对同类型、同规范文本且坐标重叠的整图字段建立来源框关联。 */
+function isMatchingBaseField(candidate: Field, base: Field, region: Rect): boolean {
+  if (base.kind !== candidate.kind) return false
+  if (normalizeText(base.value) !== normalizeText(candidate.value)) return false
+  return base.occurrences.some(occ => occ.rect !== null && rectsOverlap(occ.rect, region))
 }
 
 /** A 的页面和嵌入弹窗共用此会话。每次选图新建，退出时 close。 */
@@ -53,6 +50,7 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
   const maskFields = new Map<string, readonly Field[]>()
   const maskSignatures = new Map<string, string>()
   const maskTasks = new Map<string, AbortController>()
+  const maskMatchedBase = new Set<string>()
   const ignoredImageMasks = new Set<string>()
   let cachedFields: readonly Field[] = []
   let fieldsDirty = false
@@ -84,21 +82,80 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     return {
       pending: maskTasks.size,
       extracted,
+      matchedExisting: maskMatchedBase.size,
       ignoredImages: ignoredImageMasks.size,
     }
   }
 
-  /** 清理 edits 中已不存在于当前字段集合的过期 choices 与 cardOrder。 */
-  function pruneStaleMaskChoices(removedIds: ReadonlySet<string>) {
-    if (!removedIds.size) return
-    const nextChoices = edits.choices.filter(c => !removedIds.has(c.fieldId))
-    const nextOrder = edits.cardOrder.filter(id => !removedIds.has(id))
-    const nextRejected = edits.rejectedSuggestionIds.filter(id => !removedIds.has(id))
-    if (nextChoices.length === edits.choices.length
-      && nextOrder.length === edits.cardOrder.length
-      && nextRejected.length === edits.rejectedSuggestionIds.length) return
-    edits = {
-      ...edits,
+  /** 将局部识别命中的整图字段出现位置关联到来源手动框，仅在尚未被其他框占有时绑定。 */
+  function linkExtractedAgainstBase(maskId: string, region: Rect, extracted: readonly Field[]) {
+    const unique: Field[] = []
+    let matchedAny = false
+    let nextBase: Field[] | undefined
+
+    for (const candidate of extracted) {
+      const targetList = nextBase ?? baseFields
+      const baseIndex = targetList.findIndex(base => isMatchingBaseField(candidate, base, region))
+      if (baseIndex === -1) {
+        unique.push(candidate)
+        continue
+      }
+      matchedAny = true
+      const base = targetList[baseIndex]!
+      let occUpdated = false
+      const nextOccurrences = base.occurrences.map(occ => {
+        if (!occ.rect || occ.sourceMaskId !== undefined || !rectsOverlap(occ.rect, region)) return occ
+        occUpdated = true
+        return { ...occ, sourceMaskId: maskId }
+      })
+      if (occUpdated) {
+        if (!nextBase) nextBase = [...baseFields]
+        nextBase[baseIndex] = { ...base, occurrences: nextOccurrences }
+      }
+    }
+
+    const linkedChanged = nextBase !== undefined
+    if (nextBase) {
+      baseFields = nextBase
+      fieldsDirty = true
+    }
+    return { unique, matchedAny, linkedChanged }
+  }
+
+  /** 解除整图字段中指向指定已删除/已修改手动框的来源关联。 */
+  function unlinkMaskFromBase(maskId: string): boolean {
+    let changed = false
+    const nextBase = baseFields.map(field => {
+      if (!field.occurrences.some(occ => occ.sourceMaskId === maskId)) return field
+      changed = true
+      return {
+        ...field,
+        occurrences: field.occurrences.map(occ => {
+          if (occ.sourceMaskId !== maskId) return occ
+          const { sourceMaskId: _, ...rest } = occ
+          return rest
+        }),
+      }
+    })
+    if (changed) {
+      baseFields = nextBase
+      fieldsDirty = true
+    }
+    return changed
+  }
+
+  /** 清理 edits 中已不存在于当前字段集合的局部 OCR 字段引用，保留所有手动遮挡框与其他字段选择。 */
+  function sanitizeStaleMaskRefs(target: Edits): Edits {
+    const liveIds = new Set(currentFields().map(f => f.id))
+    const isStaleMaskField = (id: string) => id.startsWith('mask-ocr-') && !liveIds.has(id)
+    const nextChoices = target.choices.filter(c => !isStaleMaskField(c.fieldId))
+    const nextOrder = target.cardOrder.filter(id => !isStaleMaskField(id))
+    const nextRejected = target.rejectedSuggestionIds.filter(id => !isStaleMaskField(id))
+    if (nextChoices.length === target.choices.length
+      && nextOrder.length === target.cardOrder.length
+      && nextRejected.length === target.rejectedSuggestionIds.length) return target
+    return {
+      ...target,
       choices: nextChoices,
       cardOrder: nextOrder,
       rejectedSuggestionIds: nextRejected,
@@ -109,12 +166,13 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     maskTasks.get(maskId)?.abort()
     maskTasks.delete(maskId)
     maskSignatures.delete(maskId)
+    maskMatchedBase.delete(maskId)
     ignoredImageMasks.delete(maskId)
+    unlinkMaskFromBase(maskId)
     const prev = maskFields.get(maskId)
     if (prev?.length) {
       maskFields.delete(maskId)
       fieldsDirty = true
-      pruneStaleMaskChoices(new Set(prev.map(f => f.id)))
     }
   }
 
@@ -123,7 +181,13 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     const manualMasks = nextMasks.filter(isUserManualMask)
     const activeIds = new Set(manualMasks.map(m => m.id))
 
-    for (const id of [...maskSignatures.keys(), ...maskFields.keys(), ...maskTasks.keys(), ...ignoredImageMasks]) {
+    for (const id of [
+      ...maskSignatures.keys(),
+      ...maskFields.keys(),
+      ...maskTasks.keys(),
+      ...maskMatchedBase,
+      ...ignoredImageMasks,
+    ]) {
       if (!activeIds.has(id)) clearMaskResult(id)
     }
 
@@ -145,24 +209,36 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
         .then(extracted => {
           if (closed || controller.signal.aborted || maskSignatures.get(mask.id) !== signature) return
           maskTasks.delete(mask.id)
-          const unique = extracted.filter(f => !duplicatesBaseField(f, baseFields, maskRect))
+          const { unique, matchedAny, linkedChanged } = linkExtractedAgainstBase(mask.id, maskRect, extracted)
+          let invalidated = linkedChanged
+
           if (unique.length) {
             maskFields.set(mask.id, unique)
-            ignoredImageMasks.delete(mask.id)
             fieldsDirty = true
-            output.invalidate()
+            invalidated = true
+          } else {
+            maskFields.delete(mask.id)
+          }
+
+          if (matchedAny) {
+            maskMatchedBase.add(mask.id)
+            ignoredImageMasks.delete(mask.id)
+          } else if (unique.length) {
+            maskMatchedBase.delete(mask.id)
+            ignoredImageMasks.delete(mask.id)
           } else {
             // 未识别出有效文字（纯图片/非文字区域），不做后续处理。
-            maskFields.delete(mask.id)
+            maskMatchedBase.delete(mask.id)
             ignoredImageMasks.add(mask.id)
-            fieldsDirty = true
           }
-          services.onAsyncUpdate?.()
+
+          if (invalidated) output.invalidate()
+          services.onAsyncUpdate?.({ invalidated })
         })
         .catch(() => {
           if (closed || controller.signal.aborted) return
           if (maskTasks.get(mask.id) === controller) maskTasks.delete(mask.id)
-          services.onAsyncUpdate?.()
+          services.onAsyncUpdate?.({ invalidated: false })
         })
     }
   }
@@ -183,8 +259,9 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
   function update(next: Edits) {
     ensureOpen()
     output.invalidate()
-    edits = next
     syncMaskOcr(next.masks)
+    // 防止撤销删框等操作恢复已失效的局部 OCR 字段选择，同时完整保留手动遮挡框。
+    edits = sanitizeStaleMaskRefs(next)
   }
 
   function changePurpose(next: Purpose) {
@@ -228,19 +305,20 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
         edits = { ...edits, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
       }
       baseFields = result
-      // 整图识别到达后，清理与新整图字段重复的局部提取项。
-      for (const [maskId, extracted] of maskFields.entries()) {
+      // 整图识别到达后，将此前已完成的局部识别字段重新与新整图字段对齐去重并关联来源框。
+      for (const [maskId, extracted] of [...maskFields.entries()]) {
         const mask = edits.masks.find(m => m.id === maskId)
         if (!mask) continue
-        const filtered = extracted.filter(f => !duplicatesBaseField(f, baseFields, mask))
-        if (filtered.length !== extracted.length) {
-          const removed = new Set(extracted.filter(f => !filtered.includes(f)).map(f => f.id))
-          if (filtered.length) maskFields.set(maskId, filtered)
-          else maskFields.delete(maskId)
-          pruneStaleMaskChoices(removed)
+        const { unique, matchedAny } = linkExtractedAgainstBase(maskId, mask, extracted)
+        if (unique.length) maskFields.set(maskId, unique)
+        else maskFields.delete(maskId)
+        if (matchedAny) {
+          maskMatchedBase.add(maskId)
+          ignoredImageMasks.delete(maskId)
         }
       }
       fieldsDirty = true
+      edits = sanitizeStaleMaskRefs(edits)
       recognition = 'ready'
       // 新证据可能使卡片的字段需要重新核对，不能覆盖用户的编辑。
       output.invalidate()
@@ -273,6 +351,7 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     maskTasks.clear()
     maskFields.clear()
     maskSignatures.clear()
+    maskMatchedBase.clear()
     ignoredImageMasks.clear()
     baseFields = []
     cachedFields = []

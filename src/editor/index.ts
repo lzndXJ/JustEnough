@@ -6,6 +6,7 @@ export { default as Editor } from './Editor.vue'
 export interface MaskOcrStatus {
   readonly pending: number
   readonly extracted: number
+  readonly matchedExisting: number
   readonly ignoredImages: number
 }
 

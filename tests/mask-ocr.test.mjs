@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSession } from '../src/app/index.ts'
 import { extractRegionFields } from '../src/ocr/index.ts'
-import { basicRules, changeMode, setFieldVisibility } from '../src/rules/index.ts'
+import { basicRules, changeMode, correctField, setFieldVisibility } from '../src/rules/index.ts'
 import { source } from './fixtures.ts'
 
 function word(text, x0 = 20, y0 = 20, width = 120, confidence = 92) {
@@ -116,4 +116,190 @@ test('会话遮挡区联动：文字遮挡框自动建立信息卡字段且自�
   assert.equal(afterDelete.fields.length, 0)
   assert.equal(afterDelete.edits.choices.length, 0)
   assert.equal(afterDelete.maskOcr?.extracted, 0)
+})
+
+test('回归 P1-1：局部地址保留低置信度词框证据，未核对前不得直接展示全文，并透传 labels 与 positionOnly', () => {
+  const imageSize = { width: 1000, height: 1000 }
+  const region = { x: 100, y: 200, width: 320, height: 50 }
+  const raster = { width: 352, height: 82 }
+
+  // 逐字词框「测试市示例路88号」，第一个「8」置信度为 5，其余为 95
+  const chars = [
+    ['测', 95], ['试', 95], ['市', 95], ['示', 95], ['例', 95], ['路', 95],
+    ['8', 5], ['8', 95], ['号', 95],
+  ]
+  const line = chars.map(([ch, conf], i) => word(ch, 24 + i * 24, 24, 22, conf))
+  const [addr] = extractRegionFields([line], raster, region, imageSize, 'manual-addr', 16)
+  assert.ok(addr)
+  assert.equal(addr.kind, 'address')
+  assert.equal(addr.value, '测试市示例路88号')
+  assert.equal(addr.needsTextReview, true)
+  assert.ok(addr.occurrences[0].rect)
+
+  // 未经核对直接授权全文须被拦截
+  const ctx = {
+    purpose: 'public_post',
+    fields: [addr],
+    edits: {
+      mode: 'card',
+      masks: [{ id: 'manual-addr', ...region }],
+      choices: [{ fieldId: addr.id, visibility: 'full' }],
+      cardOrder: [],
+      rejectedSuggestionIds: [],
+    },
+  }
+  assert.throws(() => basicRules.resolve(ctx), /REVIEW_FIELD/)
+
+  // 明确核对后才允许展示全文
+  const reviewed = correctField(ctx, addr.id, '测试市示例路88号')
+  const authorized = setFieldVisibility({ ...ctx, edits: reviewed }, addr.id, 'full')
+  const resolved = basicRules.resolve({ ...ctx, edits: authorized })
+  assert.equal(resolved.mode, 'card')
+  assert.equal(resolved.rows[0].text, '测试市示例路88号')
+
+  // 同时验证透传标准 labels 属性（如实付金额）
+  const [priceField] = extractRegionFields(
+    [[word('实付', 24, 24, 50, 95), word('¥649.00', 80, 24, 90, 95)]],
+    raster, region, imageSize, 'manual-price', 16,
+  )
+  assert.equal(priceField.kind, 'price')
+  assert.deepEqual(priceField.labels, ['实付'])
+})
+
+test('回归 P1-2：整图与局部命中同一手机号时关联来源框且不误报为图片，覆盖两种返回顺序', async () => {
+  const phoneRect = { x: 100, y: 120, width: 180, height: 32 }
+  const manualMask = { id: 'manual-1', x: 96, y: 116, width: 188, height: 40 }
+
+  for (const order of ['base-first', 'region-first']) {
+    let resolveBase
+    let resolveRegion
+    const basePromise = new Promise(r => { resolveBase = r })
+    const regionPromise = new Promise(r => { resolveRegion = r })
+
+    const rendered = []
+    const session = createSession(source, 'public_post', {
+      rules: basicRules,
+      async renderAndVerify(input) {
+        rendered.push(input)
+        return new File(['ok'], 'card.png', { type: 'image/png' })
+      },
+      recognizer: { recognize: () => basePromise },
+      regionRecognizer: { recognizeRegion: () => regionPromise },
+    })
+
+    const recDone = session.recognize()
+    session.update({ ...session.editorProps().edits, masks: [manualMask] })
+
+    const basePhone = {
+      id: 'phone-base',
+      kind: 'phone',
+      value: '13800000268',
+      occurrences: [{ id: 'p-1', rect: phoneRect }],
+    }
+    const regionPhone = {
+      id: 'mask-ocr-manual-1-1',
+      kind: 'phone',
+      value: '13800000268',
+      sourceMaskId: 'manual-1',
+      occurrences: [{ id: 'mp-1', rect: phoneRect, sourceMaskId: 'manual-1' }],
+    }
+
+    if (order === 'base-first') {
+      resolveBase([basePhone])
+      await recDone
+      resolveRegion([regionPhone])
+      await flush()
+    } else {
+      resolveRegion([regionPhone])
+      await flush()
+      resolveBase([basePhone])
+      await recDone
+    }
+
+    const props = session.editorProps()
+    assert.equal(props.fields.length, 1, order + ' 不应重复建卡')
+    assert.equal(props.fields[0].id, 'phone-base', order)
+    assert.equal(props.fields[0].occurrences[0].sourceMaskId, 'manual-1', order + ' 应关联来源框')
+    assert.equal(props.maskOcr?.ignoredImages, 0, order + ' 不得误报为图片')
+    assert.equal(props.maskOcr?.matchedExisting, 1, order)
+
+    // 切换信息卡并授权「仅留后四位」，应成功输出且不被自身来源框拦截
+    session.update(changeMode(props, 'card'))
+    session.update(setFieldVisibility(session.editorProps(), 'phone-base', 'last_four'))
+    await session.preview()
+    assert.deepEqual(rendered.at(-1), {
+      mode: 'card',
+      rows: [{ label: '手机号', text: '*******0268', corrected: false }],
+    })
+
+    // 再新增其他重叠手动框时仍须严格拦截
+    session.update({
+      ...session.editorProps().edits,
+      masks: [manualMask, { id: 'manual-2', x: 110, y: 120, width: 80, height: 30 }],
+    })
+    await flush()
+    await assert.rejects(session.preview(), /REVIEW_FIELD/, order + ' 其他重叠框必须拦截')
+  }
+})
+
+test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后重新识别为空或失败仍可正常预览原图', async () => {
+  for (const mode of ['empty', 'reject']) {
+    let call = 0
+    const events = []
+    const session = createSession(source, 'public_post', {
+      rules: basicRules,
+      async renderAndVerify() {
+        return new File(['ok'], 'out.png', { type: 'image/png' })
+      },
+      regionRecognizer: {
+        async recognizeRegion(_image, rect, maskId) {
+          call++
+          if (call === 1) {
+            return [{
+              id: `mask-ocr-${maskId}-1`,
+              kind: 'other',
+              value: '临时文字内容',
+              sourceMaskId: maskId,
+              occurrences: [{ id: `mask-ocr-${maskId}-1-1`, rect, sourceMaskId: maskId }],
+            }]
+          }
+          if (mode === 'reject') throw new Error('OCR_FAILED')
+          return []
+        },
+      },
+      onAsyncUpdate(event) {
+        events.push(event)
+      },
+    })
+
+    // 1. 新增手动框并等待首次识别出文字 -> invalidated 应为 true
+    const mask = { id: 'manual-1', x: 80, y: 80, width: 180, height: 40 }
+    session.update({ ...session.editorProps().edits, masks: [mask] })
+    await flush()
+    assert.deepEqual(events.at(-1), { invalidated: true })
+    assert.equal(session.editorProps().fields.length, 1)
+
+    // 2. 切到信息卡再回原图，生成含 mask-ocr-manual-1-1 选择的历史快照
+    session.update(changeMode(session.editorProps(), 'card'))
+    session.update(changeMode(session.editorProps(), 'original'))
+    const snapshotBeforeDelete = session.editorProps().edits
+    assert.ok(snapshotBeforeDelete.choices.some(c => c.fieldId === 'mask-ocr-manual-1-1'))
+
+    // 3. 删除手动框
+    session.update({ ...snapshotBeforeDelete, masks: [], choices: [] })
+    await flush()
+    assert.equal(session.editorProps().fields.length, 0)
+
+    // 4. 撤销删框（恢复包含旧 mask-ocr-* choice 的历史快照）
+    session.update(snapshotBeforeDelete)
+    await flush()
+
+    // 此时第二次识别返回空或失败 -> invalidated 应为 false，旧局部字段选择已清理且原图预览正常
+    assert.deepEqual(events.at(-1), { invalidated: false }, mode)
+    const afterUndo = session.editorProps()
+    assert.deepEqual(afterUndo.edits.masks, [mask], mode + ' 应保留手动遮挡框')
+    assert.equal(afterUndo.edits.choices.some(c => c.fieldId.startsWith('mask-ocr-')), false, mode)
+    const preview = await session.preview()
+    assert.ok(preview.file.size > 0, mode + ' 应可正常预览原图')
+  }
 })

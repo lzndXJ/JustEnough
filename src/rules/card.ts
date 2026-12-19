@@ -96,14 +96,26 @@ function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
   const checked = choice.correctedValue !== undefined
   const corrected = checked && choice.correctedValue !== field.value
   const rects = getFieldMasks(field)
-  // 由手动遮挡框 OCR 提取建卡的字段不与自身来源框冲突，但仍受其他手动框保护。
-  const otherMasks = field.sourceMaskId
-    ? edits.masks.filter(mask => mask.id !== field.sourceMaskId)
+  // 收集字段自身及其各处出现已明确关联的来源遮挡框标识，仅排除自身来源框，其余重叠手动框仍须严格拦截。
+  const ownMaskIds = new Set<string>()
+  if (field.sourceMaskId) ownMaskIds.add(field.sourceMaskId)
+  for (const occ of field.occurrences) {
+    if (occ.sourceMaskId) ownMaskIds.add(occ.sourceMaskId)
+  }
+  const otherMasksForMissing = ownMaskIds.size
+    ? edits.masks.filter(mask => !ownMaskIds.has(mask.id))
     : edits.masks
-  // 定位缺失时仅可在无手动框时使用明确修正值。
-  if (!rects && (!checked || otherMasks.length > 0)) return { issue: 'MISSING_POSITION' }
+  // 定位缺失时仅可在无其他手动框时使用明确修正值。
+  if (!rects && (!checked || otherMasksForMissing.length > 0)) return { issue: 'MISSING_POSITION' }
   if (field.needsTextReview && choice.visibility === 'full' && !checked) return { issue: 'TEXT_REVIEW' }
-  if (rects?.some(rect => otherMasks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
+  if (rects) {
+    for (const occ of field.occurrences) {
+      if (!occ.rect) continue
+      const occMaskId = occ.sourceMaskId ?? field.sourceMaskId
+      const hasConflict = edits.masks.some(mask => mask.id !== occMaskId && overlaps(occ.rect!, mask))
+      if (hasConflict) return { issue: 'MANUAL_MASK' }
+    }
+  }
   const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
   if (result.issue) return { issue: result.issue }
   const { text } = result
