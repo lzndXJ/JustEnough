@@ -6,7 +6,7 @@ import type { PreviewGuidance } from '../previewGuidance.ts'
 
 const props = defineProps<{
   file: File
-  mode: 'download' | 'attach' | 'review'
+  mode: 'download' | 'attach'
   guidance?: PreviewGuidance
 }>()
 const emit = defineEmits<{ cancel: []; confirm: []; error: []; locate: [fieldId: string] }>()
@@ -62,14 +62,14 @@ onBeforeUnmount(() => {
 
 <template>
   <dialog class="dialog preview-dialog" ref="dialog" aria-labelledby="preview-title"
-    :aria-describedby="mode === 'review' ? undefined : 'preview-guidance'" @cancel.prevent="emit('cancel')">
+    aria-describedby="preview-guidance" @cancel.prevent="emit('cancel')">
     <div class="dialog-head">
-      <h2 id="preview-title">{{ mode === 'review' ? '查看附件' : '预览处理结果' }}</h2>
-      <button type="button" aria-label="关闭预览" class="icon" :autofocus="mode === 'review'" @click="emit('cancel')"><X /></button>
+      <h2 id="preview-title">预览处理结果</h2>
+      <button type="button" aria-label="关闭预览" class="icon" @click="emit('cancel')"><X /></button>
     </div>
     <div class="preview-stage" ref="stage" role="group" :class="[fit, { zoomed }]"
       :tabindex="zoomed || fit !== 'normal' ? 0 : undefined" aria-label="处理副本" :aria-busy="!dimensions">
-      <img v-if="url" v-show="dimensions" :src="url" :alt="mode === 'review' ? '已添加的售后凭证' : '即将交付的处理副本'"
+      <img v-if="url" v-show="dimensions" :src="url" alt="即将交付的处理副本"
         draggable="false" @load="ready" @error="emit('error')" />
       <span v-if="loading" class="muted" role="status">正在载入副本…</span>
     </div>
@@ -80,33 +80,31 @@ onBeforeUnmount(() => {
         <template v-else><ZoomIn />原始大小</template>
       </button>
     </div>
-    <template v-if="mode !== 'review'">
-      <div v-if="guidance" class="note" id="preview-guidance" role="status"
-        :class="{ caution: guidance.pending.length || guidance.manualNotice || guidance.review.length }">
-        <p v-if="guidance.manualNotice">{{ guidance.manualNotice }}</p>
-        <p v-if="guidance.pending.length" class="pending-fields">
-          <template v-for="(field, index) in guidance.pending" :key="field.id">
-            <span v-if="index">、</span>
-            <button v-if="field.canLocate" type="button" :title="'返回编辑并定位' + field.label"
-              @click="emit('locate', field.id)">{{ field.label }}</button>
-            <span v-else>{{ field.label }}</span>
-          </template>仍可见。
-        </p>
-        <p v-if="guidance.review.length">请手动检查{{ guidance.review.map(field => field.label).join('、') }}。</p>
-        <p v-if="guidance.covered.length">{{ guidance.covered.map(field => field.label).join('、') }}已被其他选框遮挡。</p>
-        <p v-if="kept">已按你的选择保留{{ kept }}。</p>
-        <p v-if="guidance.hint">{{ guidance.hint }}</p>
-        <p v-else-if="!guidance.manualNotice && !guidance.pending.length && !kept && !guidance.review.length && !guidance.covered.length">
-          请确认图片中没有其他需要隐藏的内容。
-        </p>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" class="btn secondary" autofocus @click="emit('cancel')"><ArrowLeft />返回修改</button>
-        <button type="button" class="btn primary" :disabled="!dimensions" @click="emit('confirm')">
-          <template v-if="mode === 'attach'"><Check />确认并添加凭证</template>
-          <template v-else><Download />确认并下载</template>
-        </button>
-      </div>
-    </template>
+    <div v-if="guidance" class="note" id="preview-guidance" role="status"
+      :class="{ caution: guidance.pending.length || guidance.manualNotice || guidance.review.length }">
+      <p v-if="guidance.manualNotice">{{ guidance.manualNotice }}</p>
+      <p v-if="guidance.pending.length" class="pending-fields">
+        <template v-for="(field, index) in guidance.pending" :key="field.id">
+          <span v-if="index">、</span>
+          <button v-if="field.canLocate" type="button" :title="'返回编辑并定位' + field.label"
+            @click="emit('locate', field.id)">{{ field.label }}</button>
+          <span v-else>{{ field.label }}</span>
+        </template>仍可见。
+      </p>
+      <p v-if="guidance.review.length">请手动检查{{ guidance.review.map(field => field.label).join('、') }}。</p>
+      <p v-if="guidance.covered.length">{{ guidance.covered.map(field => field.label).join('、') }}已被其他选框遮挡。</p>
+      <p v-if="kept">已按你的选择保留{{ kept }}。</p>
+      <p v-if="guidance.hint">{{ guidance.hint }}</p>
+      <p v-else-if="!guidance.manualNotice && !guidance.pending.length && !kept && !guidance.review.length && !guidance.covered.length">
+        请确认图片中没有其他需要隐藏的内容。
+      </p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn secondary" autofocus @click="emit('cancel')"><ArrowLeft />返回修改</button>
+      <button type="button" class="btn primary" :disabled="!dimensions" @click="emit('confirm')">
+        <template v-if="mode === 'attach'"><Check />确认并添加凭证</template>
+        <template v-else><Download />确认并下载</template>
+      </button>
+    </div>
   </dialog>
 </template>

@@ -31,11 +31,11 @@ describe('浏览器编辑器交互回归', {
     await Promise.all([browser?.close(), server?.close()])
   })
 
-  async function openPage(t, path = '/', enterSample = path === '/') {
+  async function openPage(t, enterSample = true) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     t.after(() => page.close())
     page.setDefaultTimeout(15_000)
-    await page.goto(new URL(path, server.resolvedUrls.local[0]).href)
+    await page.goto(server.resolvedUrls.local[0])
     if (enterSample) {
       await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
       await page.locator('[data-purpose-option="public_post"]').click()
@@ -164,9 +164,8 @@ describe('浏览器编辑器交互回归', {
     assert.deepEqual(await mask.boundingBox(), initial)
   })
 
-  test('独立页与售后弹窗画完框后立即按 Ctrl/Cmd+Z 可撤销、重做可恢复，编辑输入框时仅影响文本', async t => {
-    // 1. 独立页验证画完框不点其他控件直接快捷键撤销与重做
-    const page = await openPage(t, '/')
+  test('画完框后立即按 Ctrl/Cmd+Z 可撤销、重做可恢复，编辑输入框时仅影响文本', async t => {
+    const page = await openPage(t)
     const picture = page.locator('.picture')
     await page.locator('.picture .mask').first().waitFor()
     const box = await picture.boundingBox()
@@ -200,41 +199,20 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await mask.count(), 1, '取消选中后不能误删已失焦的遮挡框')
     assert.equal(await mask.getAttribute('aria-pressed'), 'false')
 
-    // 2. 模拟售后弹窗验证画完框立即快捷键撤销/重做，以及输入框焦点互不干扰
-    const servicePage = await openPage(t, '/demo/after-sales')
-    await servicePage.getByRole('button', { name: '使用示例订单', exact: true }).click()
-    const dialogPicture = servicePage.locator('dialog.embedded .picture')
-    await dialogPicture.locator('.mask').first().waitFor()
-    const dlgBox = await dialogPicture.boundingBox()
-    assert.ok(dlgBox)
-
-    await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.2, dlgBox.y + dlgBox.height * 0.2)
-    await servicePage.mouse.down()
-    await servicePage.mouse.move(dlgBox.x + dlgBox.width * 0.5, dlgBox.y + dlgBox.height * 0.38, { steps: 5 })
-    await servicePage.mouse.up()
-
-    const dlgMask = servicePage.locator('dialog.embedded [data-area-id="manual-1"]')
-    await dlgMask.waitFor({ state: 'visible' })
-
-    await servicePage.keyboard.press('Control+z')
-    assert.equal(await dlgMask.count(), 0)
-    await servicePage.keyboard.press('Control+y')
-    await dlgMask.waitFor({ state: 'visible' })
-
     // 在文本输入框聚焦时按 Ctrl+Z 只影响输入框自身，不撤销编辑器内的遮挡框
-    await servicePage.evaluate(() => {
+    await page.evaluate(() => {
       const input = document.createElement('input')
       input.id = 'temp-focus-input'
-      document.querySelector('dialog.embedded')?.appendChild(input)
+      document.querySelector('.workspace')?.appendChild(input)
       input.focus()
     })
-    await servicePage.keyboard.type('测试文字')
-    await servicePage.keyboard.press('Control+z')
-    assert.equal(await dlgMask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
+    await page.keyboard.type('测试文字')
+    await page.keyboard.press('Control+z')
+    assert.equal(await mask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
   })
 
   test('模型缺失时回退，超时直接退出，识别取消时释放迟到的位图', async t => {
-    const page = await openPage(t, '/', false)
+    const page = await openPage(t, false)
     await page.route('**/ocr-runtime/*.tar', route => route.fulfill({ status: 404 }))
     const result = await page.evaluate(async () => {
       const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
@@ -266,7 +244,7 @@ describe('浏览器编辑器交互回归', {
   })
 
   test('Paddle 贴边框可重试，退化框被过滤，尺寸不符不启动备用引擎', async t => {
-    const page = await openPage(t, '/', false)
+    const page = await openPage(t, false)
     await page.route('**/ocr-runtime/*.tar', route => route.fulfill({
       status: 200, contentType: 'application/octet-stream', headers: { 'Content-Length': '5' },
     }))
@@ -359,19 +337,18 @@ describe('浏览器编辑器交互回归', {
     await page.locator('.picture:not(.unmeasured)').waitFor()
   }
 
-  for (const entry of ['独立页', '售后', '识别失败']) {
+  for (const entry of ['识别成功', '识别失败']) {
     test(entry + '在整图识别完成前及照片与新字段重叠时阻止交付', async t => {
-      const embedded = entry === '售后'
-      const page = await openPage(t, embedded ? '/demo/after-sales' : '/')
+      const page = await openPage(t)
       const button = name => page.getByRole('button', { name, exact: true })
-      if (!embedded) await page.locator('.field-row').first().waitFor()
+      await page.locator('.field-row').first().waitFor()
       await delayRecognition(page)
       await page.locator('.canvas-area').press('Enter')
       await page.waitForFunction(() => !!window.localRect)
       await button('信息卡').click()
       await button('进入信息卡').click()
       await page.locator('[data-card-field-id^="mask-ocr-"] input').first().check()
-      const action = button(embedded ? '确认并添加凭证' : '确认并下载')
+      const action = button('确认并下载')
       await action.waitFor()
       await button('添加照片').click()
       const box = await cropBounds(page)
@@ -572,7 +549,7 @@ describe('浏览器编辑器交互回归', {
   })
 
   test('原图模式隐藏部分脱敏选项，且对缺坐标字段拦截自动隐藏并支持清除无效选择后手动框预览', async t => {
-    const page = await openPage(t, '/')
+    const page = await openPage(t)
     await page.locator('.picture img').waitFor({ state: 'visible' })
 
     // 1. 展开手机号码抽屉，原图模式仅可选择「隐藏遮挡」或「完整显示」
@@ -691,7 +668,7 @@ describe('浏览器编辑器交互回归', {
   })
 
   test('信息卡中的展示授权切回原图后自动撤回并清空历史，预览 PNG 手机号区域保持全黑；卡片工作台按脱敏文本与明确授权计数', async t => {
-    const page = await openPage(t, '/')
+    const page = await openPage(t)
     await page.locator('.picture img').waitFor({ state: 'visible' })
     const button = (name) => page.getByRole('button', { name, exact: true })
 

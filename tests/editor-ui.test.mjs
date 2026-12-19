@@ -19,16 +19,16 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
   const browser = await chromium.launch({ executablePath })
   t.after(() => browser.close())
 
-  async function open(t, mobile = false, embedded = false) {
+  async function open(t, mobile = false, purpose = 'public_post') {
     const page = await browser.newPage({
       viewport: mobile ? { width: 375, height: 667 } : { width: 1280, height: 720 },
       hasTouch: mobile, isMobile: mobile, reducedMotion: 'reduce',
     })
     t.after(() => page.close())
     page.setDefaultTimeout(15_000)
-    await page.goto(new URL(embedded ? '/demo/after-sales' : '/', server.resolvedUrls.local[0]).href)
+    await page.goto(server.resolvedUrls.local[0])
     await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
-    if (!embedded) await page.locator('[data-purpose-option="public_post"]').click()
+    await page.locator(`[data-purpose-option="${purpose}"]`).click()
     await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).waitFor()
     return page
   }
@@ -51,6 +51,23 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     }, [x, y, width, height])
     assert.ok(black, '预览文件的整个指定区域应为不透明纯黑')
   }
+
+  await t.test('旧链接回到选图页，页头只保留品牌、使用说明和主题开关', async t => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 640 } })
+    t.after(() => page.close())
+    await page.goto(new URL('/demo/after-sales', server.resolvedUrls.local[0]).href)
+    await page.locator('.picker-stage').waitFor()
+    assert.equal(new URL(page.url()).pathname, '/')
+    const header = page.getByRole('banner')
+    assert.equal((await header.innerText()).trim(), 'JustEnough')
+    assert.equal(await header.getByRole('navigation').count(), 0)
+    await header.getByRole('button', { name: '使用说明' }).click()
+    const help = page.getByRole('dialog', { name: '使用说明' })
+    assert.doesNotMatch(await help.innerText(), /售后|添加凭证/)
+    await help.getByRole('button', { name: '关闭说明' }).click()
+    await header.getByRole('button', { name: '切换深色模式' }).click()
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
+  })
 
   await t.test('首页默认进入选图界面，选图后选择四项分享用途模板或自定义命名模板再进入微调编辑', async t => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
@@ -361,10 +378,9 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.deepEqual(await readMark(), outlineMark)
   })
 
-  for (const embedded of [false, true]) {
-    const entry = embedded ? '售后弹窗' : '独立页'
+  for (const [purpose, entry] of [['public_post', '公开晒单'], ['customer_support', '联系客服']]) {
     await t.test(entry + '切换焦点后只操作当前框，聚焦收件人时不误删手机号', async t => {
-      const page = await open(t, false, embedded)
+      const page = await open(t, false, purpose)
       const phone = page.getByRole('button', { name: '选中遮挡框 手机号码' })
       const address = page.getByRole('button', { name: '选中遮挡框 收货地址' })
       await phone.click()
@@ -390,7 +406,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     })
 
     await t.test(entry + '第二指落在画布留白时取消单指移动，保留原遮挡和历史', async t => {
-      const page = await open(t, true, embedded)
+      const page = await open(t, true, purpose)
       const touch = await touchInput(page)
       const phone = page.getByRole('button', { name: '选中遮挡框 手机号码' })
       await phone.tap()
@@ -403,7 +419,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
       assert.ok(second.x < image.x)
       await touch('touchStart', first)
       // 分别覆盖手指刚落下和已经开始拖动的情形。
-      if (!embedded) {
+      if (purpose === 'public_post') {
         first.y += 12
         await touch('touchMove', first)
         await page.locator('.draft').waitFor()
@@ -414,7 +430,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
       await touch('touchEnd')
       assert.ok((await page.locator('.picture').boundingBox()).width > image.width, '双指拉开仍可缩放')
       assert.equal(await phone.getAttribute('style'), initial)
-      assert.equal(await page.locator('.picture .mask').count(), embedded ? 3 : 6)
+      assert.equal(await page.locator('.picture .mask').count(), purpose === 'public_post' ? 6 : 3)
       assert.ok(await page.getByRole('button', { name: '撤销' }).isDisabled())
       await checkMaskedPreview(page, 316, 586, 250, 60)
     })
@@ -588,21 +604,19 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await fieldA.isChecked(), false)
   })
 
-  await t.test('只换用途且遮挡相同时直接离开，有实际改动时仍保护编辑', async t => {
+  await t.test('切换用途后恢复原遮挡可直接重新选图，有实际改动时仍保护编辑', async t => {
     const page = await open(t)
-    const service = page.getByRole('link', { name: '模拟售后' })
+    const reset = page.getByRole('button', { name: '重新选图', exact: true })
     await page.getByRole('radio', { name: '推荐朋友' }).check()
     assert.equal(await page.locator('.mask').count(), 5)
     await page.getByRole('radio', { name: '公开晒单' }).check()
     assert.equal(await page.locator('.mask').count(), 6)
-    await service.click()
-    await page.getByRole('textbox', { name: /问题描述/ }).waitFor()
-    await page.getByRole('link', { name: '截图处理' }).click()
+    await reset.click()
     await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
     await page.locator('[data-purpose-option="public_post"]').click()
     await page.getByRole('radio', { name: '联系客服' }).check()
     assert.equal(await page.locator('.mask').count(), 3)
-    await service.click()
+    await reset.click()
     await page.getByRole('button', { name: '继续编辑' }).click()
     assert.equal(await page.locator('.mask').count(), 3)
   })
@@ -733,8 +747,8 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await price.isChecked(), true)
   })
 
-  await t.test('售后入口有重做记录时切换信息卡需确认，取消切换保留重做', async t => {
-    const page = await open(t, false, true)
+  await t.test('联系客服模板下有重做记录时切换信息卡需确认，取消切换保留重做', async t => {
+    const page = await open(t, false, 'customer_support')
     const button = name => page.getByRole('button', { name, exact: true })
     const order = page.getByRole('checkbox', { name: /订单编号/ })
     assert.equal(await order.isChecked(), false)
@@ -757,11 +771,9 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await page.getByRole('checkbox', { name: '展示下单时间' }).isChecked())
     await button('原图遮挡').click()
     assert.equal(await page.locator('.mask').count(), 7)
-    await button('发给客服 · 更改').click()
     await page.getByRole('radio', { name: '自己选择' }).check()
     assert.ok(await order.isChecked())
     assert.equal(await page.locator('.mask').count(), 1)
-    assert.equal(await page.getByAltText('已确认的副本').count(), 0)
   })
 
   await t.test('手机修正后需重新授权，调整卡片顺序可撤销，切回原图后清空历史', async t => {
@@ -808,40 +820,32 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await button('重做').isDisabled())
   })
 
-  for (const embedded of [false, true]) {
-    const entry = embedded ? '售后确认' : '独立下载'
-    await t.test(entry + '：画框后立即预览，局部 OCR 返回新字段时自动关闭旧预览并引导重新预览', async t => {
-      const page = await open(t, false, embedded)
-      page.setDefaultTimeout(20000)
+  await t.test('画框后立即预览，局部 OCR 返回新字段时自动关闭旧预览并引导重新预览', async t => {
+    const page = await open(t)
+    page.setDefaultTimeout(20000)
 
-      // 在示例订单底部「下单时间」行拖画一个手动遮挡框，立即触发预览（早于 250ms 防抖 + OCR 完成）
-      const pic = await page.locator('.picture').boundingBox()
-      assert.ok(pic)
-      await page.mouse.move(pic.x + pic.width * 0.08, pic.y + pic.height * 0.87)
-      await page.mouse.down()
-      await page.mouse.move(pic.x + pic.width * 0.62, pic.y + pic.height * 0.94, { steps: 3 })
-      await page.mouse.up()
+    // 在示例订单底部「下单时间」行拖画一个手动遮挡框，立即触发预览（早于 250ms 防抖 + OCR 完成）
+    const pic = await page.locator('.picture').boundingBox()
+    assert.ok(pic)
+    await page.mouse.move(pic.x + pic.width * 0.08, pic.y + pic.height * 0.87)
+    await page.mouse.down()
+    await page.mouse.move(pic.x + pic.width * 0.62, pic.y + pic.height * 0.94, { steps: 3 })
+    await page.mouse.up()
 
-      await page.getByRole('button', { name: '预览处理结果' }).click()
-      const copy = page.getByAltText('即将交付的处理副本')
-      await copy.waitFor()
+    await page.getByRole('button', { name: '预览处理结果' }).click()
+    const copy = page.getByAltText('即将交付的处理副本')
+    await copy.waitFor()
 
-      // 局部 OCR 返回新字段后，旧预览弹窗必须自动关闭并显示重新预览提示
-      await page.getByText('遮挡区识别结果已更新，请核对后重新预览。').waitFor()
-      assert.equal(await copy.count(), 0)
+    // 局部 OCR 返回新字段后，旧预览弹窗必须自动关闭并显示重新预览提示
+    await page.getByText('遮挡区识别结果已更新，请核对后重新预览。').waitFor()
+    assert.equal(await copy.count(), 0)
 
-      // 重新预览后，可正常发起下载或确认加入售后附件
-      await page.getByRole('button', { name: '预览处理结果' }).click()
-      await copy.waitFor()
-      if (embedded) {
-        await page.getByRole('button', { name: '确认并添加凭证' }).click()
-        await page.getByText('JustEnough.png').waitFor()
-      } else {
-        const downloadPromise = page.waitForEvent('download')
-        await page.getByRole('button', { name: '确认并下载' }).click()
-        const file = await downloadPromise
-        assert.equal(file.suggestedFilename(), 'JustEnough.png')
-      }
-    })
-  }
+    // 重新预览后，可正常发起下载
+    await page.getByRole('button', { name: '预览处理结果' }).click()
+    await copy.waitFor()
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: '确认并下载' }).click()
+    const file = await downloadPromise
+    assert.equal(file.suggestedFilename(), 'JustEnough.png')
+  })
 })

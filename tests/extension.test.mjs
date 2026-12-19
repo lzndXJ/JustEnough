@@ -283,7 +283,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await writeFile(webpPath, Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00', 'binary'))
     await writeFile(pdfPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8'))
 
-    const demoHtml = await readFile(resolve(root, 'public/edge-demo.html'), 'utf8')
+    const demoHtml = await readFile(resolve(root, 'edge-demo.html'), 'utf8')
     httpServer = createHttpServer((req, res) => {
       if (req.url === '/edge-demo.html' || req.url === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })

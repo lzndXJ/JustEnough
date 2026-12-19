@@ -56,9 +56,6 @@ function openUrl(url: string) {
         <button type="button" class="btn secondary" @click="openUrl('http://127.0.0.1:5173/edge-demo.html')">
           <ExternalLink class="btn-icon" />打开多场景上传测试页
         </button>
-        <button type="button" class="btn secondary" @click="openUrl('http://127.0.0.1:5173/demo/after-sales')">
-          <ExternalLink class="btn-icon" />打开内置模拟售后页
-        </button>
       </div>
       <p class="note">如需在任意第三方网站演示，请打开该网页后点击 Edge 工具栏中的 JustEnough 图标，一键点击「在此站点启用拦截」即可生效，无需刷新。</p>
     </section>

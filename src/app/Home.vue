@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
 import { ArrowLeft, ArrowRight, CircleAlert, ImagePlus, LoaderCircle, Pencil, Plus, RotateCcw, SlidersHorizontal, Sparkles, Trash2, X } from '@lucide/vue'
 import type { CustomPurposeTemplate, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
 import { readImage } from './index.ts'
@@ -23,7 +22,6 @@ const pendingReset = ref(false)
 const selectedPurpose = ref<Purpose>('public_post')
 const selectedCustomTemplate = shallowRef<CustomPurposeTemplate>()
 const replaceDialog = ref<HTMLDialogElement>()
-const resolveLeave = shallowRef<(confirmed: boolean) => void>()
 const version = ref(0)
 const dirty = ref(false)
 const loading = ref(false)
@@ -130,11 +128,6 @@ function onRemoveTemplate(template: CustomPurposeTemplate) {
 
 function decide(confirmed: boolean) {
   replaceDialog.value?.close()
-  if (resolveLeave.value) {
-    resolveLeave.value(confirmed)
-    resolveLeave.value = undefined
-    return
-  }
   if (pendingReset.value) {
     pendingReset.value = false
     if (confirmed) resetToPicker()
@@ -144,17 +137,8 @@ function decide(confirmed: boolean) {
   pending.value = undefined
 }
 
-onBeforeRouteLeave(async () => {
-  if (stage.value !== 'edit' || !dirty.value) return true
-  if (pending.value || pendingReset.value || resolveLeave.value || loading.value || !replaceDialog.value) return false
-  const decision = new Promise<boolean>(resolve => { resolveLeave.value = resolve })
-  await nextTick()
-  replaceDialog.value?.showModal()
-  return decision
-})
-
 async function load(file?: File) {
-  if (loading.value || rendering.value || pending.value || pendingReset.value || resolveLeave.value) return
+  if (loading.value || rendering.value || pending.value || pendingReset.value) return
   const opener = document.activeElement
   loading.value = true
   loadingTimer = window.setTimeout(() => { showLoading.value = true }, 180)
@@ -199,7 +183,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', warnBeforeLeaving)
   window.clearTimeout(loadingTimer)
   disposed = true
-  resolveLeave.value?.(false)
 })
 </script>
 
@@ -334,18 +317,17 @@ onBeforeUnmount(() => {
   <dialog class="dialog replace-dialog" ref="replaceDialog" aria-labelledby="replace-title" aria-describedby="replace-description"
     @cancel.prevent="decide(false)">
     <div class="dialog-head">
-      <h2 id="replace-title">{{ resolveLeave ? '离开截图处理页？' : pendingReset ? '返回重新选图？' : '更换当前图片？' }}</h2>
-      <button type="button" class="icon" :aria-label="resolveLeave ? '取消离开' : '取消换图'" @click="decide(false)"><X /></button>
+      <h2 id="replace-title">{{ pendingReset ? '返回重新选图？' : '更换当前图片？' }}</h2>
+      <button type="button" class="icon" aria-label="取消换图" @click="decide(false)"><X /></button>
     </div>
     <p id="replace-description">
-      <template v-if="resolveLeave">当前修改还没有下载，离开后会清空编辑记录。</template>
-      <template v-else-if="pendingReset">当前修改还没有下载，返回选图后会清空当前图片的遮挡和编辑记录。</template>
+      <template v-if="pendingReset">当前修改还没有下载，返回选图后会清空当前图片的遮挡和编辑记录。</template>
       <template v-else>更换为「{{ pending?.source.file.name }}」后，当前图片的遮挡和编辑记录将被清空。</template>
     </p>
     <div class="dialog-actions">
       <button type="button" class="btn primary" autofocus @click="decide(false)">继续编辑</button>
       <button type="button" class="btn secondary discard" @click="decide(true)">
-        {{ resolveLeave ? '放弃并离开' : pendingReset ? '确认返回' : '确认更换' }}
+        {{ pendingReset ? '确认返回' : '确认更换' }}
       </button>
     </div>
   </dialog>
