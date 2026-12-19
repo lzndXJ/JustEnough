@@ -419,6 +419,31 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     }
   })
 
+  test('扩展菜单随上传保护开关更新当前站点状态，提示不挤出弹窗', async t => {
+    await setExtensionSettings({})
+    t.after(() => setExtensionSettings({}))
+    const site = await context.newPage()
+    const popup = await context.newPage()
+    t.after(() => site.close())
+    t.after(() => popup.close())
+    await popup.setViewportSize({ width: 360, height: 600 })
+    await site.goto(shopUrl)
+    await site.bringToFront()
+    const extId = new URL(context.serviceWorkers()[0].url()).host
+    await popup.goto('chrome-extension://' + extId + '/extension/popup/index.html')
+    const status = popup.getByText('保护中', { exact: true })
+    const toggle = popup.getByRole('switch', { name: '上传保护' })
+    await status.waitFor()
+    await toggle.uncheck()
+    await popup.getByText('未启用', { exact: true }).waitFor()
+    await toggle.check()
+    await status.waitFor()
+    await popup.getByText('已开启上传保护').waitFor()
+    assert.ok(await popup.evaluate(() =>
+      document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight,
+    ))
+  })
+
   test('从扩展菜单下载虚构订单，购物网站选图后自动识别并回填 PNG', async t => {
     const page = await context.newPage()
     t.after(() => page.close())
@@ -429,7 +454,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await page.goto('chrome-extension://' + extId + '/extension/popup/index.html')
     const [sample] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: '下载虚构订单测试图' }).click(),
+      page.getByRole('button', { name: '下载示例订单' }).click(),
     ])
     await page.getByRole('status').waitFor({ state: 'hidden', timeout: 5000 })
     const buffer = await readFile(await sample.path())
@@ -444,7 +469,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await frame.locator('.picture .mask').first().waitFor()
     assert.equal(await page.locator('#native-result img').count(), 0)
     await frame.getByRole('button', { name: '预览处理结果' }).click()
-    await frame.getByRole('button', { name: '确认并添加凭证' }).click()
+    await frame.getByRole('button', { name: '确认并填入网页' }).click()
     await page.locator('#native-result img').waitFor()
     assert.equal(await page.locator('#native-input').evaluate(input => input.files[0].type), 'image/png')
   })
@@ -504,7 +529,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
 
     await editorFrame.getByRole('button', { name: '预览处理结果' }).click()
 
-    const confirmBtn = editorFrame.getByRole('button', { name: '确认并添加凭证' })
+    const confirmBtn = editorFrame.getByRole('button', { name: '确认并填入网页' })
     await confirmBtn.waitFor({ state: 'visible' })
     await confirmBtn.click()
 

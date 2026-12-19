@@ -414,7 +414,7 @@ onBeforeUnmount(() => {
       <button v-else-if="!busy && !preview" class="btn secondary action" type="button" @click="showPreview()">重新生成</button>
       <button v-else class="btn primary action" type="button" :disabled="!cardReady || busy"
         aria-describedby="preview-guidance" @click="confirm">
-        <template v-if="embedded"><Check />确认并添加凭证</template>
+        <template v-if="embedded"><Check />确认并填入网页</template>
         <template v-else><Download />确认并下载</template>
       </button>
     </template>
@@ -446,7 +446,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <button type="button" class="custom-purpose-add" @click="openCreateTemplate">
-            <Plus />自定义自动遮挡模板
+            <Plus />新建自定义模板
           </button>
         </fieldset>
         <div class="purpose-compact-wrap">

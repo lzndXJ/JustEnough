@@ -1,32 +1,31 @@
-/* 宽图可能超出弹窗两侧，核对副本时隐藏底层原图并保留滚动位置。 */
+/* 核对副本时隐藏底层原图并保留编辑位置。 */
 .workspace.previewing .board-view { visibility: hidden; }
 
 .dialog.preview-dialog[open] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(96px, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   width: min(820px, 94%);
-  height: min(90dvh, 960px);
-  max-height: 90dvh;
-  padding: 0 24px 24px;
+  height: min(94dvh, 960px);
+  padding: 0 20px 20px;
   border-radius: 16px;
 }
 
 .preview-dialog .dialog-head {
-  min-height: 64px;
+  min-height: 56px;
   margin: 0;
   border: 0;
 }
 
-/* 只让图片区域滚动，图片外的检查提示和操作保持可见。 */
+/* 所有比例默认完整显示，只在用户选择原始大小后滚动。 */
 .preview-dialog .preview-stage {
   display: flex;
   align-items: start;
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
   background: var(--canvas);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: 10px;
 }
 .preview-dialog .preview-stage img {
   flex: none;
@@ -34,35 +33,24 @@
   max-width: 100%;
   max-height: 100%;
   box-shadow: var(--print-shadow);
-  border-radius: 4px;
+  object-fit: contain;
 }
-.preview-dialog .preview-stage.tall img { max-height: none; }
-.preview-dialog .preview-stage.wide img { max-width: none; }
+.preview-dialog .preview-stage.zoomed { overflow: auto; }
 .preview-dialog .preview-stage.zoomed img {
   max-width: none;
   max-height: none;
-  border-radius: 0;
 }
 .preview-dialog .preview-stage .muted { margin: auto; }
 
-.preview-dialog .preview-details {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  font-variant-numeric: tabular-nums;
-}
-.preview-dialog .preview-details button {
+.preview-dialog .preview-zoom {
   min-height: 44px;
+  margin-left: auto;
   font-weight: 500;
   gap: 4px;
   color: var(--ink);
   white-space: nowrap;
 }
-.preview-dialog .preview-details button:hover {
+.preview-dialog .preview-zoom:hover {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -72,8 +60,9 @@
   margin: 0;
   max-height: max(60px, 18dvh);
   overflow: auto;
-  font-size: var(--text-body);
+  font-size: 0.9375rem;
 }
+.preview-dialog .note:not(:empty) { margin-top: 10px; }
 .preview-dialog .note p { max-width: none; line-height: 1.5; }
 .preview-dialog .note .pending-fields { color: var(--ink); }
 .preview-dialog .pending-fields button {
@@ -115,11 +104,12 @@
 }
 
 @media (max-width: 360px) {
-  .preview-dialog .preview-details { font-size: 0.75rem; }
+  .preview-dialog .dialog-head { gap: 4px; }
   .preview-dialog .dialog-actions .btn svg { display: none; }
 }
 
 @media (max-height: 400px) {
   .preview-dialog .dialog-head { min-height: 44px; }
+  .preview-dialog .note:not(:empty) { margin-top: 4px; }
   .preview-dialog .dialog-actions { margin-top: 8px; }
 }

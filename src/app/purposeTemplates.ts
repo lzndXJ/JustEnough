@@ -6,7 +6,6 @@ export interface BuiltinPurposeMeta {
   readonly label: string
   readonly note: string
   readonly cardNote: string
-  readonly badge: string
 }
 
 /** 四项内置分享用途模板定义。 */
@@ -14,30 +13,26 @@ export const BUILTIN_PURPOSES: readonly BuiltinPurposeMeta[] = [
   {
     id: 'public_post',
     label: '公开晒单',
-    note: '自动勾选姓名、手机号、地址、订单号、金额和时间。',
+    note: '遮挡收件信息、订单号、金额和时间',
     cardNote: '推荐展示商品和价格区间。',
-    badge: '默认严格遮挡',
   },
   {
     id: 'recommend',
     label: '推荐朋友',
-    note: '自动勾选收件信息、订单号和时间，可保留价格。',
+    note: '遮挡收件信息、订单号和时间',
     cardNote: '推荐展示商品和实际金额。',
-    badge: '保留价格',
   },
   {
     id: 'customer_support',
     label: '联系客服',
-    note: '自动勾选收件信息，可保留订单号、金额和时间供客服核对。',
+    note: '只遮挡收件信息',
     cardNote: '推荐展示商品、订单编号、金额和时间。',
-    badge: '保留订单核对项',
   },
   {
     id: 'custom',
     label: '自己选择',
-    note: '仅保留手动遮挡，可自行勾选或框选。',
+    note: '手动勾选或框选要遮挡的内容',
     cardNote: '清空推荐，自行选择展示内容。',
-    badge: '完全手动',
   },
 ] as const
 
@@ -115,7 +110,7 @@ const templates = ref<CustomPurposeTemplate[]>(readStoredTemplates())
 /** 生成自定义模板的自动遮挡说明。 */
 export function describeCustomTemplate(template: CustomPurposeTemplate): string {
   const labels = template.hideKinds.map(kind => KIND_LABEL_MAP.get(kind) ?? kind)
-  return labels.length ? '自动遮挡：' + labels.join('、') : '不自动遮挡，可手动勾选'
+  return labels.length ? '遮挡' + labels.join('、') : '手动选择遮挡内容'
 }
 
 /** 构造用于界面绑定的统一用途键值。 */

@@ -552,10 +552,12 @@ describe('浏览器编辑器交互回归', {
     const page = await openPage(t)
     await page.locator('.picture img').waitFor({ state: 'visible' })
 
-    // 1. 展开手机号码抽屉，原图模式仅可选择「隐藏遮挡」或「完整显示」
+    // 1. 在原图中只能选择遮挡或保留，信息卡入口在工具栏。
     await page.getByRole('button', { name: '编辑手机号码', exact: true }).click()
     const pills = page.locator('.field-dialog .visibility-pills button')
-    assert.deepEqual(await pills.allInnerTexts(), ['隐藏遮挡', '完整显示'])
+    assert.deepEqual(await pills.allInnerTexts(), ['遮挡', '保留'])
+    assert.doesNotMatch(await page.locator('.field-dialog').innerText(), /信息卡|修正|还原识别值/)
+    assert.equal(await page.locator('.field-dialog input').count(), 0)
 
     await page.keyboard.press('Escape')
 

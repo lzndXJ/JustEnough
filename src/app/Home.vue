@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, CircleAlert, ImagePlus, LoaderCircle, Pencil, Plus, RotateCcw, SlidersHorizontal, Sparkles, Trash2, X } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, CircleAlert, ImagePlus, LoaderCircle, Pencil, Plus, ReceiptText, RotateCcw, Trash2, X } from '@lucide/vue'
 import type { CustomPurposeTemplate, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
 import { readImage } from './index.ts'
 import {
@@ -227,52 +227,37 @@ onBeforeUnmount(() => {
     <div v-if="stage === 'pick'" class="picker-stage">
       <div class="picker-card">
         <div class="picker-icon" aria-hidden="true"><ImagePlus /></div>
-        <h1>选择要处理的截图</h1>
-        <p class="muted picker-desc">支持拖入、粘贴或选择一张 JPEG / PNG 图片（上限 15 MB）。所有识别与遮挡均在本机浏览器中完成，图片不会上传。</p>
+        <h1>拖入或粘贴截图</h1>
         <div class="picker-actions">
-          <ImagePicker label="选择本地图片" :loading="showLoading" :disabled="loading"
+          <ImagePicker primary label="选择本地图片" :loading="showLoading" :disabled="loading"
             @select="load" @error="error = $event" />
-          <button type="button" class="btn primary sample-entry" :disabled="loading" @click="load()">
-            <LoaderCircle v-if="showLoading" class="spin" /><Sparkles v-else />使用示例订单
+          <button type="button" class="btn secondary sample-entry" :disabled="loading" @click="load()">
+            <LoaderCircle v-if="showLoading" class="spin" /><ReceiptText v-else />使用示例订单
           </button>
         </div>
-        <p class="picker-tip">下一步：选择分享用途或自定义自动遮挡模板，随后进入微调编辑。</p>
       </div>
     </div>
 
     <div v-else-if="stage === 'purpose' && current" class="purpose-stage">
-      <aside class="purpose-preview-card" aria-label="已选截图">
-        <div class="purpose-thumb">
-          <img v-if="previewUrl" :src="previewUrl" :alt="current.source.file.name" draggable="false" />
-        </div>
-        <div class="purpose-meta">
-          <strong :title="current.source.file.name">{{ current.source.file.name }}</strong>
-          <p class="muted">{{ current.source.width }} × {{ current.source.height }} px · {{ fileSize(current.source.file) }}</p>
-        </div>
+      <aside class="purpose-thumb" aria-label="已选截图">
+        <img v-if="previewUrl" :src="previewUrl" :alt="current.source.file.name" :title="current.source.file.name" draggable="false" />
       </aside>
       <div class="purpose-picker-panel">
-        <div class="purpose-stage-head">
-          <h1>选择分享用途模板</h1>
-          <p class="muted">选择以下任一模板后，系统将按对应规则自动识别并遮挡敏感信息，进入微调编辑界面。</p>
-        </div>
+        <h1>选择分享用途</h1>
         <div class="purpose-card-grid" role="group" aria-label="内置分享用途模板">
           <button v-for="item in BUILTIN_PURPOSES" :key="item.id" type="button" class="purpose-card"
             :data-purpose-option="item.id" @click="chooseBuiltinPurpose(item.id)">
             <div class="purpose-card-top">
               <strong>{{ item.label }}</strong>
-              <span class="purpose-card-badge">{{ item.badge }}</span>
+              <ArrowRight aria-hidden="true" />
             </div>
             <p class="purpose-card-note">{{ item.note }}</p>
-            <span class="purpose-card-enter">进入微调编辑<ArrowRight /></span>
           </button>
         </div>
 
         <section class="custom-templates-section" aria-label="自定义模板">
           <div class="custom-templates-head">
-            <div>
-              <h2><SlidersHorizontal />自定义自动遮挡模板</h2>
-              <p class="muted">自由命名并指定需要自动识别并遮挡的信息类型，保存后可反复使用。</p>
-            </div>
+            <h2 v-if="templates.length">我的模板</h2>
             <button type="button" class="btn secondary" @click="openCreateTemplate">
               <Plus />新建自定义模板
             </button>
@@ -282,10 +267,9 @@ onBeforeUnmount(() => {
               <button type="button" class="custom-template-trigger" @click="chooseCustomTemplate(tpl)">
                 <div class="purpose-card-top">
                   <strong>{{ tpl.name }}</strong>
-                  <span class="purpose-card-badge">自定义 · {{ tpl.hideKinds.length }} 项</span>
+                  <ArrowRight aria-hidden="true" />
                 </div>
                 <p class="purpose-card-note">{{ describeCustomTemplate(tpl) }}</p>
-                <span class="purpose-card-enter">使用此模板进入编辑<ArrowRight /></span>
               </button>
               <div class="custom-template-actions">
                 <button type="button" class="icon" :aria-label="'编辑模板 ' + tpl.name" :title="'编辑模板 ' + tpl.name"
@@ -295,10 +279,6 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <button v-else type="button" class="custom-template-empty" @click="openCreateTemplate">
-            <Plus />
-            <span>还没有自定义模板，点击创建一个专属自动遮挡模板</span>
-          </button>
         </section>
       </div>
     </div>

@@ -343,8 +343,7 @@ watch([purposeSignature, baseFieldIds, () => props.edits, () => props.image, () 
       || (edits.mode === 'card' && status === 'ready' && prevStatus !== 'ready')
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
-    // 从原图字段进入信息卡时保留该字段的编辑弹窗。
-    if (changedSource || purpose !== prevPurpose || edits.mode !== 'card') editing.value = undefined
+    editing.value = undefined
     selected.value = fieldsHover.value = fieldsFocus.value = ocrHover.value = undefined
     clearTouchHold()
     // 即使当前快照不变，旧用途下的撤销和重做记录也可能包含展示许可。
@@ -545,7 +544,7 @@ onUnmounted(() => {
     </section>
     <PhotoDialog v-if="card && pickingPhoto" :image="image" :fields="fields" :edits="edits"
       @close="pickingPhoto = false" @change="commit" />
-    <FieldDialog v-if="currentField" :key="edits.mode" @card="switchMode" :field="currentField" :fields="visibleFields" :edits="edits"
+    <FieldDialog v-if="currentField" :field="currentField" :fields="visibleFields" :edits="edits"
       :reason="rows.find(row => row.id === editing && row.review)?.reviewReason"
       @pick="editing = $event" @change="commit" @visibility="setVisibility" @close="editing = undefined" />
   </div>

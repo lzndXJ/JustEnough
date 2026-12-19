@@ -53,6 +53,8 @@ export const VISIBILITY_LABELS: Readonly<Record<Visibility, string>> = {
   date_only: '仅留日期',
 }
 
+const ORIGINAL_VISIBILITY_LABELS = { ...VISIBILITY_LABELS, hidden: '遮挡', full: '保留' }
+
 export { getFieldMasks }
 
 /** 可见范围与最终交付共用一套规则，原图仅支持整项遮挡或保留。 */
@@ -65,9 +67,10 @@ export function visibilityOptionsFor(kind: FieldKind, mode: Mode = 'original'): 
   readonly value: Visibility
   readonly label: string
 }[] {
+  const labels = mode === 'original' ? ORIGINAL_VISIBILITY_LABELS : VISIBILITY_LABELS
   return allowedVisibilities(kind, mode).map(value => ({
     value,
-    label: VISIBILITY_LABELS[value],
+    label: labels[value],
   }))
 }
 

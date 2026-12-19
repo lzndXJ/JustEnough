@@ -89,6 +89,11 @@ test('局部覆盖或缺少坐标须核对，向外取整后完全覆盖的字�
   assert.equal(unlocated.hint, '')
 })
 
+test('识别到电话和地址却缺少收件人时，提醒核对姓名', () => {
+  assert.match(check([phone, address]).hint, /收件人姓名/)
+  assert.doesNotMatch(check([phone, address, field('recipient', rect(170))]).hint, /收件人姓名/)
+})
+
 test('识别状态分别提示，已识别的外部图片仍需复核漏项', () => {
   assert.match(check([], [], [], 'loading').hint, /尚未完成/)
   assert.match(check([], [], [], 'unavailable').hint, /识别不可用/)

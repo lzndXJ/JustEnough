@@ -7,7 +7,6 @@ import { correctFieldValue, displayFieldText, fieldLabel, getFieldChoice, hasUnl
 
 const props = defineProps<{ field: Field; fields: readonly Field[]; edits: Edits; reason: string | undefined }>()
 const emit = defineEmits<{
-  card: []
   pick: [id: string]
   close: []
   change: [edits: Edits]
@@ -59,15 +58,15 @@ onBeforeUnmount(() => dialog.value?.close())
 <template>
   <dialog ref="dialog" class="dialog field-dialog" aria-labelledby="field-dialog-title" @cancel.prevent="emit('close')">
     <div class="dialog-head">
-      <h2 id="field-dialog-title">编辑字段</h2>
+      <h2 id="field-dialog-title">{{ edits.mode === 'original' ? '设置遮挡' : '编辑信息卡字段' }}</h2>
       <button type="button" class="icon" aria-label="关闭编辑" @click="emit('close')"><X /></button>
     </div>
     <select :value="field.id" aria-label="选择字段" @change="emit('pick', ($event.target as HTMLSelectElement).value)">
       <option v-for="f in fields" :key="f.id" :value="f.id">{{ fieldLabel(f) }}</option>
     </select>
-    <p v-if="unavailable" class="muted">至少一处文字无法准确定位，不能自动遮挡。请返回原图，选择「框选」，拖动框住每一处需要隐藏的内容。</p>
+    <p v-if="unavailable">无法准确定位，请返回原图逐处框选遮挡。</p>
     <template v-else>
-      <p v-if="graded" class="muted">展示粒度 · 选择后更新卡片，百分比表示展示详略。</p>
+      <p v-if="graded">选择展示范围</p>
       <div class="visibility-pills" :class="{ graded }">
         <button v-for="(item, index) in options" :aria-label="item.label" :key="item.value" type="button"
           :aria-describedby="graded ? 'example-' + item.value : undefined"
@@ -83,16 +82,15 @@ onBeforeUnmount(() => dialog.value?.close())
           <template v-else>{{ item.label }}</template>
         </button>
       </div>
-      <button v-if="edits.mode === 'original' && visibilityOptionsFor(field.kind, 'card').length > 2"
-        type="button" class="to-card" :disabled="draft !== value.text" @click="emit('card')">
-        去信息卡设置展示粒度 →
-      </button>
-      <p v-if="reason && edits.mode === 'original'" class="muted">{{ reason }}</p>
-      <form @submit.prevent="correct(draft)">
-        <p v-if="field.positionOnly">仅定位到疑似姓名区域。用于信息卡前，请手动填写并确认展示范围。</p>
+      <template v-if="edits.mode === 'original'">
+        <p v-if="reason">{{ reason }}</p>
+        <p v-else-if="field.positionOnly">请核对姓名的遮挡范围。</p>
+      </template>
+      <form v-else @submit.prevent="correct(draft)">
+        <p v-if="field.positionOnly">仅定位到疑似姓名区域，请填写姓名并确认展示范围。</p>
         <p v-if="needsCheck">{{ field.kind === 'address' ? '请对照原图核对地址，再展示区县或全文。' : '请对照原图确认字段类型和文字，必要时先修正，再选择展示范围。' }}</p>
-        <label>识别内容<input v-model="draft" autocomplete="off" @input="invalid = false" /></label>
-        <p class="muted">修正后将重新隐藏该字段，原图文字不会改变。</p>
+        <label>修正识别内容<input v-model="draft" autocomplete="off" @input="invalid = false" /></label>
+        <p v-if="draft !== value.text">保存后需重新选择展示范围。</p>
         <p v-if="invalid" role="alert">请输入有效内容。</p>
         <div class="dialog-actions">
           <button v-if="value.corrected && field.value" type="button" class="btn secondary" @click="correct(field.value)">还原识别值</button>
@@ -117,8 +115,10 @@ onBeforeUnmount(() => dialog.value?.close())
   font: inherit;
 }
 .field-dialog input, .field-dialog p { margin-top: 8px; }
-.field-dialog p { font-size: var(--text-sm); }
-.visibility-pills { display: flex; gap: 6px; margin: 12px 0 24px; flex-wrap: wrap; }
+.field-dialog label { display: block; font-weight: 600; }
+.field-dialog input { font-weight: 400; }
+.visibility-pills { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.field-dialog form { margin-top: 20px; }
 .visibility-pills button {
   flex: 1;
   min-height: 44px;
@@ -128,7 +128,6 @@ onBeforeUnmount(() => dialog.value?.close())
   white-space: nowrap;
 }
 .visibility-pills button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
-.to-card { min-height: 44px; text-decoration: underline; text-underline-offset: 4px; }
 .graded { display: grid; grid-template-columns: minmax(0, 1fr); }
 .graded button {
   display: grid;

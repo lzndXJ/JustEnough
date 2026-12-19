@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ImagePlus, LoaderCircle, Upload } from '@lucide/vue'
 
-const props = defineProps<{ loading: boolean; label: string; disabled?: boolean }>()
+const props = defineProps<{ loading: boolean; label: string; disabled?: boolean; primary?: boolean }>()
 const emit = defineEmits<{ select: [file: File]; error: [message: string] }>()
 const picker = ref<HTMLInputElement>()
 const dragging = ref(false)
@@ -64,7 +64,8 @@ onBeforeUnmount(() => {
 
 <template>
   <input hidden type="file" accept="image/jpeg,image/png" ref="picker" @change="choose" />
-  <button type="button" class="btn secondary import" title="也可拖入或粘贴 JPEG、PNG，最大 15 MB" :disabled="loading || disabled" @click="picker?.click()">
+  <button type="button" class="btn import" :class="primary ? 'primary' : 'secondary'" title="JPEG 或 PNG，最大 15 MB"
+    :disabled="loading || disabled" @click="picker?.click()">
     <LoaderCircle class="spin" v-if="loading" /><Upload v-else />
     {{ loading ? '读取中…' : label }}
   </button>
