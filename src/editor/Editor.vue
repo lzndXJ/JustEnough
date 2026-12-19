@@ -4,10 +4,10 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, IdCard, LoaderCircle, Minus,
 import type { Edits, Rect, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
 import CanvasBoard, { type MaskDisplayMode } from './CanvasBoard.vue'
-import { applySuggestions, canvasAreas, chooseFields, editArea, fieldRows, keepVisible, type FieldRow } from './fieldState.ts'
+import { canvasAreas, chooseFields, editArea, fieldRows, keepVisible, type FieldRow } from './fieldState.ts'
 import CardLayout from './CardLayout.vue'
 import FieldDialog from './FieldDialog.vue'
-import { clearInvalidOriginalChoices, FIELD_KIND_LABELS, setFieldVisibility } from './fields.ts'
+import { clearInvalidOriginalChoices, FIELD_KIND_LABELS, getFieldMasks, manualReviewNotice, setFieldVisibility } from './fields.ts'
 import { buildCardLayoutItems, setEditorMode } from './card.ts'
 import { createHistory, isEditableTarget, matchHistoryShortcut, pushHistory, redoHistory, undoHistory } from './history.ts'
 import { addMask } from './masks.ts'
@@ -24,24 +24,22 @@ const currentField = computed(() => props.fields.find(f => f.id === editing.valu
 const card = computed(() => props.edits.mode === 'card')
 const cleaned = computed(() => clearInvalidOriginalChoices(props.edits, props.fields))
 const collapsed = ref(matchMedia('(max-width: 760px) and (max-height: 620px)').matches)
-const rows = computed(() => fieldRows(props))
+const visibleFields = computed(() => card.value ? props.fields : props.fields.filter(field => !field.sourceMaskId && getFieldMasks(field) !== null))
+const manualNotice = computed(() => manualReviewNotice(props.fields))
+const rows = computed(() => fieldRows({ fields: visibleFields.value, edits: props.edits, suggestions: props.suggestions }))
 const maskExtractedFields = computed(() => props.fields.filter(f => Boolean(f.sourceMaskId)))
 const baseFieldIds = computed(() => props.fields.filter(f => !f.sourceMaskId).map(f => f.id).join('\0'))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
 const included = computed(() => cardRows.value.filter(row => row.included).length)
 const blocked = computed(() => cardRows.value.find(row => row.blockedReason))
 const areas = computed(() => canvasAreas(rows.value, props.edits))
-const pending = computed(() => rows.value.flatMap(r => r.pending))
 const count = computed(() => areas.value.filter(a => a.kind === 'mask').length)
 const hovered = ref<string>()
 const selected = ref<string>()
 const fieldsHover = ref<string>()
 const fieldsFocus = ref<string>()
-const batchHover = ref(false)
-const batchFocus = ref(false)
 const linked = computed(() => areas.value.find(a => a.id === (hovered.value ?? selected.value))?.fieldId)
 const highlight = computed(() => {
-  if (batchHover.value || batchFocus.value) return pending.value.map(a => a.id)
   const id = fieldsHover.value ?? fieldsFocus.value
   return rows.value.find(r => r.id === id)?.areas.map(a => a.id) ?? []
 })
@@ -77,9 +75,10 @@ function keydown(event: KeyboardEvent) {
 }
 
 async function switchMode() {
-  if (props.busy) return
+  if (props.busy && !card.value) return
   // 切换模式撤回展示许可，不允许通过撤销找回另一模式中的授权。
-  emit('update:edits', setEditorMode(props, card.value ? 'original' : 'card'))
+  const next = setEditorMode(props, card.value ? 'original' : 'card')
+  emit('update:edits', card.value ? clearInvalidOriginalChoices(next, props.fields) : next)
   await nextTick()
   root.value?.querySelector<HTMLButtonElement>('.mode-switch')?.focus({ preventScroll: true })
 }
@@ -123,13 +122,6 @@ function choose(row: FieldRow) {
 function keep(row: FieldRow) {
   commit(keepVisible(props.edits, row))
   fieldButton(row.id)?.focus({ preventScroll: true })
-}
-
-function apply() {
-  const first = rows.value.find(r => r.pending.length)
-  const focused = document.activeElement?.classList.contains('apply')
-  commit(applySuggestions(props.edits, rows.value))
-  if (first && focused) fieldButton(first.id)?.focus({ preventScroll: true })
 }
 
 function scrollToField(id: string) {
@@ -179,8 +171,8 @@ function focusVisible(event: FocusEvent) {
 }
 
 function fieldStatus(row: FieldRow) {
-  if (!row.available) return '需手动检查'
-  if (row.review) return '需核对'
+  if (!row.available) return ''
+  if (row.review) return '可选'
   if (row.partial) return '将遮挡 ' + (row.count + row.handCovered) + '/' + row.total + ' 处' + (row.kept ? '，其余已保留' : '')
   if (row.handCovered && !row.pending.length && !row.kept) return '含手动遮挡'
   if (row.kept) return '已保留'
@@ -188,12 +180,17 @@ function fieldStatus(row: FieldRow) {
   return ''
 }
 
-watch(pending, list => {
-  if (!list.length) batchHover.value = batchFocus.value = false
+watch(() => props.edits, () => {
+  if (card.value && included.value && !blocked.value) emit('preview')
 })
 watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image],
   ([purpose, baseIds, edits, image], [prevPurpose, prevBaseIds, prevEdits, prevImage]) => {
-    // 首次识别期间及局部遮挡框增量识别时保留进行中的拖动与撤销历史。
+    // 首次识别期间只存在手动画框，保留进行中的拖动及其历史；局部遮挡框增量识别不重置历史。
+    if (!prevBaseIds.length && baseIds.length && edits.mode === 'original') {
+      // 识别期间的历史只包含手动画框。撤销画框时不要同时撤销新识别的自动勾选。
+      const withDefaults = (step: Edits) => ({ ...step, choices: edits.choices })
+      history.value = { past: history.value.past.map(withDefaults), future: history.value.future.map(withDefaults) }
+    }
     const changedSource = (baseIds !== prevBaseIds && prevBaseIds.length > 0) || image !== prevImage
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
@@ -215,7 +212,14 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         <button type="button" class="icon" aria-label="重做" :disabled="!history.future.length" @click="step('redo')"><Redo2 /></button>
       </div>
       <div class="board-view">
-        <CardLayout :rows="cardRows" :fields="fields" :edits="edits" @change="commit" @edit="editing = $event" />
+        <div class="card-stage" aria-label="信息卡预览" role="region" tabindex="0">
+          <div v-if="blocked || !included" class="card-empty">
+            <IdCard />
+            <h2>{{ blocked ? '有字段需要核对' : '选择要展示的字段' }}</h2>
+            <p>{{ blocked ? '修正或隐藏冲突项后，预览将自动更新。' : '点击「允许展示」或用铅笔选择脱敏方式，信息卡将在这里生成。' }}</p>
+          </div>
+          <slot v-else name="card-preview" />
+        </div>
       </div>
     </section>
     <CanvasBoard v-else ref="board" :image="image" :areas="areas" :highlight="highlight" :sample="!!sample"
@@ -230,13 +234,8 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
     <section class="panel" aria-label="遮挡设置">
       <div v-if="rows.length || card" class="panel-controls" ref="controls">
         <slot name="purpose" />
-        <div v-if="card" class="card-fields">
-          <h2>展示范围</h2>
-          <button v-for="item in cardRows" :key="item.field.id" type="button"
-            :aria-label="'编辑' + FIELD_KIND_LABELS[item.field.kind]" @click="editing = item.field.id">
-            {{ FIELD_KIND_LABELS[item.field.kind] }}<span>{{ item.visibilityLabel }}</span><Pencil />
-          </button>
-        </div>
+        <CardLayout v-if="card" :rows="cardRows" :fields="fields" :edits="edits"
+          @change="commit" @edit="editing = $event" />
         <template v-else>
           <div class="mask-display-group" role="group" aria-label="框选显示">
             <span class="mask-display-label">框选显示</span>
@@ -267,27 +266,30 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
             </div>
           </div>
           <div class="field-head">
-            <h2 :title="sample ? '示例订单字段' : undefined">信息遮挡</h2>
+            <h2 :title="sample ? '示例订单字段' : undefined">选择要遮挡的内容</h2>
             <button class="collapse-fields" type="button" :aria-expanded="!collapsed" aria-controls="field-list"
-              @click="toggleFields">信息遮挡<ChevronDown /></button>
+              @click="toggleFields">选择遮挡项<ChevronDown /></button>
             <button class="icon edit-fields" type="button" aria-label="编辑字段" title="编辑字段"
               @click="editing = rows[0]?.id"><Pencil /></button>
-            <button v-if="pending.length" type="button" class="apply" @click="apply"
-              @pointerenter="batchHover = true" @pointerleave="batchHover = false"
-              @focus="batchFocus = focusVisible($event)" @blur="batchFocus = false">再遮 {{ pending.length }} 处</button>
           </div>
-          <button v-if="cleaned !== edits" type="button" class="invalid-choice"
-            @click="commit(cleaned)">清除无效选择</button>
+          <p v-if="manualNotice" class="invalid-notice" role="status">{{ manualNotice }}</p>
+          <div v-if="cleaned !== edits" class="invalid-notice">
+            <p>有些勾选项无法自动遮挡。请清除无效选择，再手动框选。已画的框会保留。</p>
+            <button type="button" class="invalid-choice" @click="commit(cleaned)">清除无效选择</button>
+          </div>
           <div class="options" id="field-list">
             <div v-for="row in rows" :key="row.id" class="field-row" :data-field="row.id"
               :class="{ 'is-linked': linked === row.id, 'is-checked': row.available && row.count + row.handCovered > 0 }"
               @pointerenter="fieldsHover = row.id" @pointerleave="fieldsHover = undefined"
               @focusin="fieldsFocus = focusVisible($event) ? row.id : undefined" @focusout="fieldsFocus = undefined">
-              <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined" :disabled="!row.available"
-                :aria-checked="row.available ? (row.partial ? 'mixed' : row.count + row.handCovered > 0) : false"
+              <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined"
+                :aria-checked="row.partial ? 'mixed' : row.count + row.handCovered > 0"
                 @click="choose(row)">
                 <span class="tick"><Minus v-if="row.partial" /><Check v-else-if="row.count || row.handCovered" /></span>
-                {{ row.label }}
+                <span class="field-copy">
+                  <span>{{ row.label }}</span>
+                  <span v-if="row.detail" class="field-detail">{{ row.detail }}<template v-if="row.total > 1"> · {{ row.total }} 处</template></span>
+                </span>
                 <span v-if="fieldStatus(row)" class="field-state" :class="{ badge: row.pending.length && !row.partial }">
                   {{ fieldStatus(row) }}
                 </span>
@@ -309,6 +311,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
           </p>
           <p v-else-if="maskOcr?.ignoredImages">遮挡区为图片，暂不做后续处理</p>
           <p v-else-if="recognition === 'loading'">正在检查图片，仍可手动框选</p>
+          <p v-else-if="manualNotice" role="status">{{ manualNotice }}</p>
           <p v-else-if="selected">拖动边缘调整大小</p>
           <p v-else-if="recognition === 'unavailable'">识别不可用，请手动框选</p>
           <p v-else-if="recognition === 'ready'">未识别到字段，请手动框选</p>
@@ -336,13 +339,14 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         <p v-if="card" class="summary" aria-live="polite">将展示 <b>{{ included }}</b> 项</p>
         <p v-else class="summary" aria-live="polite" aria-atomic="true">将遮挡 <b>{{ count }}</b> 处</p>
         <slot name="progress">
-          <button type="button" class="btn primary action" aria-label="预览处理结果" :disabled="busy" @click="emit('preview')">
+          <slot v-if="card" name="card-action" />
+          <button v-else type="button" class="btn primary action" aria-label="预览处理结果" :disabled="busy" @click="emit('preview')">
             预览<ArrowRight />
           </button>
         </slot>
       </div>
     </section>
-    <FieldDialog v-if="currentField" :field="currentField" :fields="fields" :edits="edits"
+    <FieldDialog v-if="currentField" :field="currentField" :fields="visibleFields" :edits="edits"
       :reason="rows.find(row => row.id === editing && row.review)?.reviewReason"
       @pick="editing = $event" @change="commit" @visibility="setVisibility" @close="editing = undefined" />
   </div>

@@ -8,8 +8,8 @@ export function getPurposeAdvice(purpose: Purpose, kind: FieldKind): 'hide' | 'o
   if (purpose === 'custom') return 'custom'
   if (kind === 'recipient' || kind === 'address' || kind === 'phone') return 'hide'
   if (kind === 'order_id') return purpose === 'customer_support' ? 'keep' : 'hide'
-  if (kind === 'price' && purpose === 'public_post') return 'optional'
-  if (kind === 'date' && purpose !== 'customer_support') return 'optional'
+  if (kind === 'price' && purpose === 'public_post') return 'hide'
+  if (kind === 'date' && purpose !== 'customer_support') return 'hide'
   return kind === 'other' ? 'optional' : 'keep'
 }
 
@@ -28,8 +28,7 @@ export const basicRules: RuleEngine = {
           : '至少一处位置不可靠，请在原图中逐处核对并手动画框'
         tips.push({ id, fieldId: id, action: 'review', reason })
       } else if (advice === 'optional') {
-        const reason = field.kind === 'price' ? '请确认是否公开实际支付金额'
-          : field.kind === 'date' ? '请确认是否公开具体下单时间' : '请核对这项内容是否适合分享'
+        const reason = '请核对这项内容是否适合分享'
         tips.push({ id, fieldId: id, action: 'review', reason })
       } else if (advice === 'hide') {
         tips.push({ id, fieldId: id, action: 'hide', reason: '当前用途通常无需公开该字段' })

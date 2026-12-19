@@ -10,12 +10,12 @@ interface PreviewField {
 
 const props = defineProps<{
   file: File
-  card?: boolean
   mode: 'download' | 'attach' | 'review'
   pending?: readonly PreviewField[]
   retained?: readonly PreviewField[]
   review?: readonly PreviewField[]
   manual?: boolean
+  manualNotice?: string
 }>()
 const emit = defineEmits<{ cancel: []; confirm: []; error: []; locate: [fieldId: string] }>()
 const kept = computed(() => props.retained?.map(field => field.label).join('、'))
@@ -89,8 +89,8 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <template v-if="mode !== 'review'">
-      <p v-if="card" class="note" id="preview-guidance" role="status">请核对展示内容和人工修正项。信息卡仅供整理，不作为正式凭证。</p>
-      <div v-else class="note" id="preview-guidance" :class="{ caution: pending?.length }" role="status">
+      <div class="note" id="preview-guidance" :class="{ caution: pending?.length || manualNotice }" role="status">
+        <p v-if="manualNotice">{{ manualNotice }}</p>
         <p v-if="pending?.length" class="pending-fields">
           <template v-for="(field, index) in pending" :key="field.id">
             <span v-if="index">、</span><button type="button" :title="'返回编辑并定位' + field.label"
@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="review?.length">请手动检查{{ review.map(field => field.label).join('、') }}。</p>
         <p v-if="kept">已按你的选择保留{{ kept }}。</p>
-        <p v-if="!pending?.length && !kept && !review?.length">
+        <p v-if="!pending?.length && !kept && !review?.length && !manualNotice">
           {{ manual ? '请检查遮挡范围是否完整。' : '请确认图片中没有其他需要隐藏的内容。' }}
         </p>
       </div>

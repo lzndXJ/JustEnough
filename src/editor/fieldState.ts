@@ -2,7 +2,7 @@ import type { Edits, Rect } from '../contracts/index.ts'
 import type { Area } from './canvas.ts'
 import type { EditorProps } from './index.ts'
 import { addMask, removeMask, updateMask, rectsEqual } from './masks.ts'
-import { buildFieldChoice, FIELD_KIND_LABELS, getFieldMasks, knownFieldRects } from './fields.ts'
+import { buildFieldChoice, fieldLabel, getFieldMasks, knownFieldRects } from './fields.ts'
 
 function covers(mask: Rect, rect: Rect) {
   return mask.x <= rect.x && mask.y <= rect.y &&
@@ -23,7 +23,10 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
   // 由手动遮挡框局部 OCR 派生的字段仅用于建立信息卡，不在原图画布上重复生成叠加遮挡框。
   return fields.filter(field => !field.sourceMaskId).map(field => {
     const id = field.id
-    const label = FIELD_KIND_LABELS[field.kind]
+    const label = fieldLabel(field)
+    const detail = field.positionOnly ? '仅定位，姓名未读清'
+      : (field.kind === 'phone' || field.kind === 'recipient') && field.value.includes('*') ? '部分已打码'
+      : field.kind === 'price' || field.kind === 'date' ? field.value : undefined
     const choice = choices.get(id)
     const keepAll = choice === 'full' && rejected.has(id)
     const suggestion = suggested.get(id)
@@ -57,7 +60,7 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
     // 仍有其他位置待核对时，不能将整行标记为已保留。
     const kept = keptCount > 0 && !pending.length
     return {
-      id, label, available, kept, keptCount, hidden, total, count, handCovered, coveringMasks, areas, pending,
+      id, label, detail, available, kept, keptCount, hidden, total, count, handCovered, coveringMasks, areas, pending,
       partial: count + handCovered > 0 && count + handCovered < total,
       reviewReason: suggestion?.action === 'review' ? suggestion.reason : undefined,
       review: !kept && !hidden && !!suggestion && (!available || suggestion.action === 'review'),

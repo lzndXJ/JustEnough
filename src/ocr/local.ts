@@ -22,14 +22,14 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 // 对齐浏览器解码方向。适度放大小字，限制长截图的工作位图大小。
-async function rasterize(image: SourceImage, signal: AbortSignal) {
+async function rasterize(image: SourceImage, signal: AbortSignal, wide: boolean) {
   const bitmap = await createImageBitmap(image.file)
   try {
     signal.throwIfAborted()
     const { width, height } = bitmap
     if (width !== image.width || height !== image.height) throw new Error('INVALID_SIZE')
     const scale = Math.min(
-      Math.max(1, 1200 / width), 2, 3600 / Math.max(width, height), Math.sqrt(4_000_000 / (width * height)),
+      Math.max(wide ? 1.32 : 1, 1200 / width), 2, 3600 / Math.max(width, height), Math.sqrt(4_000_000 / (width * height)),
     )
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(width * scale))
@@ -105,7 +105,8 @@ export const localRecognizer: Recognizer = {
     async function run() {
       const { createWorker, OEM, PSM } = await import('tesseract.js')
       stop.throwIfAborted()
-      canvas = await rasterize(image, stop)
+      const wide = image.width >= 1.25 * image.height
+      canvas = await rasterize(image, stop, wide)
       stop.throwIfAborted()
       const assets = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', window.location.origin).href
       const languages = ['chi_sim', 'eng']
@@ -123,7 +124,10 @@ export const localRecognizer: Recognizer = {
         await worker.terminate()
         stop.throwIfAborted()
       }
-      await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK })
+      // 桌面订单的收货地址和付款明细常在不同栏，避免将它们强制拼成一行。
+      await worker.setParameters({
+        tessedit_pageseg_mode: wide ? PSM.AUTO : PSM.SINGLE_BLOCK,
+      })
       stop.throwIfAborted()
       const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })
       stop.throwIfAborted()
