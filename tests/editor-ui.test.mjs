@@ -483,6 +483,75 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await field.isChecked())
   })
 
+  await t.test('触屏取消卡片拖动时保留顺序和授权，不打开调档菜单', async t => {
+    const page = await open(t, true)
+    const touch = await touchInput(page)
+    await page.getByRole('button', { name: '信息卡', exact: true }).tap()
+    const rows = page.locator('.card-sheet [data-sort-id]')
+    await rows.first().scrollIntoViewIfNeeded()
+    const visible = () => rows.evaluateAll(items => items.map(el => el.dataset.sortId))
+    const allowed = () => page.locator('[data-card-field-id]:has(input:checked)')
+      .evaluateAll(items => items.map(el => el.dataset.cardFieldId))
+    const before = await visible()
+    assert.deepEqual(before, ['price', 'product'])
+    const box = await rows.first().boundingBox()
+    await touch('touchStart', { id: 1, x: box.x + box.width / 2, y: box.y + box.height / 2 })
+    const active = page.locator('.card-sheet .sorting')
+    await active.waitFor()
+    await touch('touchCancel')
+    await active.waitFor({ state: 'detached' })
+    assert.deepEqual(await visible(), before)
+    assert.deepEqual(await allowed(), before)
+    assert.equal(await page.locator('.quick-bar').count(), 0)
+  })
+
+  await t.test('触屏长按排序支持边缘滚动，普通滑动和多指中断不改顺序', async t => {
+    const page = await open(t, true)
+    const touch = await touchInput(page)
+    await page.getByRole('button', { name: '信息卡', exact: true }).tap()
+    const list = page.locator('.card-fields ol')
+    const panel = page.locator('.panel-controls')
+    const order = () => list.locator('li').evaluateAll(items => items.map(el => el.dataset.sortId))
+    const before = await order()
+    // 让字段超出一屏，确保必须滚动才能命中末行。
+    await page.addStyleTag({ content: '.panel-controls { height: 210px !important; overflow-y: auto !important }' })
+    const first = list.locator('.card-row-body').first()
+    async function start() {
+      await first.evaluate(el => el.scrollIntoView({ block: 'center' }))
+      const box = await first.boundingBox()
+      const point = { id: 1, x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await touch('touchStart', point)
+      return point
+    }
+    const active = list.locator('.sorting')
+    const original = await start()
+    const initial = await panel.evaluate(el => el.scrollTop)
+    for (const dy of [20, 40, 60]) await touch('touchMove', { ...original, y: original.y - dy })
+    await touch('touchEnd')
+    await page.waitForFunction(y => document.querySelector('.panel-controls').scrollTop > y, initial)
+    assert.deepEqual(await order(), before)
+
+    const point = await start()
+    await active.waitFor()
+    await touch('touchStart', point, { ...point, x: point.x + 40, id: 2 })
+    await active.waitFor({ state: 'detached' })
+    await touch('touchEnd')
+    assert.deepEqual(await order(), before)
+
+    const drag = await start()
+    await active.waitFor()
+    const bounds = await panel.boundingBox()
+    await touch('touchMove', { ...drag, y: bounds.y + bounds.height - 30 })
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.panel-controls')
+      return el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+    })
+    await touch('touchEnd')
+    await active.waitFor({ state: 'detached' })
+    assert.deepEqual(await order(), [...before.slice(1), before[0]])
+    assert.equal(await page.locator('.quick-bar').count(), 0)
+  })
+
   await t.test('手机端长按信息栏目触发左侧黄框与右侧文字变色联动且松手不误改勾选，随即轻点另一行正常响应', async t => {
     const page = await open(t, true)
     const touch = await touchInput(page)
@@ -722,7 +791,8 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     const note = await page.locator('#preview-guidance').innerText()
     assert.match(note, /人工修正/)
     assert.doesNotMatch(note, /商品名|地址/)
-    await button('上移手机号码').tap()
+    await page.locator('[data-card-field-id="phone"] .card-row-body').dragTo(
+      page.locator('[data-card-field-id="recipient"] .card-row-body'))
     const first = page.locator('[data-card-field-id]').first()
     assert.equal(await first.getAttribute('data-card-field-id'), 'phone')
     await button('撤销').tap()

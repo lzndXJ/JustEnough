@@ -463,7 +463,7 @@ function outputTests(engine, browserPath) {
     const before = await imageHash(image)
     assert.notEqual(before, phoneOnly)
     const previous = await image.elementHandle()
-    await button('上移手机号码').click()
+    await button('调整手机号码展示粒度').dragTo(button('调整收件人展示粒度'))
     const digest = await imageHash(image)
     assert.notEqual(digest, before)
     const url = await image.getAttribute('src')
