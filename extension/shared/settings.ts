@@ -31,20 +31,29 @@ const VALID_PURPOSES = new Set<Purpose>(['public_post', 'recommend', 'customer_s
 
 /** 将 URL 或主机名规范化为小写主机名（不含端口与路径）。 */
 export function normalizeHost(input: string): string {
-  const trimmed = input.trim().toLowerCase()
-  if (!trimmed) return ''
+  const value = input.trim()
+  if (!value || /[\\\s]/.test(value)) return ''
   try {
-    const parsed = trimmed.includes('://') ? new URL(trimmed) : new URL('https://' + trimmed)
-    return parsed.hostname.toLowerCase()
+    // 裸 IPv6 只有补上方括号后才能交给 URL 解析，不能把末段当成端口截掉。
+    const authority = value.split(/[/?#]/, 1)[0]!
+    const bareIPv6 = !authority.startsWith('[') && authority.split(':').length > 2
+    const address = bareIPv6 ? '[' + authority + ']' : value
+    const url = new URL(address.includes('://') ? address : 'https://' + address)
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return ''
+    const host = url.hostname.replace(/\.$/, '')
+    if (host.startsWith('[')) return host
+    if (host.length > 253 || !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return ''
+    return host
   } catch {
-    return trimmed.replace(/\/.*$/, '').replace(/:\d+$/, '').toLowerCase()
+    return ''
   }
 }
 
 /** 无论历史白名单或全站设置如何，都让本机工具自行处理选图。 */
 export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '')
-  return host === 'localhost' || host.endsWith('.localhost')
+  return host === '0.0.0.0' || host === '::' || host === '[::]' || host === '::1'
+    || host === 'localhost' || host.endsWith('.localhost')
     || /^127(?:\.\d{1,3}){3}$/.test(host) || host === '[::1]'
 }
 

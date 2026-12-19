@@ -1,7 +1,7 @@
 import type { Worker } from 'tesseract.js'
 import type { Rect, SourceImage } from '../contracts/index.ts'
 import type { Recognizer } from './index.ts'
-import { probeOcrAsset, resolveOcrRuntimeBase } from './assets.ts'
+import { isExtensionProtocol, probeOcrAsset, resolveOcrRuntimeBase } from './assets.ts'
 import { imageTiles, rasterTile } from './tiles.ts'
 import { layoutLines } from './layout.ts'
 import { paddleWords } from './paddle.ts'
@@ -199,7 +199,7 @@ export const localRecognizer: Recognizer = {
   async recognize(image, signal) {
     signal.throwIfAborted()
     // 当前 Paddle SDK 的 OpenCV 绑定依赖动态代码生成，MV3 扩展内直接用本地 Tesseract。
-    if (globalThis.location?.protocol === 'chrome-extension:') {
+    if (import.meta.env?.MODE === 'extension' || isExtensionProtocol(globalThis.location?.protocol)) {
       return tesseractRecognizer.recognize(image, signal)
     }
     // 两个整图引擎共用一次超时预算，回退不重新计时。

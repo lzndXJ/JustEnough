@@ -168,7 +168,7 @@ project/
 3. 点击「下载虚构订单测试图」，在网站上传框中选择这张图片。检查弹出的编辑器和遮挡结果，确认后扩展把 PNG 副本填回上传框。网站可能立即上传收到的文件，请使用虚构图片。多图逐张处理，取消或失败时清空本次选择。
 4. 本机回环地址（如 `127.0.0.1`、`localhost` 和 `[::1]`）始终跳过拦截。自动化测试用 `node --test tests/extension.test.mjs` 在浏览器内模拟上传框，无需访问真实购物网站。
 
-当前 PaddleOCR 依赖的 OpenCV 绑定需要动态生成代码。为保留 Manifest V3 的脚本限制，扩展的整图和局部识别均使用本地 Tesseract，识别结果可能与网页版不同。确认回填前请逐项核对。
+当前 PaddleOCR 依赖的 OpenCV 绑定需要动态生成代码。为保留 Manifest V3 的脚本限制，扩展只打包本地 Tesseract 及中英文语言包，整图和局部识别均使用该引擎。网页版仍优先使用 PaddleOCR，两者的识别结果可能不同。确认回填前请逐项核对。
 
 [扩展编辑器](extension/editor/ExtensionEditor.vue) 通过 [createJustEnough](src/host/index.ts) 管理一次编辑。宿主只接收状态为 `confirmed` 的非空副本，拒绝原图对象。取消和错误均无文件。并发打开返回 `BUSY`，无效图片返回 `INVALID_IMAGE`，其他终止性错误返回 `PROCESSING_FAILED`。
 

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { isExtensionProtocol } from '../src/ocr/assets.ts'
 import { chromium } from 'playwright-core'
 import { createServer as createViteServer } from 'vite'
 import {
@@ -46,7 +47,7 @@ const executablePath = process.env.CHROMIUM_PATH || [
 
 describe('Edge 扩展配置与协议单元测试', () => {
   test('旧版白名单及全站设置均不接管本机地址', () => {
-    const loopback = ['localhost', 'test.localhost', '127.0.0.1', '127.0.0.2', '[::1]']
+    const loopback = ['localhost', 'test.localhost', '127.0.0.1', '127.0.0.2', '0.0.0.0', '::', '[::]', '::1', '[::1]']
     const legacy = { ...DEFAULT_SETTINGS, allowedHosts: [...loopback, 'taobao.com'] }
     assert.deepEqual(sanitizeSettings(legacy).allowedHosts, ['taobao.com'])
     for (const host of loopback) {
@@ -55,6 +56,24 @@ describe('Edge 扩展配置与协议单元测试', () => {
       assert.equal(toggleHostProtection(DEFAULT_SETTINGS, host, true), DEFAULT_SETTINGS)
     }
     assert.equal(isHostProtected({ ...legacy, siteMode: 'all' }, 'localhost.example.com'), true)
+  })
+
+  test('裸 IPv6 规范为浏览器主机名，无效地址不进入站点设置', () => {
+    assert.equal(normalizeHost('::1'), '[::1]')
+    assert.equal(normalizeHost('2001:db8::5'), '[2001:db8::5]')
+    const invalid = [':', 'bad host', 'example..com', 'https://foo:bad', 'not:a:host', 'file:///foo']
+    for (const host of invalid) {
+      assert.equal(normalizeHost(host), '')
+      assert.equal(isHostProtected({ ...DEFAULT_SETTINGS, siteMode: 'all' }, host), false)
+    }
+    assert.deepEqual(sanitizeSettings({ allowedHosts: [...invalid, '::1', '2001:db8::5'] }).allowedHosts, ['[2001:db8::5]'])
+  })
+
+  test('扩展协议与普通网页使用不同的 OCR 加载路径', () => {
+    assert.equal(isExtensionProtocol('chrome-extension:'), true)
+    assert.equal(isExtensionProtocol('moz-extension:'), true)
+    assert.equal(isExtensionProtocol('https:'), false)
+    assert.equal(isExtensionProtocol(undefined), false)
   })
 
   test('白名单与全站模式下的子域名暂停、恢复与同级子域隔离一致', () => {
@@ -193,6 +212,25 @@ describe('Edge 扩展配置与协议单元测试', () => {
     assert.equal(isFrameMessage({ channel: 'other', type: 'JE_READY', sessionId: 's-1' }, 's-1'), false)
   })
 
+  test('扩展仅打包 Tesseract，不额外生成 PaddleOCR 或 ORT 资源', { skip: !existsSync(distExtension) }, async () => {
+    assert.deepEqual((await readdir(resolve(distExtension, 'ocr-runtime'))).sort(), [
+      'LICENSE',
+      'LICENSE.md',
+      'chi_sim.traineddata.gz',
+      'eng.traineddata.gz',
+      'tesseract-core-lstm.wasm.js',
+      'tesseract-core-relaxedsimd-lstm.wasm.js',
+      'tesseract-core-simd-lstm.wasm.js',
+      'worker.min.js',
+      'worker.min.js.LICENSE.txt',
+    ].sort())
+    const assets = resolve(distExtension, 'assets')
+    for (const file of await readdir(assets)) {
+      assert.doesNotMatch(file, /worker-entry-|ort-wasm|ort\.bundle|paddle/i)
+      if (file.endsWith('.js')) assert.doesNotMatch(await readFile(resolve(assets, file), 'utf8'), /@paddleocr\/paddleocr-js/)
+    }
+  })
+
   test('Edge Manifest V3 声明符合最小权限与隔离沙箱规范', async () => {
     const manifest = JSON.parse(await readFile(resolve(root, 'extension/manifest.json'), 'utf8'))
     assert.equal(manifest.manifest_version, 3)
@@ -211,8 +249,6 @@ describe('Edge 扩展配置与协议单元测试', () => {
         'extension/editor/index.html',
         'extension/popup/index.html',
         'icons/icon-128.png',
-        'ocr-runtime/worker.min.js',
-        'ocr-runtime/paddle-worker.js',
       ]) {
         assert.equal(existsSync(resolve(distExtension, rel)), true, `缺少扩展构建产物：${rel}`)
       }
@@ -387,12 +423,15 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     const page = await context.newPage()
     t.after(() => page.close())
     page.setDefaultTimeout(20_000)
+    await setExtensionSettings({ defaultPurpose: 'public_post' })
+    t.after(() => setExtensionSettings({}))
     const extId = new URL(context.serviceWorkers()[0].url()).host
     await page.goto('chrome-extension://' + extId + '/extension/popup/index.html')
     const [sample] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: '下载虚构订单测试图' }).click(),
     ])
+    await page.getByRole('status').waitFor({ state: 'hidden', timeout: 5000 })
     const buffer = await readFile(await sample.path())
     const response = await page.goto(shopUrl)
     assert.equal(response.headers()['cross-origin-embedder-policy'], 'require-corp')
@@ -400,6 +439,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
       page.waitForEvent('framenavigated', frame => frame.url().includes('/extension/editor/index.html')),
       page.locator('#native-input').setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer }),
     ])
+    await frame.getByRole('button', { name: '公开晒单 · 更改', exact: true }).waitFor()
     await frame.locator('.field-row').first().waitFor()
     await frame.locator('.picture .mask').first().waitFor()
     assert.equal(await page.locator('#native-result img').count(), 0)

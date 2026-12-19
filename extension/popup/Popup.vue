@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Download, Plus, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/vue'
 import type { Purpose } from '../../src/contracts/index.ts'
 import { BUILTIN_PURPOSES } from '../../src/app/purposeTemplates.ts'
@@ -30,6 +30,15 @@ const injectError = ref('')
 const injecting = ref(false)
 const newHostInput = ref('')
 const notice = ref('')
+let noticeTimer: number | undefined
+
+function showNotice(message: string) {
+  window.clearTimeout(noticeTimer)
+  notice.value = message
+  noticeTimer = window.setTimeout(() => { notice.value = '' }, 2200)
+}
+
+onBeforeUnmount(() => window.clearTimeout(noticeTimer))
 
 const activeOnCurrentSite = computed(() =>
   currentTabSupported.value && isHostProtected(settings.value, currentHost.value),
@@ -106,12 +115,7 @@ async function probeCurrentTab(autoInject = true) {
 
 async function persist(next: ExtensionSettings, hint?: string) {
   settings.value = await saveSettings(next)
-  if (hint) {
-    notice.value = hint
-    window.setTimeout(() => {
-      if (notice.value === hint) notice.value = ''
-    }, 2200)
-  }
+  if (hint) showNotice(hint)
 }
 
 async function toggleGlobalEnabled() {
@@ -130,10 +134,7 @@ async function toggleCurrentSite() {
   const hint = nowProtected
     ? `已为 ${currentHost.value} 开启保护`
     : `已在 ${currentHost.value} 暂停保护`
-  notice.value = hint
-  window.setTimeout(() => {
-    if (notice.value === hint) notice.value = ''
-  }, 2200)
+  showNotice(hint)
   void probeCurrentTab()
 }
 
@@ -151,11 +152,8 @@ async function updateDisplayMode(displayMode: DisplayMode) {
 
 async function addAllowedHost() {
   const host = normalizeHost(newHostInput.value)
-  if (!host) return
-  if (isLoopbackHost(host)) {
-    notice.value = '本机网页不参与上传拦截。'
-    return
-  }
+  if (!host) return showNotice('请输入有效的域名或 HTTP/HTTPS 网址。')
+  if (isLoopbackHost(host)) return showNotice('本机网页不参与上传拦截。')
   newHostInput.value = ''
   const next = toggleHostProtection({ ...settings.value, siteMode: 'allowlist' }, host, true)
   await persist(next, `已添加受保护站点：${host}`)
@@ -180,9 +178,9 @@ async function downloadSample() {
     link.download = 'justenough-fictional-order.png'
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 15_000)
-    notice.value = '已发起虚构订单下载。'
+    showNotice('已发起虚构订单下载。')
   } catch {
-    notice.value = '生成虚构订单失败，请重试。'
+    showNotice('生成虚构订单失败，请重试。')
   } finally {
     downloading.value = false
   }
