@@ -81,12 +81,16 @@ function sendFrameMessage(message: FrameMessage, transfer?: Transferable[]) {
   }
 }
 
-async function deliverResult(result: OpenResult, originalName: string) {
+async function deliverResult(result: OpenResult) {
   if (finished) return
   finished = true
 
   if (result.status === 'confirmed') {
-    const outputName = buildSanitizedFileName(originalName)
+    const outputName = buildSanitizedFileName(
+      result.file.name,
+      meta.value?.queueIndex ?? 0,
+      meta.value?.queueTotal ?? 1,
+    )
     const buffer = await result.file.arrayBuffer()
     if (transportMode === 'iframe') {
       sendFrameMessage(
@@ -184,7 +188,7 @@ async function beginEdit(payload: OpenImagePayload, bytes: Uint8Array) {
     if (!errorText.value) errorText.value = result.message
     return
   }
-  await deliverResult(result, payload.name)
+  await deliverResult(result)
 }
 
 function handleAttach(file: ConfirmedFile) {
@@ -208,7 +212,7 @@ function confirmCancel() {
     settleOpen({ status: 'cancelled' })
     return
   }
-  void deliverResult({ status: 'cancelled' }, meta.value?.name ?? 'screenshot.png')
+  void deliverResult({ status: 'cancelled' })
 }
 
 function onWindowMessage(event: MessageEvent) {
@@ -310,7 +314,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('message', onWindowMessage)
   if (!finished) {
-    void deliverResult({ status: 'cancelled' }, meta.value?.name ?? 'screenshot.png')
+    void deliverResult({ status: 'cancelled' })
   }
   activePort?.disconnect()
   activePort = undefined

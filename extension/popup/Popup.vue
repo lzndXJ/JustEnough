@@ -11,7 +11,6 @@ import {
   normalizeHost,
   saveSettings,
   toggleHostProtection,
-  toRegistrableHost,
   type DisplayMode,
   type ExtensionSettings,
   type SiteMode,
@@ -31,8 +30,6 @@ const notice = ref('')
 const activeOnCurrentSite = computed(() =>
   currentTabSupported.value && isHostProtected(settings.value, currentHost.value),
 )
-
-const siteRuleHost = computed(() => toRegistrableHost(currentHost.value))
 
 async function pingTab(tabId: number): Promise<ContentPingResponse | null> {
   try {
@@ -121,17 +118,18 @@ async function toggleGlobalEnabled() {
 async function toggleCurrentSite() {
   if (!currentTabSupported.value || !currentHost.value) return
   const enable = !activeOnCurrentSite.value
-  const targetHost = enable ? siteRuleHost.value : currentHost.value
   const base = enable && !settings.value.enabled ? { ...settings.value, enabled: true } : settings.value
-  let next = toggleHostProtection(base, targetHost, enable)
-  if (!enable && settings.value.siteMode === 'allowlist') {
-    // 暂停时同步移除匹配当前域名的主域规则，避免仍被父域规则命中。
-    next = {
-      ...next,
-      allowedHosts: next.allowedHosts.filter(rule => currentHost.value !== rule && !currentHost.value.endsWith('.' + rule)),
-    }
-  }
-  await persist(next, enable ? `已为 ${targetHost}（含子域）开启保护` : `已在 ${currentHost.value} 暂停保护`)
+  const next = toggleHostProtection(base, currentHost.value, enable)
+  const saved = await saveSettings(next)
+  settings.value = saved
+  const nowProtected = isHostProtected(saved, currentHost.value)
+  const hint = nowProtected
+    ? `已为 ${currentHost.value} 开启保护`
+    : `已在 ${currentHost.value} 暂停保护`
+  notice.value = hint
+  window.setTimeout(() => {
+    if (notice.value === hint) notice.value = ''
+  }, 2200)
   void probeCurrentTab()
 }
 
@@ -221,7 +219,7 @@ onMounted(async () => {
         @click="toggleCurrentSite"
       >
         <Shield class="btn-icon" />
-        {{ activeOnCurrentSite ? '在此站点暂停拦截' : `启用 ${siteRuleHost} 全站拦截` }}
+        {{ activeOnCurrentSite ? '在此站点暂停拦截' : '在此站点启用拦截' }}
       </button>
       <p v-if="contentStatus === 'ready'" class="diag ok">
         拦截器已注入当前页（检测到 {{ detectedInputs }} 个顶层上传框，动态与子框架上传框也会自动接管）

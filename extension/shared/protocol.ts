@@ -130,6 +130,8 @@ export interface ContentPingResponse {
   readonly fileInputCount: number
 }
 
+const UNSUPPORTED_IMAGE_EXT_RE = /\.(?:webp|gif|bmp|avif|heic|heif|svg|tiff?|ico|jfif)$/i
+
 /** 判断消息是否属于 JustEnough 协议且命中预期 sessionId。 */
 export function isFrameMessage(data: unknown, expectedSessionId: string): data is FrameMessage {
   if (!data || typeof data !== 'object') return false
@@ -139,7 +141,7 @@ export function isFrameMessage(data: unknown, expectedSessionId: string): data i
     && record.sessionId === expectedSessionId
 }
 
-/** 仅拦截 JustEnough 支持的 JPEG 与 PNG 图片，避免误伤 PDF/压缩包等附件。 */
+/** 仅识别 JustEnough 支持自动脱敏的 JPEG 与 PNG 图片。 */
 export function isSupportedImageFile(file: { readonly type: string; readonly name: string }): boolean {
   const mime = file.type.trim().toLowerCase()
   if (mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png') return true
@@ -147,15 +149,75 @@ export function isSupportedImageFile(file: { readonly type: string; readonly nam
   return /\.(?:jpe?g|png)$/i.test(file.name.trim())
 }
 
-/** 生成规范、安全且以 .png 结尾的脱敏副本文件名。 */
-export function buildSanitizedFileName(originalName: string): string {
-  const cleaned = originalName
-    .trim()
-    .replace(/^.*[\\/]/, '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-  const withoutExt = cleaned.replace(/\.[^.]+$/, '').replace(/-justenough$/i, '').trim()
-  const base = (withoutExt || 'screenshot').slice(0, 64)
-  return `${base}-justenough.png`
+/** 识别暂不支持自动脱敏的图片格式（如 WebP / GIF / BMP / AVIF / HEIC / SVG）。 */
+export function isUnsupportedImageFile(file: { readonly type: string; readonly name: string }): boolean {
+  if (isSupportedImageFile(file)) return false
+  const mime = file.type.trim().toLowerCase()
+  if (mime.startsWith('image/')) return true
+  if (!mime || mime === 'application/octet-stream') {
+    return UNSUPPORTED_IMAGE_EXT_RE.test(file.name.trim())
+  }
+  return false
+}
+
+export type BatchDecision =
+  | { readonly kind: 'passthrough_non_image' }
+  | { readonly kind: 'sanitize_images'; readonly images: readonly File[] }
+  | { readonly kind: 'reject_unsupported_image'; readonly message: string }
+  | { readonly kind: 'reject_mixed_non_image'; readonly message: string }
+
+/** 在处理前统一检查整批所选文件，杜绝静默回填任何未脱敏图片或混传文件。 */
+export function inspectSelectedBatch(files: readonly File[]): BatchDecision {
+  const supportedImages: File[] = []
+  let hasUnsupportedImage = false
+  let hasNonImage = false
+
+  for (const file of files) {
+    if (isSupportedImageFile(file)) {
+      supportedImages.push(file)
+    } else if (isUnsupportedImageFile(file)) {
+      hasUnsupportedImage = true
+    } else {
+      hasNonImage = true
+    }
+  }
+
+  if (hasUnsupportedImage) {
+    return {
+      kind: 'reject_unsupported_image',
+      message: '包含暂不支持脱敏的图片格式（仅支持 JPEG / PNG），已清空上传框，请转换格式后重新选择。',
+    }
+  }
+  if (!supportedImages.length) {
+    return { kind: 'passthrough_non_image' }
+  }
+  if (hasNonImage) {
+    return {
+      kind: 'reject_mixed_non_image',
+      message: '请勿将图片与非图片附件混合选择，已清空上传框，请分开上传。',
+    }
+  }
+  return { kind: 'sanitize_images', images: supportedImages }
+}
+
+/**
+ * 仅沿用核心输出模块生成的匿名文件名（JustEnough.png / JustEnough-card.png），
+ * 绝不读取或拼接原图文件名中的姓名、订单号等隐私信息；多图时追加从 1 开始的序号。
+ */
+export function buildSanitizedFileName(
+  exportedName = 'JustEnough.png',
+  queueIndex = 0,
+  queueTotal = 1,
+): string {
+  const normalized = exportedName.trim().toLowerCase()
+  const stem = normalized === 'justenough-card.png' || normalized.startsWith('justenough-card-')
+    ? 'JustEnough-card'
+    : 'JustEnough'
+  if (queueTotal > 1) {
+    const seq = Math.max(1, Math.floor(queueIndex) + 1)
+    return `${stem}-${seq}.png`
+  }
+  return `${stem}.png`
 }
 
 /** 将二进制字节分片为 Base64 字符串，便于经由 chrome.runtime.Port 传输。 */

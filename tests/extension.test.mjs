@@ -12,6 +12,7 @@ import {
   isHostProtected,
   normalizeHost,
   sanitizeSettings,
+  SETTINGS_STORAGE_KEY,
   toggleHostProtection,
   toRegistrableHost,
 } from '../extension/shared/settings.ts'
@@ -19,8 +20,10 @@ import {
   buildSanitizedFileName,
   decodeChunksToBytes,
   encodeBytesToChunks,
+  inspectSelectedBatch,
   isFrameMessage,
   isSupportedImageFile,
+  isUnsupportedImageFile,
   PROTOCOL_CHANNEL,
 } from '../extension/shared/protocol.ts'
 
@@ -42,40 +45,56 @@ const executablePath = process.env.CHROMIUM_PATH || [
 ].filter(Boolean).find(existsSync)
 
 describe('Edge 扩展配置与协议单元测试', () => {
-  test('站点主机名归一化与白名单/全站开关策略正确工作', () => {
+  test('白名单与全站模式下的子域名暂停、恢复与同级子域隔离一致', () => {
     assert.equal(normalizeHost('https://Shop.Example.com:8443/order/123?a=1'), 'shop.example.com')
     assert.equal(normalizeHost('  127.0.0.1:5173/edge-demo.html '), '127.0.0.1')
     assert.equal(normalizeHost(''), '')
-
-    // 默认按白名单启用，本地测试页与主流演示电商主域受保护，其他第三方站点默认不干预
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, '127.0.0.1'), true)
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'localhost'), true)
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'rate.taobao.com'), true)
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'aftersale.jd.com'), true)
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'example.com'), false)
     assert.equal(toRegistrableHost('rate.taobao.com'), 'taobao.com')
     assert.equal(toRegistrableHost('127.0.0.1'), '127.0.0.1')
 
-    // 开启与关闭单个站点
-    const added = toggleHostProtection(DEFAULT_SETTINGS, 'https://shop.example.com/refund', true)
-    assert.equal(isHostProtected(added, 'shop.example.com'), true)
-    const removed = toggleHostProtection(added, 'shop.example.com', false)
-    assert.equal(isHostProtected(removed, 'shop.example.com'), false)
+    // 默认白名单覆盖本地演示与主流电商主域，不误伤后缀相似域名
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, '127.0.0.1'), true)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'localhost'), true)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'rate.taobao.com'), true)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'im.taobao.com'), true)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'aftersale.jd.com'), true)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'faketaobao.com'), false)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'example.com'), false)
 
-    // 主域名白名单自动覆盖同站子域名（适配淘宝/京东等多子域与内嵌客服 iframe），不误伤后缀相似域名
-    const ecommerce = toggleHostProtection(DEFAULT_SETTINGS, 'taobao.com', true)
-    assert.equal(isHostProtected(ecommerce, 'trade.taobao.com'), true)
-    assert.equal(isHostProtected(ecommerce, 'im.taobao.com'), true)
-    assert.equal(isHostProtected(ecommerce, 'faketaobao.com'), false)
+    // 1. 白名单模式（父域 taobao.com 生效）：暂停 rate.taobao.com 不得误关同级子域，恢复后生效
+    const pausedAllowlistSub = toggleHostProtection(DEFAULT_SETTINGS, 'rate.taobao.com', false)
+    assert.equal(isHostProtected(pausedAllowlistSub, 'rate.taobao.com'), false)
+    assert.equal(isHostProtected(pausedAllowlistSub, 'trade.taobao.com'), true)
+    assert.equal(isHostProtected(pausedAllowlistSub, 'im.taobao.com'), true)
+    assert.equal(pausedAllowlistSub.allowedHosts.includes('taobao.com'), true)
+
+    const resumedAllowlistSub = toggleHostProtection(pausedAllowlistSub, 'rate.taobao.com', true)
+    assert.equal(isHostProtected(resumedAllowlistSub, 'rate.taobao.com'), true)
+    assert.equal(isHostProtected(resumedAllowlistSub, 'trade.taobao.com'), true)
+
+    // 2. 白名单模式（独立精确域名）：开启、暂停、恢复往返一致
+    const addedExact = toggleHostProtection(DEFAULT_SETTINGS, 'https://shop.example.com/refund', true)
+    assert.equal(isHostProtected(addedExact, 'shop.example.com'), true)
+    assert.equal(isHostProtected(addedExact, 'other.example.com'), false)
+    const removedExact = toggleHostProtection(addedExact, 'shop.example.com', false)
+    assert.equal(isHostProtected(removedExact, 'shop.example.com'), false)
+
+    // 3. 全站模式：暂停 rate.taobao.com 仅影响当前子域，恢复后立即重新受保护
+    const allMode = sanitizeSettings({ ...DEFAULT_SETTINGS, siteMode: 'all', blockedHosts: [] })
+    assert.equal(isHostProtected(allMode, 'rate.taobao.com'), true)
+    assert.equal(isHostProtected(allMode, 'trade.taobao.com'), true)
+
+    const pausedAllSub = toggleHostProtection(allMode, 'rate.taobao.com', false)
+    assert.equal(isHostProtected(pausedAllSub, 'rate.taobao.com'), false)
+    assert.equal(isHostProtected(pausedAllSub, 'trade.taobao.com'), true)
+
+    const resumedAllSub = toggleHostProtection(pausedAllSub, 'rate.taobao.com', true)
+    assert.equal(isHostProtected(resumedAllSub, 'rate.taobao.com'), true)
+    assert.equal(isHostProtected(resumedAllSub, 'trade.taobao.com'), true)
+    assert.equal(resumedAllSub.blockedHosts.includes('rate.taobao.com'), false)
 
     // 全局总开关关闭后所有站点均停止拦截
-    assert.equal(isHostProtected({ ...added, enabled: false }, '127.0.0.1'), false)
-
-    // 全站模式支持按黑名单单独排除
-    const allMode = sanitizeSettings({ ...DEFAULT_SETTINGS, siteMode: 'all' })
-    assert.equal(isHostProtected(allMode, 'any-shop.example'), true)
-    const excluded = toggleHostProtection(allMode, 'any-shop.example', false)
-    assert.equal(isHostProtected(excluded, 'any-shop.example'), false)
+    assert.equal(isHostProtected({ ...addedExact, enabled: false }, '127.0.0.1'), false)
 
     // 非法存储数据应安全回退到默认配置
     const sanitized = sanitizeSettings({ enabled: 'yes', siteMode: 'unknown', defaultPurpose: 'bad', allowedHosts: [123, 'A.COM'] })
@@ -85,17 +104,40 @@ describe('Edge 扩展配置与协议单元测试', () => {
     assert.deepEqual(sanitized.allowedHosts, ['a.com'])
   })
 
-  test('图片类型过滤、安全文件名构造与跨窗口二进制分片传输一致', () => {
+  test('混合格式批次校验、匿名文件名防泄露与二进制分片传输一致', () => {
     assert.equal(isSupportedImageFile({ type: 'image/png', name: 'a.png' }), true)
     assert.equal(isSupportedImageFile({ type: 'image/jpeg', name: 'a.jpg' }), true)
     assert.equal(isSupportedImageFile({ type: '', name: 'ORDER.JPEG' }), true)
     assert.equal(isSupportedImageFile({ type: 'application/pdf', name: 'invoice.pdf' }), false)
-    assert.equal(isSupportedImageFile({ type: 'text/plain', name: 'note.png' }), false)
+    assert.equal(isSupportedImageFile({ type: 'image/webp', name: 'b.webp' }), false)
 
-    assert.equal(buildSanitizedFileName('order_2026.jpg'), 'order_2026-justenough.png')
-    assert.equal(buildSanitizedFileName('order-justenough.png'), 'order-justenough.png')
-    assert.equal(buildSanitizedFileName('C:\\fakepath\\a:b*c?.jpeg'), 'a_b_c_-justenough.png')
-    assert.equal(buildSanitizedFileName(''), 'screenshot-justenough.png')
+    assert.equal(isUnsupportedImageFile({ type: 'image/webp', name: 'b.webp' }), true)
+    assert.equal(isUnsupportedImageFile({ type: '', name: 'photo.heic' }), true)
+    assert.equal(isUnsupportedImageFile({ type: 'image/png', name: 'a.png' }), false)
+    assert.equal(isUnsupportedImageFile({ type: 'application/pdf', name: 'invoice.pdf' }), false)
+
+    // 整批混合选图校验：绝不允许未脱敏图片或混选附件静默回填
+    const pngA = new File([new Uint8Array([1])], '张三-订单12345.png', { type: 'image/png' })
+    const webpB = new File([new Uint8Array([2])], 'B.webp', { type: 'image/webp' })
+    const pdfC = new File([new Uint8Array([3])], 'invoice.pdf', { type: 'application/pdf' })
+
+    assert.equal(inspectSelectedBatch([pdfC]).kind, 'passthrough_non_image')
+    assert.equal(inspectSelectedBatch([pngA]).kind, 'sanitize_images')
+    assert.equal(inspectSelectedBatch([pngA, webpB]).kind, 'reject_unsupported_image')
+    assert.equal(inspectSelectedBatch([webpB]).kind, 'reject_unsupported_image')
+    assert.equal(inspectSelectedBatch([pngA, pdfC]).kind, 'reject_mixed_non_image')
+
+    // 匿名文件名：绝不保留原图文件名中的姓名、订单号等隐私信息，多图追加序号
+    const singleOriginal = buildSanitizedFileName('JustEnough.png', 0, 1)
+    assert.equal(singleOriginal, 'JustEnough.png')
+    const leakedAttempt = buildSanitizedFileName('张三-订单12345.png', 0, 1)
+    assert.equal(leakedAttempt, 'JustEnough.png')
+    assert.doesNotMatch(leakedAttempt, /张三|12345/)
+
+    assert.equal(buildSanitizedFileName('JustEnough-card.png', 0, 1), 'JustEnough-card.png')
+    assert.equal(buildSanitizedFileName('JustEnough.png', 0, 2), 'JustEnough-1.png')
+    assert.equal(buildSanitizedFileName('JustEnough.png', 1, 2), 'JustEnough-2.png')
+    assert.equal(buildSanitizedFileName('JustEnough-card.png', 1, 2), 'JustEnough-card-2.png')
 
     // 覆盖跨分片二进制编解码与长度篡改检测
     const sample = new Uint8Array(70_000)
@@ -140,8 +182,8 @@ describe('Edge 扩展配置与协议单元测试', () => {
   })
 })
 
-/** 生成一张纯蓝色的 320×180 虚构测试 PNG（避免依赖外部图片）。 */
-async function createSolidBluePng(filePath) {
+/** 生成一张纯色的 320×180 虚构测试 PNG（避免依赖外部图片）。 */
+async function createSolidPng(filePath, rgb = [48, 112, 224]) {
   const { deflateSync } = await import('node:zlib')
   const width = 320
   const height = 180
@@ -151,9 +193,9 @@ async function createSolidBluePng(filePath) {
     raw[rowStart] = 0
     for (let x = 0; x < width; x++) {
       const px = rowStart + 1 + x * 4
-      raw[px] = 48
-      raw[px + 1] = 112
-      raw[px + 2] = 224
+      raw[px] = rgb[0]
+      raw[px + 1] = rgb[1]
+      raw[px + 2] = rgb[2]
       raw[px + 3] = 255
     }
   }
@@ -196,13 +238,23 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
   let httpServer
   let demoUrl = ''
   let tempDir = ''
-  let samplePngPath = ''
+  let piiNamedPngPath = ''
+  let secondPngPath = ''
+  let webpPath = ''
+  let pdfPath = ''
 
   before(async () => {
     tempDir = await mkdtemp(join(tmpdir(), 'justenough-edge-e2e-'))
     const profileDir = join(tempDir, 'edge-profile')
-    samplePngPath = join(tempDir, 'fictional-order.png')
-    await createSolidBluePng(samplePngPath)
+    piiNamedPngPath = join(tempDir, '张三-订单12345.png')
+    secondPngPath = join(tempDir, '李四-订单67890.png')
+    webpPath = join(tempDir, 'unmasked-B.webp')
+    pdfPath = join(tempDir, 'invoice.pdf')
+
+    await createSolidPng(piiNamedPngPath, [48, 112, 224])
+    await createSolidPng(secondPngPath, [200, 80, 60])
+    await writeFile(webpPath, Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00', 'binary'))
+    await writeFile(pdfPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8'))
 
     const demoHtml = await readFile(resolve(root, 'public/edge-demo.html'), 'utf8')
     httpServer = createHttpServer((req, res) => {
@@ -238,7 +290,22 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     if (tempDir) await rm(tempDir, { recursive: true, force: true })
   })
 
-  test('原生 <input type="file"> 选图被隔离拦截，确认后仅回填脱敏黑框 PNG，取消时不泄密原图', async t => {
+  async function setExtensionSettings(patch) {
+    let [sw] = context.serviceWorkers()
+    if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 10_000 })
+    const extId = new URL(sw.url()).host
+    const popup = await context.newPage()
+    try {
+      await popup.goto(`chrome-extension://${extId}/extension/popup/index.html`)
+      await popup.evaluate(async ({ key, defaults, updates }) => {
+        await chrome.storage.local.set({ [key]: { ...defaults, ...updates } })
+      }, { key: SETTINGS_STORAGE_KEY, defaults: DEFAULT_SETTINGS, updates: patch })
+    } finally {
+      await popup.close()
+    }
+  }
+
+  test('原生 <input type="file"> 选图被拦截，确认后回填匿名脱敏 PNG 且脱离 DOM 组件取消零泄密', async t => {
     const page = await context.newPage()
     t.after(() => page.close())
     page.setDefaultTimeout(20_000)
@@ -246,8 +313,8 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await page.goto(demoUrl)
     await page.waitForTimeout(300)
 
-    // 1. 选择本地测试 PNG，验证原事件被阻断且扩展浮层弹出
-    await page.locator('#native-input').setInputFiles(samplePngPath)
+    // 1. 选择含姓名与订单号文件名的测试 PNG，验证原事件被阻断且扩展浮层弹出
+    await page.locator('#native-input').setInputFiles(piiNamedPngPath)
     await page.locator('[data-justenough-overlay="1"]').waitFor({ state: 'attached' })
 
     // 确认前宿主网页绝对不能收到原图
@@ -279,6 +346,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
       const pressed = await drawTool.getAttribute('aria-pressed')
       if (pressed !== 'true') await drawTool.click()
     }
+
     // 等待扩展内本地 OCR 检查收敛（避免识别完成时按安全规则撤回已打开的预览）
     await editorFrame.getByText('正在检查图片，仍可手动框选').waitFor({ state: 'detached', timeout: 25_000 }).catch(() => undefined)
 
@@ -296,10 +364,12 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await confirmBtn.waitFor({ state: 'visible' })
     await confirmBtn.click()
 
-    // 3. 浮层关闭，宿主页面收到名为 fictional-order-justenough.png 的脱敏 PNG
+    // 3. 浮层关闭，宿主页面仅收到匿名文件名 JustEnough.png，绝不泄露原图文件名中的姓名与订单号
     await page.locator('[data-justenough-overlay="1"]').waitFor({ state: 'detached' })
-    const received = page.locator('#native-result [data-received-file="fictional-order-justenough.png"]')
-    await received.waitFor({ state: 'visible' })
+    const receivedFiles = await page.locator('#native-result [data-received-file]').evaluateAll(
+      nodes => nodes.map(node => node.getAttribute('data-received-file')),
+    )
+    assert.deepEqual(receivedFiles, ['JustEnough.png'])
 
     // 核对回填后的图片像素：中心点已被彻底涂黑，左上角保持原蓝色
     const pixels = await page.evaluate(async () => {
@@ -325,7 +395,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
       page.waitForEvent('filechooser'),
       page.locator('#detached-btn').click(),
     ])
-    await chooser.setFiles(samplePngPath)
+    await chooser.setFiles(piiNamedPngPath)
     await page.locator('[data-justenough-overlay="1"]').waitFor({ state: 'attached' })
 
     const secondFrame = await (async () => {
@@ -342,5 +412,85 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await page.locator('[data-justenough-overlay="1"]').waitFor({ state: 'detached' })
     const detachedText = await page.locator('#detached-result').textContent()
     assert.match(detachedText ?? '', /尚未收到文件/)
+  })
+
+  test('独立窗口处理中用同一上传框再次选图后取消，input.files.length 严格为 0', async t => {
+    await setExtensionSettings({ displayMode: 'window' })
+    t.after(() => setExtensionSettings({ displayMode: 'auto' }))
+
+    const page = await context.newPage()
+    t.after(() => page.close())
+    page.setDefaultTimeout(20_000)
+
+    await page.goto(demoUrl)
+    await page.waitForTimeout(300)
+
+    // 1. 首次选择 A.png，弹出独立扩展处理窗口
+    const [editorWindow] = await Promise.all([
+      context.waitForEvent('page', p => p.url().includes('/extension/editor/index.html') && p.url().includes('mode=window')),
+      page.locator('#native-input').setInputFiles(piiNamedPngPath),
+    ])
+    await editorWindow.locator('.picture').waitFor({ state: 'visible' })
+
+    // 2. 独立窗口尚未结束时，回到原网页用同一上传框选择 B.png，必须立即清空 input.files
+    await page.locator('#native-input').setInputFiles(secondPngPath)
+    await page.waitForTimeout(200)
+    const lengthDuringBusy = await page.locator('#native-input').evaluate(el => el.files?.length ?? -1)
+    assert.equal(lengthDuringBusy, 0)
+
+    // 3. 取消 A.png 处理后，断言上传框内仍严格为空，且宿主未收到任何原图
+    const closed = editorWindow.waitForEvent('close', { timeout: 10_000 }).catch(() => undefined)
+    await editorWindow.getByRole('button', { name: '取消上传' }).click()
+    await closed
+    await page.waitForTimeout(250)
+
+    const lengthAfterCancel = await page.locator('#native-input').evaluate(el => el.files?.length ?? -1)
+    assert.equal(lengthAfterCancel, 0)
+    const received = await page.locator('#native-result [data-received-file]').count()
+    assert.equal(received, 0)
+  })
+
+  test('混合选择 A.png + B.webp 或 A.png + PDF 时清空上传框且零静默回填，单独选 PDF 正常放行', async t => {
+    const page = await context.newPage()
+    t.after(() => page.close())
+    page.setDefaultTimeout(20_000)
+
+    await page.goto(demoUrl)
+    await page.waitForTimeout(300)
+
+    // 1. 同时选择 A.png 与不支持脱敏的 B.webp：不弹编辑器，上传框清空，宿主收不到任何文件
+    await page.locator('#multi-input').setInputFiles([piiNamedPngPath, webpPath])
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('[data-justenough-overlay="1"]').count(), 0)
+    assert.equal(await page.locator('#multi-input').evaluate(el => el.files?.length ?? -1), 0)
+    assert.deepEqual(
+      await page.locator('#multi-result [data-received-file]').evaluateAll(
+        nodes => nodes.map(node => node.getAttribute('data-received-file')),
+      ),
+      [],
+    )
+
+    // 2. 同时选择 A.png 与非图片 PDF：清空上传框且不静默混传
+    await page.locator('#multi-input').setInputFiles([piiNamedPngPath, pdfPath])
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('[data-justenough-overlay="1"]').count(), 0)
+    assert.equal(await page.locator('#multi-input').evaluate(el => el.files?.length ?? -1), 0)
+    assert.deepEqual(
+      await page.locator('#multi-result [data-received-file]').evaluateAll(
+        nodes => nodes.map(node => node.getAttribute('data-received-file')),
+      ),
+      [],
+    )
+
+    // 3. 单独选择非图片 PDF：不受拦截，直接放行给宿主网站
+    await page.locator('#multi-input').setInputFiles(pdfPath)
+    const receivedPdf = page.locator('#multi-result [data-received-file="invoice.pdf"]')
+    await receivedPdf.waitFor({ state: 'visible' })
+    assert.deepEqual(
+      await page.locator('#multi-result [data-received-file]').evaluateAll(
+        nodes => nodes.map(node => node.getAttribute('data-received-file')),
+      ),
+      ['invoice.pdf'],
+    )
   })
 })

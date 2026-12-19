@@ -2,8 +2,8 @@ import {
   buildSanitizedFileName,
   decodeChunksToBytes,
   encodeBytesToChunks,
+  inspectSelectedBatch,
   isFrameMessage,
-  isSupportedImageFile,
   PROTOCOL_CHANNEL,
   type ContentPingResponse,
   type FrameMessage,
@@ -249,7 +249,7 @@ function openInIframe(file: File, payload: OpenImagePayload): Promise<SanitizeRe
       if (event.data.type === 'JE_CONFIRMED') {
         const sanitized = new File(
           [event.data.buffer],
-          event.data.name || buildSanitizedFileName(file.name),
+          buildSanitizedFileName(event.data.name, payload.queueIndex, payload.queueTotal),
           { type: 'image/png', lastModified: Date.now() },
         )
         finish({ status: 'confirmed', file: sanitized })
@@ -278,7 +278,7 @@ function openInWindow(file: File, payload: OpenImagePayload): Promise<SanitizeRe
     const sessionId = crypto.randomUUID()
     const port = chrome.runtime.connect({ name: `je-content:${sessionId}` })
     let settled = false
-    let resultName = buildSanitizedFileName(file.name)
+    let resultName = buildSanitizedFileName('JustEnough.png', payload.queueIndex, payload.queueTotal)
     let expectedChunks = 0
     let expectedBytes = 0
     const responseChunks: string[] = []
@@ -347,7 +347,7 @@ function openInWindow(file: File, payload: OpenImagePayload): Promise<SanitizeRe
       }
 
       if (msg.type === 'PORT_RESULT_START') {
-        resultName = msg.name || buildSanitizedFileName(file.name)
+        resultName = buildSanitizedFileName(msg.name, payload.queueIndex, payload.queueTotal)
         expectedChunks = msg.totalChunks
         expectedBytes = msg.byteLength
         responseChunks.length = 0
@@ -405,9 +405,10 @@ async function sanitizeSingleImage(
   queueIndex: number,
   queueTotal: number,
 ): Promise<SanitizeResult> {
+  const mimeType = file.type === 'image/jpeg' || file.type === 'image/jpg' ? 'image/jpeg' : 'image/png'
   const payload: OpenImagePayload = {
-    name: file.name || 'screenshot.png',
-    mimeType: file.type || 'image/png',
+    name: mimeType === 'image/jpeg' ? 'upload.jpg' : 'upload.png',
+    mimeType,
     suggestedPurpose: settings.defaultPurpose,
     queueIndex,
     queueTotal,
@@ -425,21 +426,18 @@ async function sanitizeSingleImage(
   return iframeResult
 }
 
-async function handleInterceptedFiles(input: HTMLInputElement, selectedFiles: readonly File[]) {
+async function handleInterceptedFiles(input: HTMLInputElement, images: readonly File[]) {
   busy = true
   try {
-    const imageTotal = selectedFiles.filter(isSupportedImageFile).length
-    let imageIndex = 0
+    const imageTotal = images.length
     const finalFiles: File[] = []
 
-    for (const file of selectedFiles) {
-      if (!isSupportedImageFile(file)) {
-        finalFiles.push(file)
-        continue
-      }
+    for (let imageIndex = 0; imageIndex < imageTotal; imageIndex++) {
+      const file = images[imageIndex]!
       const result = await sanitizeSingleImage(file, imageIndex, imageTotal)
-      imageIndex++
       if (result.status !== 'confirmed' || !result.file) {
+        // 取消或失败时再次强制清空上传框，确保绝不残留原图。
+        input.value = ''
         if (result.status === 'error') {
           showToast(result.message || '图片处理未完成，原图未上传。', 'warn')
         } else {
@@ -450,7 +448,10 @@ async function handleInterceptedFiles(input: HTMLInputElement, selectedFiles: re
       finalFiles.push(result.file)
     }
 
-    if (!finalFiles.length) return
+    if (!finalFiles.length) {
+      input.value = ''
+      return
+    }
     applyFilesToInput(input, finalFiles)
     showToast(
       imageTotal > 1
@@ -480,21 +481,23 @@ function onFileEventCapture(event: Event) {
   if (bypassInputs.has(target)) return
   if (!isCurrentFrameProtected()) return
 
-  // 若同一选图操作刚在先到的 input 事件中被接管，则直接阻断紧随其后的原生 change 事件。
+  const files = target.files ? Array.from(target.files) : []
+
+  // 区分紧随首次 input 的空 change（静默阻断）与忙碌期间的新非空选择（立即清空防原图残留）。
   if (handlingInputs.has(target)) {
     event.stopImmediatePropagation()
     event.preventDefault()
-    return
-  }
-
-  const files = target.files ? Array.from(target.files) : []
-  if (!files.length) return
-  if (!files.some(isSupportedImageFile)) {
-    if (files.some(f => f.type.startsWith('image/'))) {
-      showToast('JustEnough 当前支持自动脱敏 JPEG / PNG，该图片格式已直接放行。', 'info')
+    if (files.length) {
+      target.value = ''
+      showToast('请先完成当前 JustEnough 隐私处理窗口。', 'warn')
     }
     return
   }
+
+  if (!files.length) return
+
+  const decision = inspectSelectedBatch(files)
+  if (decision.kind === 'passthrough_non_image') return
 
   // 立即截断原始事件并清空上传框，防止目标网站在 input 或 change 阶段抢先读取未脱敏原图。
   event.stopImmediatePropagation()
@@ -506,8 +509,13 @@ function onFileEventCapture(event: Event) {
     return
   }
 
+  if (decision.kind === 'reject_unsupported_image' || decision.kind === 'reject_mixed_non_image') {
+    showToast(decision.message, 'warn')
+    return
+  }
+
   handlingInputs.add(target)
-  void handleInterceptedFiles(target, files)
+  void handleInterceptedFiles(target, decision.images)
 }
 
 if (!alreadyLoaded) {
