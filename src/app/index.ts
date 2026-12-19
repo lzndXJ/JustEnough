@@ -1,7 +1,7 @@
 import type { CustomPurposeTemplate, Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
-import { getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
+import { photoAllowed, getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
 import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
 import { priceValue } from '../priceLabels.ts'
 
@@ -95,7 +95,20 @@ export function createSession(
 ) {
   let customTemplate: CustomPurposeTemplate | undefined = purpose === 'custom' ? initialCustomTemplate : undefined
   const output = createOutput(async (input, signal) => {
-    const file = await services.renderAndVerify(input, signal)
+    const crop = input.mode === 'card' && edits.cardPhoto
+    let photo: ImageBitmap | undefined
+    let file: File
+    try {
+      if (crop) {
+        if (!photoAllowed(crop, image, currentResult().fields, edits)) throw new Error('INVALID_PHOTO')
+        // 先独立裁切，再交给输出模块缩放，避免采样到框外像素。
+        photo = await createImageBitmap(image.file, crop.x, crop.y, crop.width, crop.height)
+        signal?.throwIfAborted()
+      }
+      file = await services.renderAndVerify(input, signal, photo)
+    } finally {
+      photo?.close()
+    }
     // 卡片渲染器不接收原图，只有会话能在此模式下排除误返回的原文件。
     if (file === image.file) throw new Error('INVALID_OUTPUT')
     return file
@@ -217,7 +230,7 @@ export function createSession(
     purpose = next
     customTemplate = resolvedTemplate
     // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
-    const needsReset = edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
+    const needsReset = !!edits.cardPhoto || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
     update(needsReset ? resetForPurpose(edits) : edits)
   }
 
@@ -250,7 +263,7 @@ export function createSession(
             }
           }
         }
-        edits = { ...edits, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
+        edits = { mode: edits.mode, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
       }
       baseFields = result
       merged = undefined

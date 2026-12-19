@@ -63,6 +63,7 @@ export function editsEqual(a: Edits, b: Edits): boolean {
   if (a === b) return true
   return (
     a.mode === b.mode
+    && a.cardPhoto === b.cardPhoto
     && masksEqual(a.masks, b.masks)
     && choicesEqual(a.choices, b.choices)
     && stringsEqual(a.cardOrder, b.cardOrder)

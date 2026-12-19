@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, IdCard, LoaderCircle, Minus, Pencil, Redo2, Undo2 } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ImageMinus, ImagePlus, IdCard, LoaderCircle, Minus, Pencil, Redo2, Undo2 } from '@lucide/vue'
 import type { Edits, Rect, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
 import CanvasBoard, { type MaskDisplayMode } from './CanvasBoard.vue'
 import { canvasAreas, chooseFields, editArea, fieldRows, keepVisible, type FieldRow } from './fieldState.ts'
+import PhotoDialog from './PhotoDialog.vue'
 import CardLayout from './CardLayout.vue'
 import FieldDialog from './FieldDialog.vue'
 import { clearInvalidOriginalChoices, FIELD_KIND_LABELS, getFieldMasks, manualReviewNotice, setFieldVisibility } from './fields.ts'
@@ -18,6 +19,7 @@ const root = ref<HTMLElement>()
 const board = ref<InstanceType<typeof CanvasBoard>>()
 const controls = ref<HTMLElement>()
 const history = shallowRef(createHistory())
+const pickingPhoto = ref(false)
 const editing = ref<string>()
 const maskDisplay = ref<MaskDisplayMode>('outline')
 const currentField = computed(() => props.fields.find(f => f.id === editing.value))
@@ -375,6 +377,11 @@ onUnmounted(() => {
         <span class="divider"></span>
         <button type="button" class="icon" aria-label="撤销" :disabled="!history.past.length" @click="step('undo')"><Undo2 /></button>
         <button type="button" class="icon" aria-label="重做" :disabled="!history.future.length" @click="step('redo')"><Redo2 /></button>
+        <button type="button" class="mode-switch" :aria-label="edits.cardPhoto ? '更换照片' : '添加照片'" @click="pickingPhoto = true">
+          <ImagePlus /><span>{{ edits.cardPhoto ? '更换照片' : '添加照片' }}</span>
+        </button>
+        <button v-if="edits.cardPhoto" type="button" class="mode-switch" aria-label="移除照片"
+          @click="commit({ ...edits, cardPhoto: undefined })"><ImageMinus /><span>移除照片</span></button>
       </div>
       <div class="board-view">
         <div class="card-stage" aria-label="信息卡预览" role="region" tabindex="0">
@@ -383,7 +390,7 @@ onUnmounted(() => {
             <h2>{{ blocked ? '有字段需要核对' : '选择要展示的字段' }}</h2>
             <p>{{ blocked ? '修正或隐藏冲突项后，预览将自动更新。' : '勾选字段展示全文，或点击铅笔选择展示范围。' }}</p>
           </div>
-          <slot v-else name="card-preview" />
+          <slot v-else name="card-preview" :commit="commit" :edit="(id: string) => editing = id" :photo="() => pickingPhoto = true" />
         </div>
       </div>
     </section>
@@ -536,6 +543,8 @@ onUnmounted(() => {
         </slot>
       </div>
     </section>
+    <PhotoDialog v-if="card && pickingPhoto" :image="image" :fields="fields" :edits="edits"
+      @close="pickingPhoto = false" @change="commit" />
     <FieldDialog v-if="currentField" :key="edits.mode" @card="switchMode" :field="currentField" :fields="visibleFields" :edits="edits"
       :reason="rows.find(row => row.id === editing && row.review)?.reviewReason"
       @pick="editing = $event" @change="commit" @visibility="setVisibility" @close="editing = undefined" />

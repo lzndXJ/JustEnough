@@ -70,14 +70,18 @@ function verifyPixels(ctx: CanvasRenderingContext2D, copy: ImageBitmap, masks: r
   }
 }
 
-export const renderAndVerify: RenderAndVerify = async (input, signal) => {
+const regions = new WeakMap<File, ReturnType<typeof drawCard>>()
+export const cardRegions = (file: File) => regions.get(file)
+
+export const renderAndVerify: RenderAndVerify = async (input, signal, photo) => {
   signal?.throwIfAborted()
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
   if (!ctx) throw new Error('NO_CANVAS')
   try {
     let masks: readonly Rect[] = []
-    if (input.mode === 'card') drawCard(ctx, input.rows)
+    let layout: ReturnType<typeof drawCard> | undefined
+    if (input.mode === 'card') layout = drawCard(ctx, input.rows, photo)
     else if (input.mode === 'original') masks = await drawOriginal(ctx, input.source, input.masks, signal)
     else throw new Error('UNSUPPORTED_MODE')
 
@@ -90,6 +94,7 @@ export const renderAndVerify: RenderAndVerify = async (input, signal) => {
     try {
       signal?.throwIfAborted()
       verifyPixels(ctx, copy, masks)
+      if (layout) regions.set(output, layout)
       return output
     } finally {
       copy.close()

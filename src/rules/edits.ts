@@ -38,6 +38,7 @@ export function setFieldVisibility(context: EditContext, fieldId: string, visibi
 export function resetForPurpose(edits: Edits): Edits {
   return {
     ...edits,
+    ...(edits.cardPhoto && { cardPhoto: undefined }),
     rejectedSuggestionIds: [],
     choices: edits.choices.map(choice => ({ ...choice, visibility: 'hidden' })),
   }

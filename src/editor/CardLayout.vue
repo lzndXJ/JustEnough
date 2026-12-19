@@ -40,7 +40,7 @@ function drop(id: string) {
       <button v-if="rows.length > 1" type="button" :disabled="!edits.cardOrder.length"
         @click="emit('change', resetCardOrder(edits))">默认排序</button>
     </header>
-    <p class="muted level-tip">切换用途会重新勾选。手动勾选展示全文，点铅笔调整范围。</p>
+    <p class="muted level-tip">切换用途会重新勾选。勾选展示全文，点击卡片上的字段可调整粒度。</p>
     <ol v-if="rows.length" role="list">
       <li v-for="(row, index) in rows" :key="row.field.id" :data-card-field-id="row.field.id"
         :class="{ 'drag-over': target === row.field.id && dragging !== target }"

@@ -1,5 +1,6 @@
 import type { EditContext, Edits, SourceImage, Suggestion } from '../contracts/index.ts'
 
+export { default as CardActions } from './CardActions.vue'
 export { default as Editor } from './Editor.vue'
 
 /** 遮挡区局部 OCR 识别状态汇总（用于右侧工作台提示）。 */

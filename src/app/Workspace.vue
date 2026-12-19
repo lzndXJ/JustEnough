@@ -5,7 +5,9 @@ import type { ConfirmedFile, CustomPurposeTemplate, Edits, FieldKind, Purpose, S
 import { Editor, acceptSuggestions, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
 import { applyCardPurpose, basicRules } from '../rules/index.ts'
-import { download, renderAndVerify, type Preview } from '../output/index.ts'
+import { CardActions } from '../editor/index.ts'
+import { photoAllowed, samplePhoto } from '../rules/index.ts'
+import { cardRegions, download, renderAndVerify, type Preview } from '../output/index.ts'
 import { createSession } from './index.ts'
 import { cardGuidance, previewGuidance } from './previewGuidance.ts'
 import {
@@ -139,6 +141,10 @@ function applyEdits(edits: Edits) {
       manuallyHidden = new Set(state.value.edits.choices
         .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
       edits = applyCardPurpose({ ...session.editorProps(), edits }, manuallyHidden)
+      if (props.sample && edits.choices.some(c => c.fieldId === 'product' && c.visibility === 'full')
+        && photoAllowed(samplePhoto, props.image, state.value.fields, edits)) {
+        edits = { ...edits, cardPhoto: samplePhoto }
+      }
     } else {
       rememberCardChoices(state.value.edits)
       // 从信息卡返回时默认遮挡全部可定位项，下次切换用途仍可替换这些默认值。
@@ -324,6 +330,8 @@ async function showPreview(keepMessage = false) {
     const code = error instanceof Error ? error.message : ''
     if (code === 'EMPTY_MASKS') {
       message.value = props.sample ? '请先勾选字段或在图上画框。' : '请先在图上拖动，框住要隐藏的内容。'
+    } else if (code === 'INVALID_PHOTO') {
+      message.value = '照片与受保护区域重叠，请移除或重新框选。'
     } else if (code === 'CARD_TOO_LARGE') {
       message.value = '信息卡过长，请减少展示项或缩短修正内容后重新预览。'
     } else if (code === 'DIGEST_UNAVAILABLE') {
@@ -381,10 +389,14 @@ onBeforeUnmount(() => {
 <template>
   <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview && !card }"
     @update:edits="update" @preview="showPreview()">
-    <template #card-preview>
+    <template #card-preview="{ commit, edit, photo }">
       <template v-if="cardUrl">
-        <img ref="cardImage" :key="cardUrl" :src="cardUrl" alt="即将交付的处理副本" draggable="false"
-          @load="cardImageResult" @error="cardImageResult" />
+        <div class="card-sheet">
+          <img ref="cardImage" :key="cardUrl" :src="cardUrl" alt="即将交付的处理副本" draggable="false"
+            @load="cardImageResult" @error="cardImageResult" />
+          <CardActions v-if="preview && cardReady" :regions="cardRegions(preview.file) ?? []"
+            :edits="state.edits" :fields="state.fields" @change="commit" @edit="edit" @photo="photo" />
+        </div>
         <p id="preview-guidance">{{ cardNote }}</p>
       </template>
       <p v-else class="card-empty" role="status">{{ busy ? '正在生成信息卡…' : '预览已暂停' }}</p>
