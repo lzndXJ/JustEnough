@@ -1,6 +1,7 @@
 import type { Worker } from 'tesseract.js'
 import type { Rect, SourceImage } from '../contracts/index.ts'
 import type { Recognizer } from './index.ts'
+import { probeOcrAsset, resolveOcrRuntimeBase } from './assets.ts'
 import { imageTiles, rasterTile } from './tiles.ts'
 import { layoutLines } from './layout.ts'
 import { paddleWords } from './paddle.ts'
@@ -62,10 +63,7 @@ async function rasterizeRegion(image: SourceImage, region: Rect, signal: AbortSi
 
 // 缺少语言包时，createWorker 无法返回可终止的实例。先检查本地资源，正文仅由引擎下载。
 async function checkLanguage(assets: string, code: string, signal: AbortSignal) {
-  const response = await fetch(assets + code + '.traineddata.gz', { method: 'HEAD', signal, mode: 'same-origin' })
-  if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
-    throw new Error('OCR_UNAVAILABLE')
-  }
+  await probeOcrAsset(assets + code + '.traineddata.gz', signal)
 }
 
 /** 仅在调用时加载识别器。每个任务有单独的 Worker，完成或取消后释放。 */
@@ -90,7 +88,7 @@ export const tesseractRecognizer: Recognizer = {
       stop.throwIfAborted()
       bitmap = decoded
       if (bitmap.width !== image.width || bitmap.height !== image.height) throw new Error('INVALID_SIZE')
-      const assets = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', window.location.origin).href
+      const assets = resolveOcrRuntimeBase()
       const languages = ['chi_sim', 'eng']
       await Promise.all(languages.map(code => checkLanguage(assets, code, stop)))
       stop.throwIfAborted()
@@ -160,7 +158,7 @@ export const tesseractRecognizer: Recognizer = {
       const cropped = await rasterizeRegion(image, rect, stop)
       canvas = cropped.canvas
       stop.throwIfAborted()
-      const assets = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', window.location.origin).href
+      const assets = resolveOcrRuntimeBase()
       const languages = ['chi_sim', 'eng']
       await Promise.all(languages.map(code => checkLanguage(assets, code, stop)))
       stop.throwIfAborted()

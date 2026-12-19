@@ -1,6 +1,7 @@
 import type { OcrResultItem, PaddleOCR } from '@paddleocr/paddleocr-js'
 import type { SourceImage } from '../contracts/index.ts'
 import type { OcrWord } from './fields.ts'
+import { probeOcrAsset, resolveOcrRuntimeBase } from './assets.ts'
 import { clipBox, imageTiles, rasterTile } from './tiles.ts'
 
 function lineWord({ poly, text, score }: OcrResultItem, raster: HTMLCanvasElement): OcrWord | undefined {
@@ -53,7 +54,7 @@ async function retryLine(engine: Awaited<ReturnType<typeof PaddleOCR.create>>, b
 
 export async function paddleWords(image: SourceImage, signal: AbortSignal) {
   signal.throwIfAborted()
-  const base = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', location.origin).href
+  const base = resolveOcrRuntimeBase()
   const det = 'PP-OCRv6_small_det'
   const rec = 'PP-OCRv6_small_rec'
   let worker: Worker | undefined
@@ -69,11 +70,7 @@ export async function paddleWords(image: SourceImage, signal: AbortSignal) {
   async function run() {
     // 缺模型时尽早回退，避免先加载 SDK 和创建 Worker。静态站点可能对缺失文件返回首页。
     const probe = AbortSignal.any([stop, AbortSignal.timeout(3_000)])
-    await Promise.all([det, rec].map(async name => {
-      const response = await fetch(base + name + '.tar', { method: 'HEAD', mode: 'same-origin', signal: probe })
-      if (!response.ok || response.headers.get('content-type')?.includes('text/html')
-        || response.headers.get('content-length') === '0') throw new Error('OCR_UNAVAILABLE')
-    }))
+    await Promise.all([det, rec].map(name => probeOcrAsset(base + name + '.tar', probe)))
     stop.throwIfAborted()
     const { PaddleOCR } = await import('@paddleocr/paddleocr-js')
     stop.throwIfAborted()
