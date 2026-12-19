@@ -19,7 +19,7 @@ execFileSync(process.execPath, [resolve(root, 'src/ocr/prepare-assets.mjs')], {
 await rm(outDir, { recursive: true, force: true })
 await mkdir(outDir, { recursive: true })
 
-// 3. 构建扩展 HTML 页面（编辑器独立页、工具栏 Popup、内置兜底测试页）
+// 3. 构建扩展 HTML 页面（编辑器独立页、工具栏 Popup）
 await build({
   root,
   configFile: false,
@@ -34,7 +34,6 @@ await build({
       input: {
         editor: resolve(root, 'extension/editor/index.html'),
         popup: resolve(root, 'extension/popup/index.html'),
-        demo: resolve(root, 'extension/demo/index.html'),
       },
     },
   },

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ExternalLink, Plus, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/vue'
+import { Download, Plus, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/vue'
 import type { Purpose } from '../../src/contracts/index.ts'
 import { BUILTIN_PURPOSES } from '../../src/app/purposeTemplates.ts'
 import { PROTOCOL_CHANNEL, type ContentPingResponse, type RuntimeControlMessage } from '../shared/protocol.ts'
 import {
   DEFAULT_SETTINGS,
   isHostProtected,
+  isLoopbackHost,
   loadSettings,
   normalizeHost,
   saveSettings,
@@ -15,11 +16,14 @@ import {
   type ExtensionSettings,
   type SiteMode,
 } from '../shared/settings.ts'
+import { sampleOrder } from '../../src/app/sample.ts'
 
 const settings = ref<ExtensionSettings>(DEFAULT_SETTINGS)
 const currentHost = ref('')
 const currentTabId = ref<number | undefined>()
 const currentTabSupported = ref(false)
+const excludedLocalPage = computed(() => isLoopbackHost(currentHost.value))
+const downloading = ref(false)
 const contentStatus = ref<'checking' | 'ready' | 'needs_reload' | 'unsupported'>('checking')
 const detectedInputs = ref(0)
 const injectError = ref('')
@@ -148,6 +152,10 @@ async function updateDisplayMode(displayMode: DisplayMode) {
 async function addAllowedHost() {
   const host = normalizeHost(newHostInput.value)
   if (!host) return
+  if (isLoopbackHost(host)) {
+    notice.value = '本机网页不参与上传拦截。'
+    return
+  }
   newHostInput.value = ''
   const next = toggleHostProtection({ ...settings.value, siteMode: 'allowlist' }, host, true)
   await persist(next, `已添加受保护站点：${host}`)
@@ -161,12 +169,23 @@ async function removeAllowedHost(host: string) {
   await persist(next)
 }
 
-function openGuidePage() {
-  void chrome.tabs.create({ url: chrome.runtime.getURL('extension/demo/index.html') })
-}
-
-function openLocalDemoPage() {
-  void chrome.tabs.create({ url: 'http://127.0.0.1:5173/edge-demo.html' })
+async function downloadSample() {
+  downloading.value = true
+  notice.value = ''
+  try {
+    const file = await sampleOrder()
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'justenough-fictional-order.png'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 15_000)
+    notice.value = '已发起虚构订单下载。'
+  } catch {
+    notice.value = '生成虚构订单失败，请重试。'
+  } finally {
+    downloading.value = false
+  }
 }
 
 onMounted(async () => {
@@ -176,7 +195,7 @@ onMounted(async () => {
     if (tab?.url && /^https?:\/\//i.test(tab.url)) {
       currentHost.value = normalizeHost(tab.url)
       currentTabId.value = tab.id
-      currentTabSupported.value = Boolean(currentHost.value)
+      currentTabSupported.value = Boolean(currentHost.value) && !excludedLocalPage.value
     }
   } catch {
     currentTabSupported.value = false
@@ -206,7 +225,7 @@ onMounted(async () => {
       <div class="site-row">
         <div>
           <span class="label">当前标签页</span>
-          <strong class="host">{{ currentTabSupported ? currentHost : '非普通网页（无法注入）' }}</strong>
+          <strong class="host">{{ currentHost || '非普通网页（无法注入）' }}</strong>
         </div>
         <span class="badge" :class="{ on: activeOnCurrentSite }">
           {{ activeOnCurrentSite ? '保护中' : '未启用' }}
@@ -221,7 +240,8 @@ onMounted(async () => {
         <Shield class="btn-icon" />
         {{ activeOnCurrentSite ? '在此站点暂停拦截' : '在此站点启用拦截' }}
       </button>
-      <p v-if="contentStatus === 'ready'" class="diag ok">
+      <p v-if="excludedLocalPage" class="hint">本机网页不参与上传拦截。请在购物网站上使用扩展。</p>
+      <p v-else-if="contentStatus === 'ready'" class="diag ok">
         拦截器已注入当前页（检测到 {{ detectedInputs }} 个顶层上传框，动态与子框架上传框也会自动接管）
       </p>
       <div v-else-if="contentStatus === 'needs_reload'" class="diag warn">
@@ -230,7 +250,7 @@ onMounted(async () => {
           {{ injecting ? '正在热注入…' : '免刷新立即激活当前页' }}
         </button>
       </div>
-      <p v-else-if="!currentTabSupported" class="hint">请打开普通 HTTP/HTTPS 网页或本地演示页以启用上传拦截。</p>
+      <p v-else-if="!currentTabSupported" class="hint">请打开购物网站，在需要上传图片的页面启用拦截。</p>
     </section>
 
     <section class="card">
@@ -254,8 +274,8 @@ onMounted(async () => {
       <label class="field">
         <span class="label">拦截作用范围</span>
         <select :value="settings.siteMode" @change="updateSiteMode(($event.target as HTMLSelectElement).value as SiteMode)">
-          <option value="allowlist">仅在已启用站点生效（推荐，演示更稳）</option>
-          <option value="all">所有 HTTP/HTTPS 网页默认启用</option>
+          <option value="allowlist">仅在已启用站点生效（推荐）</option>
+          <option value="all">所有 HTTP/HTTPS 网页（本机除外）</option>
         </select>
       </label>
 
@@ -281,12 +301,9 @@ onMounted(async () => {
       </div>
     </section>
 
-    <section class="footer-actions">
-      <button type="button" class="btn secondary" @click="openLocalDemoPage">
-        <ExternalLink class="btn-icon" />打开本地演示页
-      </button>
-      <button type="button" class="btn ghost" @click="openGuidePage">演示指南与测试图</button>
-    </section>
+    <button type="button" class="btn secondary full" :disabled="downloading" @click="downloadSample">
+      <Download class="btn-icon" />下载虚构订单测试图
+    </button>
 
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p class="privacy-foot">所有识别与遮挡均在本地浏览器内存完成，不抓包、不上传原图。</p>
@@ -368,10 +385,7 @@ body {
 .btn.primary:hover { background: #333; }
 .btn.secondary { background: #f4f4f5; color: #161616; border-color: #e4e4e7; }
 .btn.secondary:hover { background: #e8e8ec; }
-.btn.ghost { background: transparent; color: #52525b; border-color: #e4e4e7; }
-.btn.ghost:hover { background: #f4f4f5; }
 .btn-icon { width: 14px; height: 14px; }
-.footer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .hint { margin: 0; font-size: 11px; color: #666; line-height: 1.45; }
 .diag { margin: 0; font-size: 11px; padding: 6px 8px; border-radius: 6px; line-height: 1.45; }
 .diag.ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }

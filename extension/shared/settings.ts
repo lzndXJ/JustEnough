@@ -20,7 +20,7 @@ export const SETTINGS_STORAGE_KEY = 'justenough.edge.settings.v1'
 export const DEFAULT_SETTINGS: ExtensionSettings = Object.freeze({
   enabled: true,
   siteMode: 'allowlist',
-  allowedHosts: Object.freeze(['127.0.0.1', 'localhost', 'taobao.com', 'tmall.com', 'jd.com']),
+  allowedHosts: Object.freeze(['taobao.com', 'tmall.com', 'jd.com']),
   blockedHosts: Object.freeze([]),
   resumedHosts: Object.freeze([]),
   defaultPurpose: 'customer_support',
@@ -39,6 +39,13 @@ export function normalizeHost(input: string): string {
   } catch {
     return trimmed.replace(/\/.*$/, '').replace(/:\d+$/, '').toLowerCase()
   }
+}
+
+/** 无论历史白名单或全站设置如何，都让本机工具自行处理选图。 */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  return host === 'localhost' || host.endsWith('.localhost')
+    || /^127(?:\.\d{1,3}){3}$/.test(host) || host === '[::1]'
 }
 
 /** 提取适合主域规则的根域名（如 rate.taobao.com -> taobao.com；IP/localhost 保持原样）。 */
@@ -60,7 +67,7 @@ function sanitizeHosts(value: unknown, fallback: readonly string[]): readonly st
   for (const item of value) {
     if (typeof item !== 'string') continue
     const host = normalizeHost(item)
-    if (host) unique.add(host)
+    if (host && !isLoopbackHost(host)) unique.add(host)
   }
   return [...unique]
 }
@@ -108,7 +115,7 @@ function inheritsPause(host: string, blockedHosts: readonly string[]): boolean {
 export function isHostProtected(settings: ExtensionSettings, rawHost: string): boolean {
   if (!settings.enabled) return false
   const host = normalizeHost(rawHost)
-  if (!host) return false
+  if (!host || isLoopbackHost(host)) return false
   if (settings.siteMode === 'allowlist' && !settings.allowedHosts.some(rule => hostMatchesRule(host, rule))) return false
   return settings.resumedHosts.includes(host) || !settings.blockedHosts.some(rule => hostMatchesRule(host, rule))
 }
@@ -124,7 +131,7 @@ export function toggleHostProtection(
   enable: boolean,
 ): ExtensionSettings {
   const host = normalizeHost(rawHost)
-  if (!host) return settings
+  if (!host || isLoopbackHost(host)) return settings
 
   let allowedHosts = settings.allowedHosts
   if (settings.siteMode === 'allowlist') {

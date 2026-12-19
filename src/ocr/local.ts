@@ -82,7 +82,8 @@ export const tesseractRecognizer: Recognizer = {
     async function run() {
       const { createWorker, OEM, PSM } = await import('tesseract.js')
       stop.throwIfAborted()
-      const wide = image.width >= 1.25 * image.height
+      // 横向和方形订单常有左右分栏，纵向长图保留单栏识别。
+      const autoLayout = image.width >= image.height
       const decoded = await createImageBitmap(image.file)
       if (stop.aborted) decoded.close()
       stop.throwIfAborted()
@@ -104,14 +105,13 @@ export const tesseractRecognizer: Recognizer = {
         await worker.terminate()
         stop.throwIfAborted()
       }
-      // 桌面订单的收货地址和付款明细常在不同栏，避免将它们强制拼成一行。
       await worker.setParameters({
-        tessedit_pageseg_mode: wide ? PSM.AUTO : PSM.SINGLE_BLOCK,
+        tessedit_pageseg_mode: autoLayout ? PSM.AUTO : PSM.SINGLE_BLOCK,
       })
       stop.throwIfAborted()
       const lines: OcrWord[][] = []
       for (const tile of imageTiles(image)) {
-        const scale = Math.min(2, Math.max(wide ? 1.32 : 1, 1200 / tile.rect.width))
+        const scale = Math.min(2, Math.max(autoLayout ? 1.32 : 1, 1200 / tile.rect.width))
         const canvas = rasterTile(bitmap, tile.rect, scale)
         try {
           const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })
@@ -198,6 +198,10 @@ export const tesseractRecognizer: Recognizer = {
 export const localRecognizer: Recognizer = {
   async recognize(image, signal) {
     signal.throwIfAborted()
+    // 当前 Paddle SDK 的 OpenCV 绑定依赖动态代码生成，MV3 扩展内直接用本地 Tesseract。
+    if (globalThis.location?.protocol === 'chrome-extension:') {
+      return tesseractRecognizer.recognize(image, signal)
+    }
     // 两个整图引擎共用一次超时预算，回退不重新计时。
     const stop = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
     try {

@@ -58,7 +58,7 @@ npm run dev
 
 首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后通过临时文件原子写入已忽略的 `public/ocr-runtime/`。安装脚本会移除校验失败的缓存，下载失败时提示改用 Tesseract。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和备用 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
 
-两个入口的外部图片优先使用 [PaddleOCR](src/ocr/paddle.ts)。每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。最多选两个低分文字区域放大、增强对比度后重试。模型不可用或整图未提取出字段时，改用 Tesseract。两种整图引擎共用 45 秒时限，取消、超时或图片尺寸不符时直接停止。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
+网页版的外部图片优先使用 [PaddleOCR](src/ocr/paddle.ts)。每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。最多选两个低分文字区域放大、增强对比度后重试。模型不可用或整图未提取出字段时，改用 Tesseract。两种整图引擎共用 45 秒时限，取消、超时或图片尺寸不符时直接停止。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
 
 本地开发与预览服务设置了跨源隔离响应头，支持的浏览器最多使用三个 WASM 线程。部署静态站点时，可为同源应用配置 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。宿主不支持隔离时自动使用单线程，识别可能较慢。
 
@@ -129,8 +129,7 @@ project/
 │  ├─ rules/       C  把用途、字段与明确选择转换成允许输出的内容
 │  └─ output/      D  文件生成、校验和交付
 ├─ tests/             公共接口示例和跨模块测试
-├─ extension/         Edge 扩展、编辑弹窗和演示指南
-├─ edge-demo.html     开发时的扩展上传测试页
+├─ extension/         Edge 扩展、工具栏菜单和编辑弹窗
 ├─ public/            本地静态资源
 ├─ AGENTS.md          AI 协作与提交前检查
 ├─ vite.config.ts     Vue 构建和本地开发配置
@@ -162,12 +161,14 @@ project/
 
 **预览**只接受当前会话最新一份文件。返回编辑时调用 `backToEdit()`。改动、重新生成、收到新的识别结果或关闭会话都会让旧预览失效。`createOutput` 会向 `renderAndVerify(input, signal?)` 传入取消信号，已有单参数实现仍可使用。遇到 `STALE_PREVIEW` 时丢弃旧结果，用户重新预览后再确认。生成失败时保留编辑内容。
 
-## Edge 扩展与本地上传测试
+## 在购物网站使用 Edge 扩展
 
 1. 运行 `npm run build:extension`，在 Edge 的 `edge://extensions/` 页面打开开发人员模式，选择「加载解压缩的扩展」并选中 `dist-extension/`。更新后重新构建并在扩展管理页重新加载。
-2. 在扩展菜单的「演示指南与测试图」下载虚构订单。运行 `npm run dev`，打开[本地上传测试页](http://127.0.0.1:5173/edge-demo.html)。该页仅用于开发，网页正式构建不包含它。
-3. 从上传框选择测试图，核对遮挡并确认添加凭证，检查网页收到的 PNG。多图逐张处理，取消或失败时清空本次选择。扩展本身可独立运行。
-4. 构建扩展后执行 `node --test tests/extension.test.mjs`，使用本机 Edge 或 Chromium 检查上传拦截、回填和取消。
+2. 打开购物网站的图片上传页面，点击工具栏的 JustEnough，确认当前站点显示「保护中」。默认启用淘宝、天猫、京东及其子域，其他站点可点击「在此站点启用拦截」。扩展可独立运行，无需启动本地服务器。
+3. 点击「下载虚构订单测试图」，在网站上传框中选择这张图片。检查弹出的编辑器和遮挡结果，确认后扩展把 PNG 副本填回上传框。网站可能立即上传收到的文件，请使用虚构图片。多图逐张处理，取消或失败时清空本次选择。
+4. 本机回环地址（如 `127.0.0.1`、`localhost` 和 `[::1]`）始终跳过拦截。自动化测试用 `node --test tests/extension.test.mjs` 在浏览器内模拟上传框，无需访问真实购物网站。
+
+当前 PaddleOCR 依赖的 OpenCV 绑定需要动态生成代码。为保留 Manifest V3 的脚本限制，扩展的整图和局部识别均使用本地 Tesseract，识别结果可能与网页版不同。确认回填前请逐项核对。
 
 [扩展编辑器](extension/editor/ExtensionEditor.vue) 通过 [createJustEnough](src/host/index.ts) 管理一次编辑。宿主只接收状态为 `confirmed` 的非空副本，拒绝原图对象。取消和错误均无文件。并发打开返回 `BUSY`，无效图片返回 `INVALID_IMAGE`，其他终止性错误返回 `PROCESSING_FAILED`。
 

@@ -1,3 +1,5 @@
+import { isLoopbackHost } from '../shared/settings.ts'
+
 /**
  * 运行于网页 MAIN World 的极简兼容钩子。
  * 处理“动态创建但未插入 DOM 树即触发选图”的 <input type="file">
@@ -6,6 +8,7 @@
  * 本脚本不读取任何图片数据，也不向页面暴露任何扩展内部对象。
  */
 (() => {
+  if (isLoopbackHost(location.hostname)) return
   const MARK = Symbol.for('justenough.edge.detachedHook.v1')
   const globalObj = window as unknown as Record<symbol, boolean>
   if (globalObj[MARK]) return
