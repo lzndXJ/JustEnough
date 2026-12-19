@@ -19,7 +19,7 @@ const board = ref<InstanceType<typeof CanvasBoard>>()
 const controls = ref<HTMLElement>()
 const history = shallowRef(createHistory())
 const editing = ref<string>()
-const maskDisplay = ref<MaskDisplayMode>('solid')
+const maskDisplay = ref<MaskDisplayMode>('outline')
 const currentField = computed(() => props.fields.find(f => f.id === editing.value))
 const card = computed(() => props.edits.mode === 'card')
 const cleaned = computed(() => clearInvalidOriginalChoices(props.edits, props.fields))
@@ -27,6 +27,8 @@ const collapsed = ref(matchMedia('(max-width: 760px) and (max-height: 620px)').m
 const visibleFields = computed(() => card.value ? props.fields : props.fields.filter(field => !field.sourceMaskId && getFieldMasks(field) !== null))
 const manualNotice = computed(() => manualReviewNotice(props.fields))
 const rows = computed(() => fieldRows({ fields: visibleFields.value, edits: props.edits, suggestions: props.suggestions }))
+// 识别进行中先保持左右分栏布局，避免识别结果返回后右侧面板弹出导致左侧画布宽度骤缩闪烁。
+const showSidePanel = computed(() => card.value || rows.value.length > 0 || props.recognition === 'loading')
 const maskExtractedFields = computed(() => props.fields.filter(f => Boolean(f.sourceMaskId)))
 const baseFieldIds = computed(() => props.fields.filter(f => !f.sourceMaskId).map(f => f.id).join('\0'))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
@@ -38,11 +40,118 @@ const hovered = ref<string>()
 const selected = ref<string>()
 const fieldsHover = ref<string>()
 const fieldsFocus = ref<string>()
-const linked = computed(() => areas.value.find(a => a.id === (hovered.value ?? selected.value))?.fieldId)
+const fieldsTouchHold = ref<string>()
+const ocrHover = ref<string>()
+const ocrTouchHold = ref<string>()
+const LONG_PRESS_MS = 320
+const LONG_PRESS_MOVE_TOLERANCE = 8
+interface TouchHoldState {
+  pointerId: number
+  kind: 'field' | 'ocr'
+  id: string
+  startX: number
+  startY: number
+  timer: number | undefined
+  active: boolean
+}
+let touchHold: TouchHoldState | undefined
+let suppressClickUntil = 0
+
+const activeField = computed(() => fieldsTouchHold.value ?? fieldsHover.value ?? fieldsFocus.value)
+const activeOcrMask = computed(() => ocrTouchHold.value ?? ocrHover.value)
+const canvasLinkedField = computed(() => areas.value.find(a => a.id === (hovered.value ?? selected.value))?.fieldId)
+const linked = computed(() => activeField.value ?? canvasLinkedField.value)
 const highlight = computed(() => {
-  const id = fieldsHover.value ?? fieldsFocus.value
-  return rows.value.find(r => r.id === id)?.areas.map(a => a.id) ?? []
+  if (activeField.value) {
+    const row = rows.value.find(r => r.id === activeField.value)
+    if (!row) return []
+    const ids = new Set(row.areas.map(a => a.id))
+    for (const maskId of row.coveringMasks) ids.add(maskId)
+    return [...ids]
+  }
+  return activeOcrMask.value ? [activeOcrMask.value] : []
 })
+
+function clearTouchHold(keepSuppress = false) {
+  if (touchHold?.timer !== undefined) window.clearTimeout(touchHold.timer)
+  if (keepSuppress && touchHold?.active) suppressClickUntil = Date.now() + 450
+  touchHold = undefined
+  fieldsTouchHold.value = undefined
+  ocrTouchHold.value = undefined
+}
+
+function revealFieldTarget(kind: 'field' | 'ocr', id: string) {
+  if (kind === 'ocr') {
+    board.value?.revealArea(id)
+    return
+  }
+  const row = rows.value.find(r => r.id === id)
+  const targetId = row?.areas[0]?.id ?? row?.coveringMasks[0]
+  if (targetId) board.value?.revealArea(targetId)
+}
+
+function onRowPointerEnter(event: PointerEvent, kind: 'field' | 'ocr', id: string) {
+  if (event.pointerType === 'touch') return
+  if (kind === 'field') fieldsHover.value = id
+  else ocrHover.value = id
+}
+
+function onRowPointerLeave(event: PointerEvent, kind: 'field' | 'ocr', id: string) {
+  if (event.pointerType === 'touch') return
+  if (kind === 'field' && fieldsHover.value === id) fieldsHover.value = undefined
+  else if (kind === 'ocr' && ocrHover.value === id) ocrHover.value = undefined
+}
+
+function onRowPointerDown(event: PointerEvent, kind: 'field' | 'ocr', id: string) {
+  if (event.pointerType !== 'touch' || !event.isPrimary) return
+  clearTouchHold()
+  const state: TouchHoldState = {
+    pointerId: event.pointerId,
+    kind,
+    id,
+    startX: event.clientX,
+    startY: event.clientY,
+    timer: undefined,
+    active: false,
+  }
+  state.timer = window.setTimeout(() => {
+    if (touchHold !== state) return
+    state.active = true
+    suppressClickUntil = Date.now() + 500
+    if (kind === 'field') fieldsTouchHold.value = id
+    else ocrTouchHold.value = id
+    revealFieldTarget(kind, id)
+  }, LONG_PRESS_MS)
+  touchHold = state
+}
+
+function onRowPointerMove(event: PointerEvent) {
+  if (!touchHold || touchHold.pointerId !== event.pointerId || touchHold.active) return
+  if (Math.hypot(event.clientX - touchHold.startX, event.clientY - touchHold.startY) > LONG_PRESS_MOVE_TOLERANCE) {
+    clearTouchHold()
+  }
+}
+
+function onRowPointerEnd(event: PointerEvent) {
+  if (!touchHold || touchHold.pointerId !== event.pointerId) return
+  clearTouchHold(true)
+}
+
+function onRowContextMenu(event: MouseEvent) {
+  if (touchHold || Date.now() < suppressClickUntil) event.preventDefault()
+}
+
+function onRowClickCapture(event: MouseEvent) {
+  if (Date.now() >= suppressClickUntil) return
+  suppressClickUntil = 0
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+function isOcrItemLinked(maskId?: string) {
+  if (!maskId) return false
+  return activeOcrMask.value === maskId || hovered.value === maskId || selected.value === maskId
+}
 
 function commit(next: Edits) {
   const change = pushHistory(history.value, props.edits, next)
@@ -185,7 +294,11 @@ watch([() => props.edits, () => props.recognition], ([edits, status], [before, p
   if (status === 'ready' && prevStatus !== 'ready') return
   if (edits !== before && card.value && included.value && !blocked.value) emit('preview')
 })
-watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image, () => props.recognition],
+const purposeSignature = computed(() => props.purpose + ':' + (props.customTemplate
+  ? props.customTemplate.id + ':' + props.customTemplate.hideKinds.join(',')
+  : ''))
+
+watch([purposeSignature, baseFieldIds, () => props.edits, () => props.image, () => props.recognition],
   ([purpose, baseIds, edits, image, status], [prevPurpose, prevBaseIds, prevEdits, prevImage, prevStatus]) => {
     // 首次识别期间保留原图画框历史。信息卡的旧快照则不能恢复到新证据上。
     if (!prevBaseIds.length && baseIds.length && edits.mode === 'original') {
@@ -199,16 +312,32 @@ watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image, 
     board.value?.reset()
     // 从原图字段进入信息卡时保留该字段的编辑弹窗。
     if (changedSource || purpose !== prevPurpose || edits.mode !== 'card') editing.value = undefined
-    selected.value = fieldsHover.value = fieldsFocus.value = undefined
+    selected.value = fieldsHover.value = fieldsFocus.value = ocrHover.value = undefined
+    clearTouchHold()
     // 即使当前快照不变，旧用途下的撤销和重做记录也可能包含展示许可。
     history.value = createHistory()
   })
-onMounted(() => window.addEventListener('keydown', keydown))
-onUnmounted(() => window.removeEventListener('keydown', keydown))
+function onWindowBlur() {
+  clearTouchHold()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', keydown)
+  window.addEventListener('pointerup', onRowPointerEnd)
+  window.addEventListener('pointercancel', onRowPointerEnd)
+  window.addEventListener('blur', onWindowBlur)
+})
+onUnmounted(() => {
+  clearTouchHold()
+  window.removeEventListener('keydown', keydown)
+  window.removeEventListener('pointerup', onRowPointerEnd)
+  window.removeEventListener('pointercancel', onRowPointerEnd)
+  window.removeEventListener('blur', onWindowBlur)
+})
 </script>
 
 <template>
-  <div ref="root" class="workspace" :class="{ 'manual-view': !rows.length && !card, collapsed }">
+  <div ref="root" class="workspace" :class="{ 'manual-view': !showSidePanel, collapsed }">
     <section v-if="card" class="board" aria-label="信息卡编辑">
       <div class="toolbar">
         <button type="button" class="mode-switch" @click="switchMode"><ArrowLeft />原图遮挡</button>
@@ -237,7 +366,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
       </template>
     </CanvasBoard>
     <section class="panel" aria-label="遮挡设置">
-      <div v-if="rows.length || card" class="panel-controls" ref="controls">
+      <div v-if="showSidePanel" class="panel-controls" ref="controls">
         <slot name="purpose" />
         <CardLayout v-if="card" :rows="cardRows" :fields="fields" :edits="edits"
           @change="commit" @edit="editing = $event" />
@@ -261,7 +390,13 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
                 <button type="button" class="mask-ocr-link" :disabled="busy" @click="switchMode">查看信息卡</button>
               </div>
               <ul class="mask-ocr-list">
-                <li v-for="item in maskExtractedFields" :key="item.id">
+                <li v-for="item in maskExtractedFields" :key="item.id" :data-source-mask="item.sourceMaskId"
+                  :class="{ 'is-linked': isOcrItemLinked(item.sourceMaskId) }"
+                  @pointerenter="item.sourceMaskId && onRowPointerEnter($event, 'ocr', item.sourceMaskId)"
+                  @pointerleave="item.sourceMaskId && onRowPointerLeave($event, 'ocr', item.sourceMaskId)"
+                  @pointerdown="item.sourceMaskId && onRowPointerDown($event, 'ocr', item.sourceMaskId)"
+                  @pointermove="onRowPointerMove" @pointerup="onRowPointerEnd" @pointercancel="onRowPointerEnd"
+                  @contextmenu="onRowContextMenu" @click.capture="onRowClickCapture">
                   <b>{{ FIELD_KIND_LABELS[item.kind] }}</b>：{{ item.value }}
                 </li>
               </ul>
@@ -274,41 +409,50 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
               <span>遮挡区为图片，暂不做后续处理</span>
             </div>
           </div>
-          <div class="field-head">
-            <h2 :title="sample ? '示例订单字段' : undefined">选择要遮挡的内容</h2>
-            <button class="collapse-fields" type="button" :aria-expanded="!collapsed" aria-controls="field-list"
-              @click="toggleFields">选择遮挡项<ChevronDown /></button>
-            <button class="icon edit-fields" type="button" aria-label="编辑字段" title="编辑字段"
-              @click="editing = rows[0]?.id"><Pencil /></button>
-          </div>
-          <p v-if="manualNotice" class="invalid-notice" role="status">{{ manualNotice }}</p>
-          <div v-if="cleaned !== edits" class="invalid-notice">
-            <p>有些勾选项无法自动遮挡。请清除无效选择，再手动框选。已画的框会保留。</p>
-            <button type="button" class="invalid-choice" @click="commit(cleaned)">清除无效选择</button>
-          </div>
-          <div class="options" id="field-list">
-            <div v-for="row in rows" :key="row.id" class="field-row" :data-field="row.id"
-              :class="{ 'is-linked': linked === row.id, 'is-checked': row.available && row.count + row.handCovered > 0 }"
-              @pointerenter="fieldsHover = row.id" @pointerleave="fieldsHover = undefined"
-              @focusin="fieldsFocus = focusVisible($event) ? row.id : undefined" @focusout="fieldsFocus = undefined">
-              <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined"
-                :aria-checked="row.partial ? 'mixed' : row.count + row.handCovered > 0"
-                @click="choose(row)">
-                <span class="tick"><Minus v-if="row.partial" /><Check v-else-if="row.count || row.handCovered" /></span>
-                <span class="field-copy">
-                  <span>{{ row.label }}</span>
-                  <span v-if="row.detail" class="field-detail">{{ row.detail }}<template v-if="row.total > 1"> · {{ row.total }} 处</template></span>
-                </span>
-                <span v-if="fieldStatus(row)" class="field-state" :class="{ badge: row.pending.length && !row.partial }">
-                  {{ fieldStatus(row) }}
-                </span>
-              </button>
-              <button type="button" class="icon edit-row" :aria-label="'编辑' + row.label" :title="'编辑' + row.label"
-                @click="editing = row.id"><Pencil /></button>
-              <button v-if="row.pending.length" type="button" class="keep" :aria-label="'保留' + row.label + (row.partial ? '的其余位置' : '')"
-                @click="keep(row)">{{ row.partial ? '保留其余' : '保留' }}</button>
+          <template v-if="rows.length">
+            <div class="field-head">
+              <h2 :title="sample ? '示例订单字段' : undefined">选择要遮挡的内容</h2>
+              <button class="collapse-fields" type="button" :aria-expanded="!collapsed" aria-controls="field-list"
+                @click="toggleFields">选择遮挡项<ChevronDown /></button>
+              <button class="icon edit-fields" type="button" aria-label="编辑字段" title="编辑字段"
+                @click="editing = rows[0]?.id"><Pencil /></button>
             </div>
-          </div>
+            <p v-if="manualNotice" class="invalid-notice" role="status">{{ manualNotice }}</p>
+            <div v-if="cleaned !== edits" class="invalid-notice">
+              <p>有些勾选项无法自动遮挡。请清除无效选择，再手动框选。已画的框会保留。</p>
+              <button type="button" class="invalid-choice" @click="commit(cleaned)">清除无效选择</button>
+            </div>
+            <div class="options" id="field-list">
+              <div v-for="row in rows" :key="row.id" class="field-row" :data-field="row.id"
+                :class="{ 'is-linked': linked === row.id, 'is-checked': row.available && row.count + row.handCovered > 0 }"
+                @pointerenter="onRowPointerEnter($event, 'field', row.id)"
+                @pointerleave="onRowPointerLeave($event, 'field', row.id)"
+                @pointerdown="onRowPointerDown($event, 'field', row.id)"
+                @pointermove="onRowPointerMove" @pointerup="onRowPointerEnd" @pointercancel="onRowPointerEnd"
+                @contextmenu="onRowContextMenu" @click.capture="onRowClickCapture"
+                @focusin="fieldsFocus = focusVisible($event) ? row.id : undefined" @focusout="fieldsFocus = undefined">
+                <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined"
+                  :aria-checked="row.partial ? 'mixed' : row.count + row.handCovered > 0"
+                  @click="choose(row)">
+                  <span class="tick"><Minus v-if="row.partial" /><Check v-else-if="row.count || row.handCovered" /></span>
+                  <span class="field-copy">
+                    <span>{{ row.label }}</span>
+                    <span v-if="row.detail" class="field-detail">{{ row.detail }}<template v-if="row.total > 1"> · {{ row.total }} 处</template></span>
+                  </span>
+                  <span v-if="fieldStatus(row)" class="field-state" :class="{ badge: row.pending.length && !row.partial }">
+                    {{ fieldStatus(row) }}
+                  </span>
+                </button>
+                <button type="button" class="icon edit-row" :aria-label="'编辑' + row.label" :title="'编辑' + row.label"
+                  @click="editing = row.id"><Pencil /></button>
+                <button v-if="row.pending.length" type="button" class="keep" :aria-label="'保留' + row.label + (row.partial ? '的其余位置' : '')"
+                  @click="keep(row)">{{ row.partial ? '保留其余' : '保留' }}</button>
+              </div>
+            </div>
+          </template>
+          <p v-else-if="recognition === 'loading'" class="recognizing-status" role="status">
+            <LoaderCircle class="spin" />正在检查图片，仍可手动框选
+          </p>
         </template>
       </div>
       <div v-else class="manual">

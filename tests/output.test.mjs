@@ -131,6 +131,13 @@ function outputTests(engine, browserPath) {
     return page
   }
 
+  async function openSampleEditor(t) {
+    const page = await openPage(t)
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.locator('[data-purpose-option="public_post"]').click()
+    return page
+  }
+
   for (const fixture of cases) {
     test(fixture.name + '，下载与预览逐字节一致', async t => {
       const page = await openPage(t)
@@ -266,7 +273,7 @@ function outputTests(engine, browserPath) {
   })
 
   test('从原图字段进入信息卡，区县与精细区间下载只包含授权结果', async t => {
-    const page = await openPage(t)
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await page.getByRole('radio', { name: '自己选择' }).check()
     await button('编辑收货地址').click()
@@ -316,7 +323,7 @@ function outputTests(engine, browserPath) {
   }
 
   test('同时存在可展示行和冲突项时，核对并隐藏冲突项后才开放预览', async t => {
-    const page = await openPage(t)
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
     await button('编辑收件人').click()
@@ -355,7 +362,7 @@ function outputTests(engine, browserPath) {
   }
 
   test('生成中确认返回原图，迟到的卡片不能替换当前原图副本', async t => {
-    const page = await openPage(t)
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await delayPhoneCard(page)
     await button('原图遮挡').click()
@@ -371,7 +378,7 @@ function outputTests(engine, browserPath) {
   })
 
   test('取消编码后保留卡片编辑，迟到的旧回调不覆盖新预览', async t => {
-    const page = await openPage(t)
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await delayPhoneCard(page)
     await button('生成中 · 取消').click()
@@ -386,7 +393,7 @@ function outputTests(engine, browserPath) {
   })
 
   test('独立页信息卡下载失败保留授权，重新预览并下载相同内容', async t => {
-    const page = await openPage(t)
+    const page = await openSampleEditor(t)
     const digest = await previewPhoneCard(page)
     await page.evaluate(() => {
       const click = HTMLAnchorElement.prototype.click
@@ -437,7 +444,7 @@ function outputTests(engine, browserPath) {
   })
 
   test('独立页修改遮挡后，实际下载与最新预览一致', async t => {
-    const page = await openPage(t)
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     const preview = page.getByAltText('即将交付的处理副本')
     await button('预览处理结果').click()

@@ -1,42 +1,52 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Check, ChevronDown, Download, LoaderCircle } from '@lucide/vue'
-import type { ConfirmedFile, Edits, Purpose, SourceImage } from '../contracts/index.ts'
+import { Check, ChevronDown, Download, LoaderCircle, Pencil, Plus, Trash2 } from '@lucide/vue'
+import type { ConfirmedFile, CustomPurposeTemplate, Edits, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
 import { Editor, acceptSuggestions, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
 import { applyCardPurpose, basicRules } from '../rules/index.ts'
 import { download, renderAndVerify, type Preview } from '../output/index.ts'
 import { createSession } from './index.ts'
 import { cardGuidance, previewGuidance } from './previewGuidance.ts'
+import {
+  BUILTIN_PURPOSES, describeCustomTemplate, purposeOptionKey, resolvePurposeOptionKey, usePurposeTemplates,
+} from './purposeTemplates.ts'
 import CopyPreview from './ui/CopyPreview.vue'
+import PurposeTemplateDialog from './ui/PurposeTemplateDialog.vue'
 
 const props = defineProps<{
   image: SourceImage
   sample: boolean
   embedded?: boolean
   initialPurpose?: Purpose
+  initialCustomTemplate?: CustomPurposeTemplate | undefined
 }>()
 const emit = defineEmits<{
   attach: [file: ConfirmedFile]
   change: [dirty: boolean]
   rendering: [active: boolean]
 }>()
-const purposes = [
-  { id: 'public_post', label: '公开晒单', note: '自动勾选姓名、手机号、地址、订单号、金额和时间。', cardNote: '推荐展示商品和价格区间。' },
-  { id: 'recommend', label: '推荐朋友', note: '自动勾选收件信息、订单号和时间，可保留价格。', cardNote: '推荐展示商品和实际金额。' },
-  { id: 'customer_support', label: '联系客服', note: '自动勾选收件信息，可保留订单号、金额和时间供客服核对。', cardNote: '推荐展示商品、订单编号、金额和时间。' },
-  { id: 'custom', label: '自己选择', note: '仅保留手动遮挡，可自行勾选或框选。', cardNote: '清空推荐，自行选择展示内容。' },
-] as const
-const session = createSession(props.image, props.initialPurpose ?? 'public_post', {
-  rules: basicRules, renderAndVerify,
-  recognizer: props.sample ? sampleRecognizer(props.image.file) : localRecognizer,
-  regionRecognizer: localRecognizer,
-  onAsyncUpdate({ invalidated }) {
-    if (closed) return
-    if (invalidated) discardPreview('遮挡区识别结果已更新，请核对后重新预览。')
-    state.value = session.editorProps()
+
+const { templates, saveTemplate, deleteTemplate } = usePurposeTemplates()
+const templateDialogOpen = ref(false)
+const editingTemplate = shallowRef<CustomPurposeTemplate>()
+
+const session = createSession(
+  props.image,
+  props.initialPurpose ?? 'public_post',
+  {
+    rules: basicRules,
+    renderAndVerify,
+    recognizer: props.sample ? sampleRecognizer(props.image.file) : localRecognizer,
+    regionRecognizer: localRecognizer,
+    onAsyncUpdate({ invalidated }) {
+      if (closed) return
+      if (invalidated) discardPreview('遮挡区识别结果已更新，请核对后重新预览。')
+      state.value = session.editorProps()
+    },
   },
-})
+  props.initialCustomTemplate,
+)
 const state = shallowRef(session.editorProps())
 let saved = state.value.edits
 const message = ref('')
@@ -71,11 +81,27 @@ const purposeGroup = ref<HTMLFieldSetElement>()
 const delayed = ref(false)
 let generation = 0
 let timer: number | undefined
-const purpose = computed({
-  get: () => state.value.purpose,
-  set: changePurpose,
+
+const purposeKey = computed({
+  get: () => purposeOptionKey(state.value.purpose, state.value.customTemplate),
+  set: (value: string) => {
+    const resolved = resolvePurposeOptionKey(value, templates.value)
+    changePurpose(resolved.purpose, resolved.customTemplate)
+  },
 })
-const currentPurpose = computed(() => purposes.find(item => item.id === purpose.value)!)
+
+const currentPurposeMeta = computed(() => {
+  if (state.value.purpose === 'custom' && state.value.customTemplate) {
+    const tpl = state.value.customTemplate
+    return {
+      label: tpl.name,
+      note: describeCustomTemplate(tpl),
+      cardNote: '按自定义模板展示未遮挡的安全信息。',
+    }
+  }
+  return BUILTIN_PURPOSES.find(item => item.id === state.value.purpose)!
+})
+
 const guidance = computed(() => previewGuidance(
   state.value, fieldRows(state.value), props.sample, manualReviewNotice(state.value.fields),
 ))
@@ -167,8 +193,16 @@ function applyOriginalSuggestions() {
   if (next !== edits) session.update(next)
 }
 
-function changePurpose(purpose: Purpose) {
-  if (purpose === state.value.purpose) return
+function sameTemplate(a?: CustomPurposeTemplate, b?: CustomPurposeTemplate) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.id === b.id && a.name === b.name && a.hideKinds.length === b.hideKinds.length
+    && a.hideKinds.every((kind, idx) => kind === b.hideKinds[idx])
+}
+
+function changePurpose(purpose: Purpose, customTemplate?: CustomPurposeTemplate) {
+  const nextTemplate = purpose === 'custom' ? customTemplate : undefined
+  if (purpose === state.value.purpose && sameTemplate(state.value.customTemplate, nextTemplate)) return
   const edits = state.value.edits
   if (edits.mode === 'original') {
     // 只撤掉上个用途的自动勾选。手动隐藏、修正值和独立画框继续保留。
@@ -176,11 +210,37 @@ function changePurpose(purpose: Purpose) {
       (choice.visibility === 'hidden' || choice.correctedValue !== undefined))
     session.update({ ...edits, choices })
   } else rememberCardChoices(edits)
-  session.changePurpose(purpose)
+  session.changePurpose(purpose, nextTemplate)
   if (edits.mode === 'card') session.update(applyCardPurpose(session.editorProps(), manuallyHidden))
   else applyOriginalSuggestions()
   editedInMode = false
   changed()
+}
+
+function openCreateTemplate() {
+  editingTemplate.value = undefined
+  templateDialogOpen.value = true
+}
+
+function openEditTemplate(template: CustomPurposeTemplate) {
+  editingTemplate.value = template
+  templateDialogOpen.value = true
+}
+
+function onSaveTemplate(payload: { id?: string; name: string; hideKinds: FieldKind[] }) {
+  const savedTemplate = saveTemplate(payload)
+  const wasCurrent = state.value.customTemplate?.id === savedTemplate.id
+  templateDialogOpen.value = false
+  editingTemplate.value = undefined
+  if (!payload.id || wasCurrent) {
+    changePurpose('custom', savedTemplate)
+  }
+}
+
+function onDeleteTemplate(template: CustomPurposeTemplate) {
+  const wasCurrent = state.value.customTemplate?.id === template.id
+  deleteTemplate(template.id)
+  if (wasCurrent) changePurpose('public_post')
 }
 
 async function recognize() {
@@ -337,25 +397,46 @@ onBeforeUnmount(() => {
     </template>
     <template #purpose>
       <button v-if="!expanded" ref="purposeButton" class="purpose-change" type="button"
-        :title="card ? currentPurpose.cardNote : currentPurpose.note" @click="expandPurpose">
+        :title="card ? currentPurposeMeta.cardNote : currentPurposeMeta.note" @click="expandPurpose">
         发给客服 <span>· 更改</span>
       </button>
       <template v-else>
         <fieldset ref="purposeGroup" class="purpose-group">
           <legend>分享用途</legend>
           <div class="purposes">
-            <label v-for="item in purposes" :key="item.id" :title="card ? item.cardNote : item.note">
-              <input v-model="purpose" type="radio" name="purpose" :value="item.id" />
+            <label v-for="item in BUILTIN_PURPOSES" :key="item.id" :title="card ? item.cardNote : item.note">
+              <input v-model="purposeKey" type="radio" name="purpose" :value="item.id" />
               {{ item.label }}
             </label>
           </div>
+          <div v-if="templates.length" class="custom-purposes">
+            <div v-for="tpl in templates" :key="tpl.id" class="custom-purpose-row"
+              :class="{ active: purposeKey === 'template:' + tpl.id }">
+              <label :title="describeCustomTemplate(tpl)">
+                <input v-model="purposeKey" type="radio" name="purpose" :value="'template:' + tpl.id" />
+                <span>{{ tpl.name }}</span>
+              </label>
+              <button type="button" class="icon mini" :aria-label="'编辑模板 ' + tpl.name" :title="'编辑模板 ' + tpl.name"
+                @click="openEditTemplate(tpl)"><Pencil /></button>
+              <button type="button" class="icon mini" :aria-label="'删除模板 ' + tpl.name" :title="'删除模板 ' + tpl.name"
+                @click="onDeleteTemplate(tpl)"><Trash2 /></button>
+            </div>
+          </div>
+          <button type="button" class="custom-purpose-add" @click="openCreateTemplate">
+            <Plus />自定义自动遮挡模板
+          </button>
         </fieldset>
-        <label class="purpose-compact">
-          <select ref="purposeSelect" v-model="purpose" aria-label="分享用途">
-            <option v-for="item in purposes" :key="item.id" :value="item.id">{{ item.label }}</option>
-          </select>
-          <ChevronDown aria-hidden="true" />
-        </label>
+        <div class="purpose-compact-wrap">
+          <label class="purpose-compact">
+            <select ref="purposeSelect" v-model="purposeKey" aria-label="分享用途">
+              <option v-for="item in BUILTIN_PURPOSES" :key="item.id" :value="item.id">{{ item.label }}</option>
+              <option v-for="tpl in templates" :key="tpl.id" :value="'template:' + tpl.id">{{ tpl.name }}</option>
+            </select>
+            <ChevronDown aria-hidden="true" />
+          </label>
+          <button type="button" class="icon compact-template-btn" aria-label="新建自定义模板" title="新建自定义模板"
+            @click="openCreateTemplate"><Plus /></button>
+        </div>
       </template>
     </template>
     <template v-if="delayed" #progress>
@@ -367,6 +448,8 @@ onBeforeUnmount(() => {
   <CopyPreview v-if="preview && !card" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
     :guidance="guidance" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
+  <PurposeTemplateDialog v-if="templateDialogOpen" :editing="editingTemplate"
+    @save="onSaveTemplate" @close="templateDialogOpen = false" />
   <dialog v-if="modeChange" ref="switchDialog" class="dialog replace-dialog" aria-labelledby="mode-title"
     aria-describedby="mode-description" @cancel.prevent="decideMode(false)">
     <div class="dialog-head">

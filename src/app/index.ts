@@ -1,4 +1,4 @@
-import type { Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
+import type { CustomPurposeTemplate, Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
 import { getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
@@ -79,8 +79,21 @@ function mergeMaskFields(baseFields: readonly Field[], results: ReadonlyMap<stri
   return { fields: [...base, ...unique], status: { extracted: unique.length, matchedExisting, ignoredImages } }
 }
 
+function sameCustomTemplate(a?: CustomPurposeTemplate, b?: CustomPurposeTemplate): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.id === b.id && a.name === b.name && a.hideKinds.length === b.hideKinds.length
+    && a.hideKinds.every((kind, index) => kind === b.hideKinds[index])
+}
+
 /** A 的页面和嵌入弹窗共用此会话。每次选图新建，退出时 close。 */
-export function createSession(image: SourceImage, purpose: Purpose, services: Services) {
+export function createSession(
+  image: SourceImage,
+  purpose: Purpose,
+  services: Services,
+  initialCustomTemplate?: CustomPurposeTemplate,
+) {
+  let customTemplate: CustomPurposeTemplate | undefined = purpose === 'custom' ? initialCustomTemplate : undefined
   const output = createOutput(async (input, signal) => {
     const file = await services.renderAndVerify(input, signal)
     // 卡片渲染器不接收原图，只有会话能在此模式下排除误返回的原文件。
@@ -179,7 +192,7 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
   function editorProps(): EditorProps {
     ensureOpen()
     const { fields, status } = currentResult()
-    const context = { purpose, fields, edits }
+    const context = customTemplate ? { purpose, customTemplate, fields, edits } : { purpose, fields, edits }
     return {
       ...context,
       image,
@@ -197,10 +210,12 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
     edits = sanitizeStaleMaskRefs(next)
   }
 
-  function changePurpose(next: Purpose) {
+  function changePurpose(next: Purpose, nextTemplate?: CustomPurposeTemplate) {
     ensureOpen()
-    if (purpose === next) return
+    const resolvedTemplate = next === 'custom' ? nextTemplate : undefined
+    if (purpose === next && sameCustomTemplate(customTemplate, resolvedTemplate)) return
     purpose = next
+    customTemplate = resolvedTemplate
     // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
     const needsReset = edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
     update(needsReset ? resetForPurpose(edits) : edits)
@@ -251,7 +266,11 @@ export function createSession(image: SourceImage, purpose: Purpose, services: Se
   async function preview(): Promise<Preview> {
     ensureOpen()
     return output.preview(() => {
-      const content = services.rules.resolve({ purpose, fields: currentResult().fields, edits })
+      const content = services.rules.resolve(
+        customTemplate
+          ? { purpose, customTemplate, fields: currentResult().fields, edits }
+          : { purpose, fields: currentResult().fields, edits },
+      )
       if (content.mode !== edits.mode) throw new Error('MODE_MISMATCH')
       if (content.mode === 'card') return { mode: 'card', rows: content.rows }
       return {

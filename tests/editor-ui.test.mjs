@@ -25,9 +25,10 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
       hasTouch: mobile, isMobile: mobile, reducedMotion: 'reduce',
     })
     t.after(() => page.close())
-    page.setDefaultTimeout(6000)
+    page.setDefaultTimeout(15_000)
     await page.goto(new URL(embedded ? '/demo/after-sales' : '/', server.resolvedUrls.local[0]).href)
-    if (embedded) await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    if (!embedded) await page.locator('[data-purpose-option="public_post"]').click()
     await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).waitFor()
     return page
   }
@@ -51,7 +52,116 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(black, '预览文件的整个指定区域应为不透明纯黑')
   }
 
-  await t.test('框选默认实心遮挡并支持切换中空线框，预览始终遮黑且自适应大小有效', async t => {
+  await t.test('首页默认进入选图界面，选图后选择四项分享用途模板或自定义命名模板再进入微调编辑', async t => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+    t.after(() => page.close())
+    page.setDefaultTimeout(15_000)
+    await page.goto(new URL('/', server.resolvedUrls.local[0]).href)
+
+    // 1. 进入后首先出现选图界面，不直接展示样例图编辑画布
+    await page.locator('.picker-stage').waitFor()
+    assert.equal(await page.locator('.picture').count(), 0)
+    assert.equal(await page.locator('.workspace').count(), 0)
+
+    // 2. 选择示例订单后进入四项分享用途模板选择界面
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.locator('.purpose-stage').waitFor()
+    assert.equal(await page.locator('.workspace').count(), 0)
+    for (const id of ['public_post', 'recommend', 'customer_support', 'custom']) {
+      assert.equal(await page.locator(`[data-purpose-option="${id}"]`).count(), 1)
+    }
+
+    // 3. 选择「联系客服」模板进入微调编辑，按该模板自动遮挡 3 处
+    await page.locator('[data-purpose-option="customer_support"]').click()
+    await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).waitFor()
+    assert.equal(await page.locator('.mask').count(), 3)
+    assert.equal(await page.getByRole('checkbox', { name: /订单编号/ }).isChecked(), false)
+
+    // 4. 返回选图并重新选图，创建自定义命名模板（仅自动遮挡手机号码、收货地址、金额）
+    await page.getByRole('button', { name: '重新选图', exact: true }).click()
+    await page.locator('.picker-stage').waitFor()
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.getByRole('button', { name: '新建自定义模板', exact: true }).click()
+    const dlg = page.locator('dialog.template-dialog')
+    await dlg.waitFor()
+    await dlg.getByLabel('模板名称').fill('发小红书晒图')
+    await dlg.getByRole('checkbox', { name: /收件人/ }).click()
+    await dlg.getByRole('checkbox', { name: /金额/ }).click()
+    await dlg.getByRole('button', { name: '保存并进入编辑', exact: true }).click()
+
+    // 5. 自动按自定义模板遮挡 3 处（手机号码、收货地址、单价），收件人与订单编号未自动遮挡
+    await page.getByRole('button', { name: '选中遮挡框 手机号码', exact: true }).waitFor()
+    assert.equal(await page.locator('.mask').count(), 3)
+    assert.equal(await page.getByRole('checkbox', { name: /手机号码/ }).isChecked(), true)
+    assert.equal(await page.getByRole('checkbox', { name: /收货地址/ }).isChecked(), true)
+    assert.equal(await page.getByRole('checkbox', { name: /单价/ }).isChecked(), true)
+    assert.equal(await page.getByRole('checkbox', { name: /收件人/ }).isChecked(), false)
+    assert.equal(await page.getByRole('checkbox', { name: /订单编号/ }).isChecked(), false)
+    assert.equal(await page.getByRole('radio', { name: '发小红书晒图', exact: true }).isChecked(), true)
+
+    // 6. 在微调编辑阶段编辑该自定义模板（改为仅遮挡金额）并立即生效
+    await page.getByRole('button', { name: '编辑模板 发小红书晒图', exact: true }).click()
+    await dlg.waitFor()
+    await dlg.getByLabel('模板名称').fill('仅遮金额')
+    await dlg.getByRole('checkbox', { name: /手机号码/ }).click()
+    await dlg.getByRole('checkbox', { name: /收货地址/ }).click()
+    await dlg.getByRole('button', { name: '保存修改', exact: true }).click()
+    assert.equal(await page.locator('.mask').count(), 1)
+    assert.equal(await page.getByRole('checkbox', { name: /单价/ }).isChecked(), true)
+    assert.equal(await page.getByRole('radio', { name: '仅遮金额', exact: true }).isChecked(), true)
+
+    // 7. 仅保存模板名称和字段类型，绝不写入任何 OCR 正文；刷新后模板仍在并可删除
+    const stored = await page.evaluate(() => localStorage.getItem('justenough.custom-purpose-templates.v1') ?? '')
+    assert.match(stored, /仅遮金额/)
+    assert.doesNotMatch(stored, /138|林栖梧|JE2026/)
+    await page.reload()
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.locator('.custom-template-trigger', { hasText: '仅遮金额' }).waitFor()
+    await page.getByRole('button', { name: '删除模板 仅遮金额', exact: true }).click()
+    assert.equal(await page.locator('.custom-template-trigger', { hasText: '仅遮金额' }).count(), 0)
+  })
+
+  await t.test('PC 端进入微调编辑时首帧即按自适应尺寸渲染，不先按原图放置再闪烁缩放', async t => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' })
+    t.after(() => page.close())
+    page.setDefaultTimeout(15_000)
+    await page.goto(new URL('/', server.resolvedUrls.local[0]).href)
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.locator('.purpose-stage').waitFor()
+
+    // 在点击进入微调编辑前挂载观察器，记录 .picture 可见后的全部尺寸快照
+    await page.evaluate(() => {
+      const history = []
+      window.__pictureSizes = history
+      const record = () => {
+        const el = document.querySelector('.picture')
+        if (!el) return
+        const style = getComputedStyle(el)
+        if (style.visibility === 'hidden') return
+        const rect = el.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) return
+        const w = Math.round(rect.width)
+        const h = Math.round(rect.height)
+        const last = history.at(-1)
+        if (!last || last[0] !== w || last[1] !== h) history.push([w, h])
+      }
+      const mo = new MutationObserver(record)
+      mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
+      window.__stopPictureWatch = () => mo.disconnect()
+    })
+
+    await page.locator('[data-purpose-option="public_post"]').click()
+    await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).waitFor()
+    await page.waitForTimeout(120)
+    const sizes = await page.evaluate(() => {
+      window.__stopPictureWatch?.()
+      return window.__pictureSizes
+    })
+    assert.equal(sizes.length, 1, 'PC 端可见后应一步到位为最终自适应尺寸，不应发生先默认放置再闪缩: ' + JSON.stringify(sizes))
+    assert.ok(sizes[0][0] < 960 && sizes[0][1] < 1240, '示例大图应按自适应缩小渲染而非 100% 原始尺寸')
+  })
+
+  await t.test('框选默认中空线框并支持切换实心遮挡，预览始终遮黑且自适应大小有效', async t => {
     const page = await open(t)
     const mask = page.locator('.picture .mask').first()
     const readMark = () => mask.evaluate(el => {
@@ -60,19 +170,19 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     })
     const solidBtn = page.getByRole('button', { name: '遮挡', exact: true })
     const outlineBtn = page.getByRole('button', { name: '中空线框', exact: true })
-    assert.equal(await solidBtn.getAttribute('aria-pressed'), 'true')
-    assert.equal(await outlineBtn.getAttribute('aria-pressed'), 'false')
-    const solidMark = await readMark()
-    assert.deepEqual(solidMark, ['rgb(17, 17, 17)', 'solid', 'rgb(17, 17, 17)'])
-    assert.equal(await page.locator('.guide').count(), 0)
-
-    // 切换为中空线框后显示透明绿线框，再切回遮挡恢复实心遮挡。
-    await outlineBtn.click()
     assert.equal(await outlineBtn.getAttribute('aria-pressed'), 'true')
+    assert.equal(await solidBtn.getAttribute('aria-pressed'), 'false')
     const outlineMark = await readMark()
     assert.deepEqual(outlineMark, ['rgba(0, 0, 0, 0)', 'solid', 'rgb(22, 133, 84)'])
+    assert.equal(await page.locator('.guide').count(), 0)
+
+    // 切换为实心遮挡后显示深黑填充，再切回中空线框恢复透明绿线框。
     await solidBtn.click()
-    assert.deepEqual(await readMark(), solidMark)
+    assert.equal(await solidBtn.getAttribute('aria-pressed'), 'true')
+    const solidMark = await readMark()
+    assert.deepEqual(solidMark, ['rgb(17, 17, 17)', 'solid', 'rgb(17, 17, 17)'])
+    await outlineBtn.click()
+    assert.deepEqual(await readMark(), outlineMark)
 
     // 验证主显示自适应图片大小：手动放大后点击「自适应」或 Ctrl+0 恢复完整适配。
     const autoFitBtn = page.getByRole('button', { name: '自适应图片大小', exact: true })
@@ -101,14 +211,18 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await page.locator('.picture [data-area-id]').count(), 0)
     await page.locator('.draw-tool').click()
     await page.locator('.manual-view .canvas-area').press('Enter')
-    // 键盘新建框会自动选中：实心遮挡底色为深黑，外圈为高对比绿色选中描边。
+    // 键盘新建框在默认中空线框模式下保持透明绿线框；切到实心遮挡（取消选中）后呈深黑实心，再次选中呈绿边。
+    assert.deepEqual(await readMark(), outlineMark)
+    await solidBtn.click()
+    assert.deepEqual(await readMark(), solidMark)
+    await mask.click()
     assert.deepEqual(await readMark(), ['rgb(17, 17, 17)', 'solid', 'rgb(22, 133, 84)'])
     await outlineBtn.click()
     assert.deepEqual(await readMark(), outlineMark)
     assert.equal(await page.locator('.guide').count(), 0)
     assert.match(await page.locator('.summary').innerText(), /将遮挡\s*1\s*处/)
 
-    // 即使编辑时切为中空线框，预览文件指定区域仍严格为不透明纯黑，返回编辑保持中空线框。
+    // 即使编辑时保持中空线框，预览文件指定区域仍严格为不透明纯黑，返回编辑保持中空线框。
     await page.getByRole('button', { name: '预览处理结果' }).click()
     const copy = page.getByAltText('即将交付的处理副本')
     await copy.waitFor()
@@ -211,11 +325,34 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     }
   })
 
-  await t.test('自动勾选遮挡，单击遮挡框只选中，取消和撤销会同步回字段', async t => {
+  await t.test('自动勾选遮挡，悬停右侧信息栏触发左侧黄框与右侧文字变色联动，单击遮挡框只选中，取消和撤销会同步回字段', async t => {
     const page = await open(t)
+    const row = page.locator('.field-row[data-field="recipient"]')
     const field = page.getByRole('checkbox', { name: /收件人/ })
     await field.hover()
-    assert.equal(await page.locator('.mask.is-linked').count(), 1)
+    const linkedMask = page.locator('.mask.is-linked')
+    assert.equal(await linkedMask.count(), 1)
+    assert.equal(await row.evaluate(el => el.classList.contains('is-linked')), true)
+    const linkedStyle = await page.evaluate(() => {
+      const mask = document.querySelector('.mask.is-linked')
+      const copy = document.querySelector('.field-row[data-field="recipient"] .field-copy')
+      const maskStyle = mask ? getComputedStyle(mask) : null
+      const copyStyle = copy ? getComputedStyle(copy) : null
+      return {
+        maskOutline: maskStyle?.outlineColor,
+        maskShadow: maskStyle?.boxShadow,
+        maskAnimation: maskStyle?.animationName,
+        textColor: copyStyle?.color,
+        textShadow: copyStyle?.textShadow,
+        textAnimation: copyStyle?.animationName,
+      }
+    })
+    assert.equal(linkedStyle.maskOutline, 'rgb(245, 180, 0)')
+    assert.doesNotMatch(linkedStyle.maskShadow ?? '', /245,\s*180,\s*0/)
+    assert.equal(linkedStyle.maskAnimation, 'none')
+    assert.equal(linkedStyle.textColor, 'rgb(184, 122, 0)')
+    assert.equal(linkedStyle.textShadow, 'none')
+    assert.equal(linkedStyle.textAnimation, 'none')
     assert.ok(await field.isChecked())
     await page.getByRole('button', { name: '选中遮挡框 收件人' }).click()
     assert.equal(await page.locator('.mask').count(), 6)
@@ -223,6 +360,33 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await field.isChecked(), false)
     await page.keyboard.press('Control+z')
     assert.ok(await field.isChecked())
+  })
+
+  await t.test('手机端长按信息栏目触发左侧黄框与右侧文字变色联动且松手不误改勾选，短按仍正常切换', async t => {
+    const page = await open(t, true)
+    const touch = await touchInput(page)
+    const row = page.locator('.field-row[data-field="recipient"]')
+    const field = row.getByRole('checkbox', { name: /收件人/ })
+    assert.ok(await field.isChecked())
+    const box = await row.boundingBox()
+    assert.ok(box)
+    const point = { id: 1, x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }
+    await touch('touchStart', point)
+    await page.waitForTimeout(420)
+    assert.equal(await page.locator('.mask.is-linked').count(), 1)
+    assert.equal(await row.evaluate(el => el.classList.contains('is-linked')), true)
+    const maskOutline = await page.locator('.mask.is-linked').evaluate(el => getComputedStyle(el).outlineColor)
+    const textColor = await row.locator('.field-copy').evaluate(el => getComputedStyle(el).color)
+    assert.equal(maskOutline, 'rgb(245, 180, 0)')
+    assert.equal(textColor, 'rgb(184, 122, 0)')
+    await touch('touchEnd')
+    await page.waitForTimeout(80)
+    assert.equal(await page.locator('.mask.is-linked').count(), 0)
+    assert.equal(await row.evaluate(el => el.classList.contains('is-linked')), false)
+    assert.ok(await field.isChecked(), '长按松手后不能误取消勾选')
+    // 正常短按依然可以取消勾选
+    await field.tap()
+    assert.equal(await field.isChecked(), false)
   })
 
   await t.test('只换用途且遮挡相同时直接离开，有实际改动时仍保护编辑', async t => {
@@ -235,6 +399,8 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     await service.click()
     await page.getByRole('textbox', { name: /问题描述/ }).waitFor()
     await page.getByRole('link', { name: '截图处理' }).click()
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    await page.locator('[data-purpose-option="public_post"]').click()
     await page.getByRole('radio', { name: '联系客服' }).check()
     assert.equal(await page.locator('.mask').count(), 3)
     await service.click()

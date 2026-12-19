@@ -30,11 +30,15 @@ describe('浏览器编辑器交互回归', {
     await Promise.all([browser?.close(), server?.close()])
   })
 
-  async function openPage(t, path = '/') {
+  async function openPage(t, path = '/', enterSample = path === '/') {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     t.after(() => page.close())
     page.setDefaultTimeout(15_000)
     await page.goto(new URL(path, server.resolvedUrls.local[0]).href)
+    if (enterSample) {
+      await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+      await page.locator('[data-purpose-option="public_post"]').click()
+    }
     return page
   }
 
@@ -126,6 +130,8 @@ describe('浏览器编辑器交互回归', {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
     t.after(() => page.close())
     await page.goto(server.resolvedUrls.local[0])
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).tap()
+    await page.locator('[data-purpose-option="public_post"]').tap()
     await page.locator('.picture .mask').first().waitFor()
     await page.locator('.draw-tool').tap()
     const box = await page.locator('.picture').boundingBox()
@@ -227,7 +233,7 @@ describe('浏览器编辑器交互回归', {
   })
 
   test('模型缺失时回退，超时直接退出，识别取消时释放迟到的位图', async t => {
-    const page = await openPage(t)
+    const page = await openPage(t, '/', false)
     await page.route('**/ocr-runtime/*.tar', route => route.fulfill({ status: 404 }))
     const result = await page.evaluate(async () => {
       const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
@@ -259,7 +265,7 @@ describe('浏览器编辑器交互回归', {
   })
 
   test('Paddle 贴边框可重试，退化框被过滤，尺寸不符不启动备用引擎', async t => {
-    const page = await openPage(t)
+    const page = await openPage(t, '/', false)
     await page.route('**/ocr-runtime/*.tar', route => route.fulfill({
       status: 200, contentType: 'application/octet-stream', headers: { 'Content-Length': '5' },
     }))
