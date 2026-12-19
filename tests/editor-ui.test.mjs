@@ -722,7 +722,8 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     const note = await page.locator('#preview-guidance').innerText()
     assert.match(note, /人工修正/)
     assert.doesNotMatch(note, /商品名|地址/)
-    await button('上移手机号码').tap()
+    await page.locator('[data-card-field-id="phone"] .card-row-body').dragTo(
+      page.locator('[data-card-field-id="recipient"] .card-row-body'))
     const first = page.locator('[data-card-field-id]').first()
     assert.equal(await first.getAttribute('data-card-field-id'), 'phone')
     await button('撤销').tap()
