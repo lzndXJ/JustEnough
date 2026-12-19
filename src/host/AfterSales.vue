@@ -13,16 +13,19 @@ const thumbnail = ref('')
 const dialog = ref<HTMLDialogElement>()
 const discardDialog = ref<HTMLDialogElement>()
 const resolveLeave = shallowRef<(leave: boolean) => void>()
-const dirty = ref(false)
+const editorDirty = ref(false)
 const actions = ref<HTMLDivElement>()
 const sample = ref(false)
 const reviewing = ref(false)
 const error = ref('')
 const cancelledReplacement = ref(false)
-const description = ref('耳机左侧偶尔没有声音，申请售后检测。')
+const initialDescription = '耳机左侧偶尔没有声音，申请售后检测。'
+const description = ref(initialDescription)
 const loading = ref(false)
 const showLoading = ref(false)
 const submitted = ref(false)
+const hasDraft = computed(() => !submitted.value && (!!attachment.value || description.value !== initialDescription))
+const leavingDraft = computed(() => !!resolveLeave.value && !editorDirty.value)
 const missingDescription = computed(() => !description.value.trim())
 const canSubmit = computed(() => !!attachment.value && !missingDescription.value && !submitted.value && !loading.value)
 let settle: ((result: OpenResult) => void) | undefined
@@ -53,12 +56,14 @@ const justEnough = createJustEnough(async ({ image }) => {
 })
 
 function cancel() {
-  if (dirty.value) discardDialog.value?.showModal()
+  if (editorDirty.value) discardDialog.value?.showModal()
   else finish({ status: 'cancelled' })
 }
 
 onBeforeRouteLeave(async () => {
-  if (!dirty.value) return true
+  if (!editorDirty.value && !hasDraft.value) return true
+  // 等待读图时避免随后打开的编辑弹窗盖住离开确认。
+  if (loading.value && !dialog.value?.open) return false
   const confirmation = discardDialog.value
   if (!confirmation || confirmation.open || resolveLeave.value) return false
   const decision = new Promise<boolean>(resolve => { resolveLeave.value = resolve })
@@ -78,14 +83,15 @@ function warnBeforeLeaving(event: BeforeUnloadEvent) {
   event.returnValue = true
 }
 
-watch(dirty, (changed, _, onCleanup) => {
+// 表单草稿只在站内跳转时提醒。刷新警告仍限于尚未确认的图片编辑。
+watch(editorDirty, (changed, _, onCleanup) => {
   if (!changed) return
   window.addEventListener('beforeunload', warnBeforeLeaving)
   onCleanup(() => window.removeEventListener('beforeunload', warnBeforeLeaving))
 })
 
 function finish(result: OpenResult) {
-  dirty.value = false
+  editorDirty.value = false
   closeDiscard(false)
   dialog.value?.close()
   settle?.(result)
@@ -235,18 +241,23 @@ onBeforeUnmount(() => {
       <button type="button" class="icon" aria-label="取消处理" autofocus @click="cancel"><X /></button>
     </div>
     <Workspace v-if="source" :image="source" :sample="sample" embedded initial-purpose="customer_support"
-      @change="dirty = $event" @attach="file => finish({ status: 'confirmed', file })" />
+      @change="editorDirty = $event" @attach="file => finish({ status: 'confirmed', file })" />
   </dialog>
   <dialog class="dialog replace-dialog" ref="discardDialog" aria-labelledby="discard-title" aria-describedby="discard-copy"
     @cancel.prevent="closeDiscard(false)" @close="!discardDialog?.open && closeDiscard(false)">
     <div class="dialog-head"><h2 id="discard-title">{{ resolveLeave ? '离开售后页？' : '放弃本次编辑？' }}</h2></div>
     <p id="discard-copy">
-      <template v-if="resolveLeave">离开后会清空本次修改{{ attachment ? '和已添加的凭证' : '' }}。</template>
+      <template v-if="leavingDraft">申请未提交，离开会清空问题描述{{ attachment ? '和凭证' : '' }}。</template>
+      <template v-else-if="resolveLeave">离开后会放弃本次图片编辑{{ hasDraft ? '和未提交的售后草稿' : '' }}。</template>
       <template v-else>关闭后会清空本次修改。{{ attachment ? '已添加的凭证会保留。' : '' }}</template>
     </p>
     <div class="dialog-actions">
-      <button type="button" class="btn primary" autofocus @click="closeDiscard(false)">继续编辑</button>
-      <button v-if="resolveLeave" type="button" class="btn secondary discard" @click="closeDiscard(true)">放弃并离开</button>
+      <button type="button" class="btn primary" autofocus @click="closeDiscard(false)">
+        {{ reviewing ? '继续查看' : source ? '继续编辑' : '继续填写' }}
+      </button>
+      <button v-if="resolveLeave" type="button" class="btn secondary discard" @click="closeDiscard(true)">
+        {{ leavingDraft ? '放弃草稿' : '放弃并离开' }}
+      </button>
       <button v-else type="button" class="btn secondary discard" @click="finish({ status: 'cancelled' })">放弃编辑</button>
     </div>
   </dialog>

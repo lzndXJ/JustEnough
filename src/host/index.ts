@@ -35,13 +35,16 @@ export function createJustEnough(run: JustEnough['open']): JustEnough {
             BUSY: '请先结束当前编辑。',
             PROCESSING_FAILED: '图片处理未完成。',
           }
-          return { status: 'error', code: result.code, message: messages[result.code] }
+          const { code } = result
+          if (typeof code !== 'string' || !Object.hasOwn(messages, code)) throw new Error('INVALID_OUTPUT')
+          return { status: 'error', code, message: messages[code] }
         }
-        if (!(result.file instanceof File) || !result.file.size || result.file === options.image) {
-          throw new Error('INVALID_OUTPUT')
-        }
+        // 接入方可能未使用 TypeScript，只有明确确认才能交付副本。
+        if (result.status !== 'confirmed') throw new Error('INVALID_OUTPUT')
+        const { file } = result
+        if (!(file instanceof File) || !file.size || file === options.image) throw new Error('INVALID_OUTPUT')
         // 显式构造，避免把内部任务、原图或识别内容透传给宿主。
-        return { status: 'confirmed', file: result.file }
+        return { status: 'confirmed', file }
       } catch {
         return { status: 'error', code: 'PROCESSING_FAILED', message: '图片处理未完成。' }
       } finally {
