@@ -1,6 +1,6 @@
 import type { Field, Rect, SourceImage } from '../contracts/index.ts'
 
-export { orderRows, rowTop, sampleRecognizer } from './demo.ts'
+export { orderRows, rowTop, sampleProduct, sampleRecognizer } from './demo.ts'
 export { localRecognizer } from './local.ts'
 export { extractFields, extractRegionFields, type OcrWord } from './fields.ts'
 

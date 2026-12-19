@@ -1,7 +1,10 @@
 import type { Worker } from 'tesseract.js'
 import type { Rect, SourceImage } from '../contracts/index.ts'
 import type { Recognizer } from './index.ts'
-import { extractFields, extractRegionFields } from './fields.ts'
+import { imageTiles, rasterTile } from './tiles.ts'
+import { layoutLines } from './layout.ts'
+import { paddleWords } from './paddle.ts'
+import { extractFields, extractRegionFields, type OcrWord } from './fields.ts'
 
 const REGION_PAD_PX = 16
 const REGION_DEBOUNCE_MS = 250
@@ -19,30 +22,6 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
     }, ms)
     signal.addEventListener('abort', onAbort, { once: true })
   })
-}
-
-// 对齐浏览器解码方向。适度放大小字，限制长截图的工作位图大小。
-async function rasterize(image: SourceImage, signal: AbortSignal, wide: boolean) {
-  const bitmap = await createImageBitmap(image.file)
-  try {
-    signal.throwIfAborted()
-    const { width, height } = bitmap
-    if (width !== image.width || height !== image.height) throw new Error('INVALID_SIZE')
-    const scale = Math.min(
-      Math.max(wide ? 1.32 : 1, 1200 / width), 2, 3600 / Math.max(width, height), Math.sqrt(4_000_000 / (width * height)),
-    )
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(width * scale))
-    canvas.height = Math.max(1, Math.round(height * scale))
-    const ctx = canvas.getContext('2d', { alpha: false })
-    if (!ctx) throw new Error('NO_CANVAS')
-    ctx.fillStyle = '#fff'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    return canvas
-  } finally {
-    bitmap.close()
-  }
 }
 
 // 裁剪指定遮挡区域，四周补充纯白留白并适度放大小块文字以提升局部识别准确率。
@@ -90,13 +69,13 @@ async function checkLanguage(assets: string, code: string, signal: AbortSignal) 
 }
 
 /** 仅在调用时加载识别器。每个任务有单独的 Worker，完成或取消后释放。 */
-export const localRecognizer: Recognizer = {
+export const tesseractRecognizer: Recognizer = {
   async recognize(image, signal) {
     signal.throwIfAborted()
     const failure = new AbortController()
     const stop = AbortSignal.any([signal, failure.signal, AbortSignal.timeout(45_000)])
     let worker: Worker | undefined
-    let canvas: HTMLCanvasElement | undefined
+    let bitmap: ImageBitmap | undefined
     let rejectStopped: (reason: unknown) => void
     const stopped = new Promise<never>((_, reject) => { rejectStopped = reject })
     const onStop = () => rejectStopped(stop.reason)
@@ -106,7 +85,9 @@ export const localRecognizer: Recognizer = {
       const { createWorker, OEM, PSM } = await import('tesseract.js')
       stop.throwIfAborted()
       const wide = image.width >= 1.25 * image.height
-      canvas = await rasterize(image, stop, wide)
+      bitmap = await createImageBitmap(image.file)
+      if (stop.aborted) bitmap.close()
+      if (bitmap.width !== image.width || bitmap.height !== image.height) throw new Error('INVALID_SIZE')
       stop.throwIfAborted()
       const assets = new URL(import.meta.env.BASE_URL + 'ocr-runtime/', window.location.origin).href
       const languages = ['chi_sim', 'eng']
@@ -129,11 +110,24 @@ export const localRecognizer: Recognizer = {
         tessedit_pageseg_mode: wide ? PSM.AUTO : PSM.SINGLE_BLOCK,
       })
       stop.throwIfAborted()
-      const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })
-      stop.throwIfAborted()
-      const lines = (data.blocks ?? []).flatMap(block =>
-        block.paragraphs.flatMap(paragraph => paragraph.lines.map(line => line.words)))
-      return extractFields(lines, canvas, image)
+      const lines: OcrWord[][] = []
+      for (const tile of imageTiles(image)) {
+        const scale = Math.min(2, Math.max(wide ? 1.32 : 1, 1200 / tile.rect.width))
+        const canvas = rasterTile(bitmap, tile.rect, scale)
+        try {
+          const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })
+          stop.throwIfAborted()
+          for (const block of data.blocks ?? []) {
+            for (const line of block.paragraphs.flatMap(p => p.lines)) {
+              const words = line.words.flatMap(word => tile.restore(word, canvas))
+              if (words.length) lines.push(words)
+            }
+          }
+        } finally {
+          canvas.width = canvas.height = 0
+        }
+      }
+      return extractFields(lines, image)
     }
 
     try {
@@ -141,7 +135,7 @@ export const localRecognizer: Recognizer = {
     } finally {
       stop.removeEventListener('abort', onStop)
       failure.abort()
-      if (canvas) canvas.width = canvas.height = 0
+      bitmap?.close()
       await worker?.terminate()
     }
   },
@@ -181,7 +175,8 @@ export const localRecognizer: Recognizer = {
         await worker.terminate()
         stop.throwIfAborted()
       }
-      await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
+      const narrow = cropped.clamped.width > 4 * cropped.clamped.height
+      await worker.setParameters({ tessedit_pageseg_mode: narrow ? PSM.SINGLE_LINE : PSM.AUTO })
       stop.throwIfAborted()
       const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })
       stop.throwIfAborted()
@@ -199,4 +194,19 @@ export const localRecognizer: Recognizer = {
       await worker?.terminate()
     }
   },
+}
+
+export const localRecognizer: Recognizer = {
+  async recognize(image, signal) {
+    signal.throwIfAborted()
+    try {
+      const words = await paddleWords(image, signal)
+      const fields = extractFields(layoutLines(words), image)
+      if (fields.length) return fields
+    } catch {
+      signal.throwIfAborted()
+    }
+    return tesseractRecognizer.recognize(image, signal)
+  },
+  recognizeRegion: tesseractRecognizer.recognizeRegion!,
 }

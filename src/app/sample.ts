@@ -1,4 +1,4 @@
-import { orderRows, rowTop } from '../ocr/index.ts'
+import { orderRows, rowTop, sampleProduct } from '../ocr/index.ts'
 import { encodePng } from '../output/index.ts'
 import headphones from './ui/headphones.webp'
 
@@ -46,7 +46,7 @@ export async function sampleOrder() {
   ctx.clip()
   ctx.drawImage(product, 28, 87, 110, 110)
   ctx.restore()
-  text('H7 无线降噪耳机', 158, 112, 21, ink, 650)
+  text(sampleProduct, 158, 112, 21, ink, 650)
   text('曜石黑  /  头戴式', 158, 141, 15, muted)
   text('¥', 158, 186, 17, ink, 600)
   text('649.00', 172, 186, 25, ink, 650)

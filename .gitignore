@@ -16,6 +16,7 @@ test-results/
 
 # 本地截图、OCR 原文、导出副本等只放在这里。测试样例使用虚构数据。
 /local-data/
+/figures/
 
 # 启动与构建时从 npm 依赖复制的识别资源。
 /public/ocr-runtime/

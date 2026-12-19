@@ -4,6 +4,8 @@ import { dateName } from '../fieldLabels.ts'
 
 /** 与识别引擎解耦，坐标使用送入 OCR 的位图像素。 */
 export interface OcrWord {
+  readonly uncertain?: boolean
+  readonly inferred?: 'product' | 'order_id' | 'address'
   readonly text: string
   readonly confidence: number
   readonly bbox: { x0: number; y0: number; x1: number; y1: number }
@@ -175,7 +177,22 @@ function lineOf(words: readonly OcrWord[]) {
     }
     return { word, start, end: text.length }
   })
-  const hits = candidates(text, new Set(spans.map(s => s.start)))
+  // 独立数字框里的手机号形状可能只是交易号的一部分。整框保护、全文须复核。
+  const numberBox = spans.at(-1)
+  const code = /^(?:(?:支付宝|微信)?交易单?号|订单编号|订单号码|订单号)[:#]?(\d{15,32})(?:\|?复制)?$/.exec(text)
+  const digits = code?.[1] ?? (numberBox?.word.inferred === 'order_id' ? text : '')
+  const longCode = numberBox && digits && text.indexOf(digits) >= numberBox.start
+  const hits: Candidate[] = longCode
+    ? [{ kind: 'order_id', start: text.indexOf(digits), end: text.indexOf(digits) + digits.length,
+      value: digits, review: false }]
+    : candidates(text, new Set(spans.map(s => s.start)))
+  const inferred = words.length === 1 && words[0]?.inferred
+  if (inferred === 'product' && hits.length === 1 && hits[0]!.kind === 'price' && hits[0]!.start > 0) {
+    const end = hits[0]!.start
+    hits.unshift({ kind: 'product', value: text.slice(0, end), start: 0, end, review: false })
+  } else if (inferred && !hits.length) {
+    hits.push({ kind: inferred, value: text, start: 0, end: text.length, review: false })
+  }
   // 没有“收货地址”标签时，按词框间距先拆开左右栏，再核对行政区、街道和门牌。
   if (!hits.some(hit => hit.kind === 'address')) {
     let start = 0
@@ -201,7 +218,7 @@ function lineOf(words: readonly OcrWord[]) {
     if (hit.kind !== 'product') continue
     hit.value = hit.value.replace(/(?<=[a-z0-9])(?=[a-z0-9])/gi, (_, i) => spaces.has(hit.start + i) ? ' ' : '')
   }
-  return { text, spans, hits }
+  return { text, spans, hits, longCode }
 }
 
 type Line = ReturnType<typeof lineOf>
@@ -221,6 +238,16 @@ function recipientBeforePhone(line: Line, previous: Line | undefined) {
     const first = parts[0]
     const last = parts.at(-1)
     const next = spans.find(s => s.start === number.start)
+    // 行级检测框可能同时包含姓名和手机号。共用真实框，不按字数估计姓名边界。
+    if (!next && first && first === last && first.end >= number.end && first.word.confidence >= 75
+      && /^\p{Script=Han}[\p{Script=Han}·*]{0,3}$/u.test(name)
+      && !/地址|号码|热线|取件|电话|服务|门店|联系|售后|顾客|商家|买家/.test(name)) {
+      if (name.length > 1) hits.push({ kind: 'recipient', start, end, value: name, review: false })
+      else if (number.value.includes('*')) {
+        hits.push({ kind: 'recipient', start, end, value: '', review: false, positionOnly: 'name' })
+      }
+      continue
+    }
     if (!first || !last || !next || first.start !== start || next.word.confidence < 45) continue
     const box = last.word.bbox
     const right = next.word.bbox
@@ -300,7 +327,8 @@ export function extractFields(
           }
         }
         review ||= value.length < 5 || !/[省市区县乡镇街路村]/.test(value)
-          || /[=�…]|\.{2}|[省市区县街路村]$/.test(value)
+          || /[=�…]|\.{2}/.test(value)
+          || (/[省市区县街路村]$/.test(value) && !/(小区|社区|园区|校区)$/.test(value))
       }
       if (!value && !hit.positionOnly) continue
       const prefix = line.text.slice(0, hit.start)
@@ -312,8 +340,9 @@ export function extractFields(
       if (label) labels.add(label)
       const id = previous?.id ?? hit.kind + '-' + batch + '-' + (groups.size + 1)
       const occurrences = [...(previous?.occurrences ?? [])]
-      const needsTextReview = previous?.needsTextReview ||
-        (hit.kind === 'address' && parts.some(part => part.some(word => word.confidence < 45)))
+      const needsTextReview = previous?.needsTextReview || (line.longCode && /1[3-9]\d{9}/.test(hit.value))
+        || parts.some(part => part.some(w => w.uncertain || w.inferred === hit.kind
+          || (hit.kind === 'address' && w.confidence < 45)))
       for (const part of parts) {
         const rect = review ? null : locate(part, raster, source, hit)
         occurrences.push({ id: id + '-' + (occurrences.length + 1), rect })

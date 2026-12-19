@@ -165,7 +165,9 @@ export function buildCardLayoutItems(
 
     const visibility = choice.visibility
     if ('issue' in review) {
-      const reason = blockMessages[review.issue]
+      const reason = review.issue === 'TEXT_REVIEW' && field.kind !== 'address'
+        ? ['文字需核对', '（请对照原图核对字段后再展示）'] as const
+        : blockMessages[review.issue]
       return {
         field, corrected, visibility, authorized: true, included: false,
         visibilityLabel: reason[0],

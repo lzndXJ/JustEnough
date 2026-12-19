@@ -4,7 +4,7 @@ import { Check, ChevronDown, Download, LoaderCircle } from '@lucide/vue'
 import type { ConfirmedFile, Edits, Purpose, SourceImage } from '../contracts/index.ts'
 import { Editor, acceptSuggestions, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
-import { basicRules } from '../rules/index.ts'
+import { applyCardPurpose, basicRules } from '../rules/index.ts'
 import { download, renderAndVerify, type Preview } from '../output/index.ts'
 import { createSession } from './index.ts'
 import { cardGuidance, previewGuidance } from './previewGuidance.ts'
@@ -22,10 +22,10 @@ const emit = defineEmits<{
   rendering: [active: boolean]
 }>()
 const purposes = [
-  { id: 'public_post', label: '公开晒单', note: '自动勾选姓名、手机号、地址、订单号、金额和时间。' },
-  { id: 'recommend', label: '推荐朋友', note: '自动勾选收件信息、订单号和时间，可保留价格。' },
-  { id: 'customer_support', label: '联系客服', note: '自动勾选收件信息，可保留订单号、金额和时间供客服核对。' },
-  { id: 'custom', label: '自己选择', note: '仅保留手动遮挡，可自行勾选或框选。' },
+  { id: 'public_post', label: '公开晒单', note: '自动勾选姓名、手机号、地址、订单号、金额和时间。', cardNote: '推荐展示商品和价格区间。' },
+  { id: 'recommend', label: '推荐朋友', note: '自动勾选收件信息、订单号和时间，可保留价格。', cardNote: '推荐展示商品和实际金额。' },
+  { id: 'customer_support', label: '联系客服', note: '自动勾选收件信息，可保留订单号、金额和时间供客服核对。', cardNote: '推荐展示商品、订单编号、金额和时间。' },
+  { id: 'custom', label: '自己选择', note: '仅保留手动遮挡，可自行勾选或框选。', cardNote: '清空推荐，自行选择展示内容。' },
 ] as const
 const session = createSession(props.image, props.initialPurpose ?? 'public_post', {
   rules: basicRules, renderAndVerify,
@@ -80,6 +80,7 @@ const purpose = computed({
   get: () => state.value.purpose,
   set: changePurpose,
 })
+const currentPurpose = computed(() => purposes.find(item => item.id === purpose.value)!)
 const guidance = computed(() => previewGuidance(
   state.value, fieldRows(state.value), props.sample, manualReviewNotice(state.value.fields),
 ))
@@ -106,6 +107,7 @@ function applyEdits(edits: Edits) {
     if (edits.mode === 'card') {
       manualBeforeCard = new Set(state.value.edits.choices
         .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
+      edits = applyCardPurpose({ ...session.editorProps(), edits }, manualBeforeCard)
     } else {
       // 从信息卡返回时默认遮挡全部可定位项，下次切换用途仍可替换这些默认值。
       automatic = new Set(edits.choices.filter(c => !manualBeforeCard.has(c.fieldId) && c.correctedValue === undefined))
@@ -153,7 +155,10 @@ async function expandPurpose() {
 let automatic = new Set<Edits['choices'][number]>()
 function applyPurpose() {
   const { edits, fields, suggestions } = session.editorProps()
-  if (edits.mode !== 'original') return
+  if (edits.mode === 'card') {
+    session.update(applyCardPurpose(session.editorProps(), manualBeforeCard))
+    return
+  }
   const selected = new Set(edits.choices.map(choice => choice.fieldId))
   const next = acceptSuggestions(edits, suggestions.filter(item => !selected.has(item.fieldId)), fields)
   automatic = new Set(next.choices.filter(choice => !selected.has(choice.fieldId)))
@@ -322,14 +327,14 @@ onBeforeUnmount(() => {
     </template>
     <template #purpose>
       <button v-if="!expanded" ref="purposeButton" class="purpose-change" type="button"
-        :title="purposes.find(item => item.id === purpose)?.note" @click="expandPurpose">
+        :title="card ? currentPurpose.cardNote : currentPurpose.note" @click="expandPurpose">
         发给客服 <span>· 更改</span>
       </button>
       <template v-else>
         <fieldset ref="purposeGroup" class="purpose-group">
           <legend>分享用途</legend>
           <div class="purposes">
-            <label v-for="item in purposes" :key="item.id" :title="item.note">
+            <label v-for="item in purposes" :key="item.id" :title="card ? item.cardNote : item.note">
               <input v-model="purpose" type="radio" name="purpose" :value="item.id" />
               {{ item.label }}
             </label>
@@ -359,7 +364,7 @@ onBeforeUnmount(() => {
     </div>
     <p id="mode-description">
       切换会清空撤销和重做记录，保留手动框。
-      <template v-if="modeChange.mode === 'card'">请在信息卡中重新选择展示内容。</template>
+      <template v-if="modeChange.mode === 'card'">信息卡将按当前用途勾选展示项，你可以继续调整。</template>
       <template v-else>信息卡的展示授权将撤回，已定位的字段会重新遮挡。</template>
     </p>
     <div class="dialog-actions">
