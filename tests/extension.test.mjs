@@ -104,6 +104,33 @@ describe('Edge 扩展配置与协议单元测试', () => {
     assert.deepEqual(sanitized.allowedHosts, ['a.com'])
   })
 
+  for (const siteMode of ['all', 'allowlist']) {
+    test(`${siteMode} 模式下单独恢复子域保留父域暂停，且不影响同级和下级域名`, () => {
+      const parent = 'shop.example.com'
+      const child = 'orders.shop.example.com'
+      const sibling = 'pay.shop.example.com'
+      // 兼容旧版配置，父域暂停规则同样覆盖其所有子域。
+      const settings = sanitizeSettings({ siteMode, allowedHosts: ['example.com'], blockedHosts: [parent] })
+      assert.equal(isHostProtected(settings, child), false)
+
+      const resumed = sanitizeSettings(toggleHostProtection(settings, child, true))
+      assert.equal(isHostProtected(resumed, child), true)
+      assert.equal(isHostProtected(resumed, parent), false)
+      assert.equal(isHostProtected(resumed, sibling), false)
+      assert.equal(isHostProtected(resumed, 'detail.' + child), false)
+      assert.equal(isHostProtected({ ...resumed, enabled: false }, child), false)
+      assert.equal(isHostProtected(resumed, 'other.example.com'), true)
+
+      const paused = sanitizeSettings(toggleHostProtection(resumed, child, false))
+      assert.equal(isHostProtected(paused, child), false)
+      assert.equal(isHostProtected(paused, parent), false)
+      assert.equal(isHostProtected(paused, sibling), false)
+      const restored = toggleHostProtection(resumed, parent, true)
+      assert.equal(isHostProtected(restored, sibling), true)
+      assert.equal(isHostProtected(toggleHostProtection(restored, parent, false), child), false)
+    })
+  }
+
   test('混合格式批次校验、匿名文件名防泄露与二进制分片传输一致', () => {
     assert.equal(isSupportedImageFile({ type: 'image/png', name: 'a.png' }), true)
     assert.equal(isSupportedImageFile({ type: 'image/jpeg', name: 'a.jpg' }), true)

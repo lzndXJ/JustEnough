@@ -9,6 +9,8 @@ export interface ExtensionSettings {
   readonly siteMode: SiteMode
   readonly allowedHosts: readonly string[]
   readonly blockedHosts: readonly string[]
+  /** 父域暂停时单独恢复的主机名，不向下级域名继承。 */
+  readonly resumedHosts: readonly string[]
   readonly defaultPurpose: Purpose
   readonly displayMode: DisplayMode
 }
@@ -20,6 +22,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = Object.freeze({
   siteMode: 'allowlist',
   allowedHosts: Object.freeze(['127.0.0.1', 'localhost', 'taobao.com', 'tmall.com', 'jd.com']),
   blockedHosts: Object.freeze([]),
+  resumedHosts: Object.freeze([]),
   defaultPurpose: 'customer_support',
   displayMode: 'auto',
 })
@@ -79,11 +82,14 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
     : DEFAULT_SETTINGS.displayMode
   const allowedHosts = sanitizeHosts(record.allowedHosts, DEFAULT_SETTINGS.allowedHosts)
   const blockedHosts = sanitizeHosts(record.blockedHosts, DEFAULT_SETTINGS.blockedHosts)
+  const resumedHosts = sanitizeHosts(record.resumedHosts, DEFAULT_SETTINGS.resumedHosts)
+    .filter(host => inheritsPause(host, blockedHosts))
   return {
     enabled,
     siteMode,
     allowedHosts,
     blockedHosts,
+    resumedHosts,
     defaultPurpose,
     displayMode,
   }
@@ -94,24 +100,23 @@ function hostMatchesRule(host: string, rule: string): boolean {
   return host === rule || host.endsWith('.' + rule)
 }
 
+function inheritsPause(host: string, blockedHosts: readonly string[]): boolean {
+  return !blockedHosts.includes(host) && blockedHosts.some(rule => host.endsWith('.' + rule))
+}
+
 /** 判断指定主机名当前是否处于隐私拦截保护中（支持子域局部暂停，不误伤同级子域）。 */
 export function isHostProtected(settings: ExtensionSettings, rawHost: string): boolean {
   if (!settings.enabled) return false
   const host = normalizeHost(rawHost)
   if (!host) return false
-  if (settings.blockedHosts.some(rule => hostMatchesRule(host, rule))) {
-    return false
-  }
-  if (settings.siteMode === 'all') {
-    return true
-  }
-  return settings.allowedHosts.some(rule => hostMatchesRule(host, rule))
+  if (settings.siteMode === 'allowlist' && !settings.allowedHosts.some(rule => hostMatchesRule(host, rule))) return false
+  return settings.resumedHosts.includes(host) || !settings.blockedHosts.some(rule => hostMatchesRule(host, rule))
 }
 
 /**
  * 统一按当前精确主机名切换保护状态：
  * - 暂停子域时绝不删除父域白名单规则，仅对当前精确子域记录暂停，避免误关同级子域；
- * - 恢复子域时对称移除阻断当前子域的暂停记录，并在白名单模式下按需补充当前精确主机名。
+ * - 恢复子域时只移除当前主机的暂停规则，保留父域暂停并按需记录精确例外。
  */
 export function toggleHostProtection(
   settings: ExtensionSettings,
@@ -121,43 +126,25 @@ export function toggleHostProtection(
   const host = normalizeHost(rawHost)
   if (!host) return settings
 
-  if (settings.siteMode === 'all') {
-    if (enable) {
-      return {
-        ...settings,
-        blockedHosts: settings.blockedHosts.filter(rule => !hostMatchesRule(host, rule)),
-      }
-    }
-    return {
-      ...settings,
-      blockedHosts: settings.blockedHosts.includes(host)
-        ? settings.blockedHosts
-        : [...settings.blockedHosts, host],
+  let allowedHosts = settings.allowedHosts
+  if (settings.siteMode === 'allowlist') {
+    if (!enable) {
+      allowedHosts = allowedHosts.filter(rule => rule !== host)
+    } else if (!allowedHosts.some(rule => hostMatchesRule(host, rule))) {
+      allowedHosts = [...allowedHosts, host]
     }
   }
 
-  if (enable) {
-    const nextBlocked = settings.blockedHosts.filter(rule => !hostMatchesRule(host, rule))
-    const coveredByAllowed = settings.allowedHosts.some(rule => hostMatchesRule(host, rule))
-    const nextAllowed = coveredByAllowed ? settings.allowedHosts : [...settings.allowedHosts, host]
-    return {
-      ...settings,
-      allowedHosts: nextAllowed,
-      blockedHosts: nextBlocked,
-    }
+  const blockedHosts = settings.blockedHosts.filter(rule => rule !== host)
+  const covered = settings.siteMode === 'all' || allowedHosts.some(rule => hostMatchesRule(host, rule))
+  if (!enable && covered && !inheritsPause(host, blockedHosts)) {
+    blockedHosts.push(host)
   }
 
-  // 白名单暂停：仅移除精确等于当前主机名的白名单项；若仍被父域规则覆盖，则只对当前子域加局部暂停。
-  const nextAllowed = settings.allowedHosts.filter(rule => rule !== host)
-  const stillCoveredByParent = nextAllowed.some(rule => hostMatchesRule(host, rule))
-  const nextBlocked = stillCoveredByParent
-    ? (settings.blockedHosts.includes(host) ? settings.blockedHosts : [...settings.blockedHosts, host])
-    : settings.blockedHosts.filter(rule => rule !== host)
-  return {
-    ...settings,
-    allowedHosts: nextAllowed,
-    blockedHosts: nextBlocked,
-  }
+  // 父域恢复时清理不再需要的例外，避免下次暂停父域时意外生效。
+  const resumedHosts = settings.resumedHosts.filter(item => item !== host && inheritsPause(item, blockedHosts))
+  if (enable && inheritsPause(host, blockedHosts)) resumedHosts.push(host)
+  return { ...settings, allowedHosts, blockedHosts, resumedHosts }
 }
 
 /** 从 chrome.storage.local 读取扩展配置。 */
