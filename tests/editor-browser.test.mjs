@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
+import { cropBounds } from './photo-crop.mjs'
 
 const executablePath = process.env.CHROMIUM_PATH || [
   chromium.executablePath(),
@@ -343,7 +344,7 @@ describe('浏览器编辑器交互回归', {
       const action = button(embedded ? '确认并添加凭证' : '确认并下载')
       await action.waitFor()
       await button('添加照片').click()
-      const box = await page.locator('.crop-source').boundingBox()
+      const box = await cropBounds(page)
       await page.mouse.move(box.x + box.width * .02, box.y + box.height * .02)
       await page.mouse.down()
       await page.mouse.move(box.x + box.width * .22, box.y + box.height * .18)
@@ -376,7 +377,7 @@ describe('浏览器编辑器交互回归', {
     await button('移除照片').click()
     await button('添加照片').click()
     const area = page.locator('.crop-source')
-    const box = await area.boundingBox()
+    const box = await cropBounds(page)
     async function drag(offset, interrupt) {
       await page.mouse.move(box.x + box.width * offset, box.y + box.height * .18)
       await page.mouse.down()

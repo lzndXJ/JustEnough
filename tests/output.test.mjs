@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { after, before, describe, test } from 'node:test'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { createServer } from 'vite'
+import { cropBounds } from './photo-crop.mjs'
 import { checkPng } from '../src/output/structure.ts'
 
 const executablePath = process.env.CHROMIUM_PATH || [
@@ -313,7 +314,7 @@ function outputTests(engine, browserPath) {
     await button('调整单价展示粒度').waitFor()
     const plain = await imageHash(image)
     await button('添加照片').click()
-    const box = await page.locator('.crop-source').boundingBox()
+    const box = await cropBounds(page)
     async function drag(x, y, w, h) {
       await page.mouse.move(box.x + x * box.width, box.y + y * box.height)
       await page.mouse.down()
