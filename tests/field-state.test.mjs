@@ -330,3 +330,22 @@ test('照片只接受图内整像素，手动遮挡与已定位字段均不能�
   assert.ok(!photoAllowed(crop, image, [{ occurrences: [{ rect: edge }, { rect: overlap }] }], { masks: [] }))
   for (const x of [-1, .4, 61]) assert.ok(!photoAllowed({ ...crop, x }, image, [], { masks: [] }))
 })
+
+test('会话在生成与确认时均检查整图识别状态和最新照片范围', async () => {
+  let complete
+  const session = createSession(source, 'custom', {
+    ...services, recognizer: { recognize: () => new Promise(resolve => { complete = resolve }) },
+  })
+  const edits = { ...session.editorProps().edits, mode: 'card' }
+  session.update(edits)
+  const old = await session.preview()
+  const pending = session.recognize()
+  session.update({ ...edits, cardPhoto: mask })
+  await assert.rejects(session.preview(), /PHOTO_PENDING/)
+  assert.throws(() => session.confirm(old), /PHOTO_PENDING/)
+  complete([address])
+  await pending
+  await assert.rejects(session.preview(), /INVALID_PHOTO/)
+  assert.throws(() => session.confirm(old), /INVALID_PHOTO/)
+  session.close()
+})

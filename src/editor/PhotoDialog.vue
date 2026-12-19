@@ -9,7 +9,7 @@ const dialog = ref<HTMLDialogElement>()
 const url = URL.createObjectURL(props.image.file)
 const crop = ref<Rect | undefined>(props.edits.cardPhoto)
 const valid = computed(() => crop.value && photoAllowed(crop.value, props.image, props.fields, props.edits))
-const anchor = ref<{ x: number; y: number; id: number }>()
+const anchor = ref<{ x: number; y: number; id: number; previous: Rect | undefined }>()
 function point(event: PointerEvent) {
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const clamp = (n: number) => Math.min(1, Math.max(0, n))
@@ -22,7 +22,7 @@ function start(event: PointerEvent) {
   if (event.button !== 0 || anchor.value) return
   const el = event.currentTarget as HTMLElement
   el.setPointerCapture(event.pointerId)
-  anchor.value = { ...point(event), id: event.pointerId }
+  anchor.value = { ...point(event), id: event.pointerId, previous: valid.value ? crop.value : undefined }
   crop.value = undefined
 }
 function move(event: PointerEvent) {
@@ -34,6 +34,11 @@ function move(event: PointerEvent) {
     width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y),
   }
   if (event.type === 'pointerup') anchor.value = undefined
+}
+function interrupt(event: PointerEvent) {
+  if (anchor.value?.id !== event.pointerId) return
+  crop.value = anchor.value.previous
+  anchor.value = undefined
 }
 function confirm() {
   if (!valid.value || anchor.value) return
@@ -52,7 +57,7 @@ onBeforeUnmount(() => {
     <h2>框选照片</h2>
     <p>在原图上拖动框选。请检查照片中的人脸、二维码和漏识别的文字，框内内容会原样分享。</p>
     <div class="crop-source" @pointerdown.prevent="start" @pointermove="move" @pointerup="move"
-      @lostpointercapture="anchor = undefined">
+      @pointercancel="interrupt" @lostpointercapture="interrupt">
       <img :src="url" alt="用于框选照片的原图" draggable="false" />
       <div v-if="crop" class="selection" :class="{ invalid: !valid }" :style="{
         left: crop.x / image.width * 100 + '%', top: crop.y / image.height * 100 + '%',

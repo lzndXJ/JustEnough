@@ -136,3 +136,19 @@ test('触控指针最小拖动画框阈值与紧凑遮挡框外置布局判定',
   assert.equal(isCompactMaskOnStage({ x: 50, y: 50, width: 120, height: 240 }, stage, image), true) // 宽 30 CSS px
   assert.equal(isCompactMaskOnStage({ x: 50, y: 50, width: 240, height: 240 }, stage, image), false) // 60×60 CSS px
 })
+
+test('照片按坐标去重，任一边变化一像素或移除照片都可撤销', () => {
+  const cardPhoto = { x: 12, y: 13, width: 32, height: 48 }
+  const before = { ...baseEdits, mode: 'card', cardPhoto }
+  const history = createHistory()
+  const same = { ...before, cardPhoto: { ...cardPhoto } }
+  assert.ok(editsEqual(before, same))
+  assert.equal(pushHistory(history, before, same).changed, false)
+  assert.ok(editsEqual(baseEdits, { ...baseEdits, cardPhoto: undefined }))
+  for (const rect of [undefined, ...Object.keys(cardPhoto).map(k => ({ ...cardPhoto, [k]: cardPhoto[k] + 1 }))]) {
+    const next = { ...before, cardPhoto: rect }
+    const change = pushHistory(history, before, next)
+    assert.ok(change.changed)
+    assert.equal(undoHistory(change.state, next).target, before)
+  }
+})

@@ -86,6 +86,14 @@ function sameCustomTemplate(a?: CustomPurposeTemplate, b?: CustomPurposeTemplate
     && a.hideKinds.every((kind, index) => kind === b.hideKinds[index])
 }
 
+/** 两个入口、生成和确认都使用当前识别批次的证据。 */
+export function photoIssue({ edits, recognition, fields, image }: Pick<EditorProps, 'edits' | 'recognition' | 'fields' | 'image'>) {
+  if (edits.mode !== 'card' || !edits.cardPhoto) return
+  if (recognition === 'unavailable') return 'PHOTO_UNAVAILABLE'
+  if (recognition !== 'ready') return 'PHOTO_PENDING'
+  if (!photoAllowed(edits.cardPhoto, image, fields, edits)) return 'INVALID_PHOTO'
+}
+
 /** A 的页面和嵌入弹窗共用此会话。每次选图新建，退出时 close。 */
 export function createSession(
   image: SourceImage,
@@ -100,7 +108,6 @@ export function createSession(
     let file: File
     try {
       if (crop) {
-        if (!photoAllowed(crop, image, currentResult().fields, edits)) throw new Error('INVALID_PHOTO')
         // 先独立裁切，再交给输出模块缩放，避免采样到框外像素。
         photo = await createImageBitmap(image.file, crop.x, crop.y, crop.width, crop.height)
         signal?.throwIfAborted()
@@ -236,6 +243,7 @@ export function createSession(
 
   async function recognize() {
     ensureOpen()
+    if (edits.mode === 'card' && edits.cardPhoto) output.invalidate()
     if (!services.recognizer) {
       recognition = 'unavailable'
       return
@@ -276,9 +284,15 @@ export function createSession(
     }
   }
 
+  function checkPhoto() {
+    const issue = photoIssue({ edits, recognition, image, fields: currentResult().fields })
+    if (issue) throw new Error(issue)
+  }
+
   async function preview(): Promise<Preview> {
     ensureOpen()
     return output.preview(() => {
+      checkPhoto()
       const content = services.rules.resolve(
         customTemplate
           ? { purpose, customTemplate, fields: currentResult().fields, edits }
@@ -294,6 +308,7 @@ export function createSession(
 
   function confirm(shown: Preview) {
     ensureOpen()
+    checkPhoto()
     return output.confirm(shown)
   }
 

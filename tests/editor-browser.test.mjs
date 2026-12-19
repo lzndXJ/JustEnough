@@ -303,12 +303,10 @@ describe('浏览器编辑器交互回归', {
       rect: { x: 0, y: 0, width: 100, height: 50 } })
   })
 
-  test('整图识别迟到时保留手动卡片选择，暂停旧预览，清除识别前的撤销历史', async t => {
-    const page = await openPage(t)
-    await page.locator('.field-row').first().waitFor()
+  async function delayRecognition(page) {
     await page.evaluate(async () => {
       const { localRecognizer } = await import('/src/ocr/index.ts')
-      localRecognizer.recognize = () => new Promise(resolve => { window.finishOcr = resolve })
+      localRecognizer.recognize = () => new Promise((resolve, reject) => { window.finishOcr = resolve; window.failOcr = reject })
       localRecognizer.recognizeRegion = async (_, rect, id) => {
         window.localRect = rect
         return ['other', 'price'].map((kind, i) => ({
@@ -327,6 +325,81 @@ describe('浏览器编辑器交互回归', {
       input.dispatchEvent(new Event('change', { bubbles: true }))
     })
     await page.waitForFunction(() => !!window.finishOcr)
+    await page.locator('.picture:not(.unmeasured)').waitFor()
+  }
+
+  for (const entry of ['独立页', '售后', '识别失败']) {
+    test(entry + '在整图识别完成前及照片与新字段重叠时阻止交付', async t => {
+      const embedded = entry === '售后'
+      const page = await openPage(t, embedded ? '/demo/after-sales' : '/')
+      const button = name => page.getByRole('button', { name, exact: true })
+      if (!embedded) await page.locator('.field-row').first().waitFor()
+      await delayRecognition(page)
+      await page.locator('.canvas-area').press('Enter')
+      await page.waitForFunction(() => !!window.localRect)
+      await button('信息卡').click()
+      await button('进入信息卡').click()
+      await page.locator('[data-card-field-id^="mask-ocr-"] input').first().check()
+      const action = button(embedded ? '确认并添加凭证' : '确认并下载')
+      await action.waitFor()
+      await button('添加照片').click()
+      const box = await page.locator('.crop-source').boundingBox()
+      await page.mouse.move(box.x + box.width * .02, box.y + box.height * .02)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * .22, box.y + box.height * .18)
+      await page.mouse.up()
+      await button('使用选区').click()
+      await page.getByText(/正在检查整张图片/).waitFor()
+      assert.equal(await action.count(), 0)
+      if (entry === '识别失败') {
+        await page.evaluate(() => window.failOcr(new Error('offline')))
+        await page.getByText(/整图识别失败，照片可能包含隐私信息/).waitFor()
+      } else {
+        await page.evaluate(() => window.finishOcr([{
+          id: 'late', kind: 'phone', value: '13800000000',
+          occurrences: [{ id: 'late-1', rect: { x: 20, y: 20, width: 100, height: 24 } }],
+        }]))
+        await page.getByText(/照片与字段或遮挡框重叠/).waitFor()
+      }
+      assert.equal(await action.count(), 0)
+      assert.equal(await page.getByAltText('即将交付的处理副本').count(), 0)
+      await button('移除照片').click()
+      await action.waitFor()
+      await page.getByAltText('即将交付的处理副本').waitFor()
+    })
+  }
+
+  test('中断首次照片框选时清空草稿，重新框选中断时还原正常松手的选区', async t => {
+    const page = await openPage(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('信息卡').click()
+    await button('移除照片').click()
+    await button('添加照片').click()
+    const area = page.locator('.crop-source')
+    const box = await area.boundingBox()
+    async function drag(offset, interrupt) {
+      await page.mouse.move(box.x + box.width * offset, box.y + box.height * .18)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * .25, box.y + box.height * .36)
+      if (interrupt) await area.dispatchEvent(interrupt, { pointerId: 1, pointerType: 'mouse' })
+      await page.mouse.up()
+    }
+    await drag(.06, 'pointercancel')
+    assert.equal(await area.locator('.selection').count(), 0)
+    assert.ok(await button('使用选区').isDisabled())
+    await drag(.06)
+    assert.ok(await button('使用选区').isEnabled())
+    const saved = await area.locator('.selection').getAttribute('style')
+    await drag(.14, 'lostpointercapture')
+    assert.equal(await area.locator('.selection').getAttribute('style'), saved)
+    await button('使用选区').click()
+    await button('调整商品照片').waitFor()
+  })
+
+  test('整图识别迟到时保留手动卡片选择，暂停旧预览，清除识别前的撤销历史', async t => {
+    const page = await openPage(t)
+    await page.locator('.field-row').first().waitFor()
+    await delayRecognition(page)
     const button = name => page.getByRole('button', { name, exact: true })
     await page.locator('.canvas-area').press('Enter')
     await button('信息卡').click()

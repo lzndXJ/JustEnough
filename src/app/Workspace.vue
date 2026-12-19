@@ -8,7 +8,7 @@ import { applyCardPurpose, basicRules } from '../rules/index.ts'
 import { CardActions } from '../editor/index.ts'
 import { photoAllowed, samplePhoto } from '../rules/index.ts'
 import { cardRegions, download, renderAndVerify, type Preview } from '../output/index.ts'
-import { createSession } from './index.ts'
+import { createSession, photoIssue } from './index.ts'
 import { cardGuidance, previewGuidance } from './previewGuidance.ts'
 import {
   BUILTIN_PURPOSES, describeCustomTemplate, purposeOptionKey, resolvePurposeOptionKey, usePurposeTemplates,
@@ -57,6 +57,13 @@ const busy = ref(false)
 const preview = shallowRef<Preview>()
 const card = computed(() => state.value.edits.mode === 'card')
 const cardNote = computed(() => cardGuidance(state.value))
+const photoNotice = computed(() => {
+  switch (photoIssue(state.value)) {
+    case 'PHOTO_PENDING': return '正在检查整张图片，识别完成后才能生成含照片的信息卡。'
+    case 'PHOTO_UNAVAILABLE': return '整图识别失败，照片可能包含隐私信息。请移除照片后继续。'
+    case 'INVALID_PHOTO': return '照片与字段或遮挡框重叠，请移除照片或重新框选。'
+  }
+})
 const cardUrl = ref('')
 const cardImage = ref<HTMLImageElement>()
 const cardReady = ref(false)
@@ -313,7 +320,7 @@ function cardImageResult(event: Event) {
 }
 
 async function showPreview(keepMessage = false) {
-  if (busy.value || preview.value) return
+  if (busy.value || preview.value || photoNotice.value) return
   const request = ++generation
   let result: Preview | undefined
   if (!keepMessage) message.value = ''
@@ -390,7 +397,8 @@ onBeforeUnmount(() => {
   <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview && !card }"
     @update:edits="update" @preview="showPreview()">
     <template #card-preview="{ commit, edit, photo }">
-      <template v-if="cardUrl">
+      <p v-if="photoNotice" class="card-empty" role="status">{{ photoNotice }}</p>
+      <template v-else-if="cardUrl">
         <div class="card-sheet">
           <img ref="cardImage" :key="cardUrl" :src="cardUrl" alt="即将交付的处理副本" draggable="false"
             @load="cardImageResult" @error="cardImageResult" />
@@ -402,7 +410,8 @@ onBeforeUnmount(() => {
       <p v-else class="card-empty" role="status">{{ busy ? '正在生成信息卡…' : '预览已暂停' }}</p>
     </template>
     <template #card-action>
-      <button v-if="!busy && !preview" class="btn secondary action" type="button" @click="showPreview()">重新生成</button>
+      <button v-if="photoNotice" type="button" class="btn secondary action" disabled>暂不可生成</button>
+      <button v-else-if="!busy && !preview" class="btn secondary action" type="button" @click="showPreview()">重新生成</button>
       <button v-else class="btn primary action" type="button" :disabled="!cardReady || busy"
         aria-describedby="preview-guidance" @click="confirm">
         <template v-if="embedded"><Check />确认并添加凭证</template>
