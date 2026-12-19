@@ -1,6 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "JustEnough 上传前隐私保护（Edge 本地演示版）",
+  "cross_origin_embedder_policy": { "value": "require-corp" },
+  "name": "JustEnough 上传前隐私保护",
   "version": "0.1.0",
   "description": "在网页上传截图前于本地浏览器完成隐私脱敏，仅将预览确认后的 PNG 副本写回上传框。",
   "minimum_chrome_version": "120",
@@ -48,7 +49,6 @@
     {
       "resources": [
         "extension/editor/index.html",
-        "extension/demo/index.html",
         "assets/*",
         "ocr-runtime/*",
         "mark.svg"

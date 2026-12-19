@@ -421,7 +421,7 @@ onBeforeUnmount(() => {
     <template #purpose>
       <button v-if="!expanded" ref="purposeButton" class="purpose-change" type="button"
         :title="card ? currentPurposeMeta.cardNote : currentPurposeMeta.note" @click="expandPurpose">
-        发给客服 <span>· 更改</span>
+        {{ currentPurposeMeta.label }} <span>· 更改</span>
       </button>
       <template v-else>
         <fieldset ref="purposeGroup" class="purpose-group">

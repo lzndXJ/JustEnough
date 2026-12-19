@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watchEffect } from 'vue'
 import { CircleHelp, Moon, Sun, X } from '@lucide/vue'
+import Home from './Home.vue'
 
 const help = ref<HTMLDialogElement>()
 const dark = ref(false)
@@ -23,11 +24,7 @@ watchEffect(() => {
   <a href="#content" class="skip">跳到主要内容</a>
   <header class="site-head">
     <div class="container header-inner">
-      <RouterLink class="brand" to="/" aria-label="JustEnough"><img src="/mark.svg" alt="" width="28" height="28"><span>JustEnough</span></RouterLink>
-      <nav aria-label="主导航">
-        <RouterLink to="/">截图处理</RouterLink>
-        <RouterLink to="/demo/after-sales" aria-label="模拟售后" title="体验在售后申请中添加凭证">售后示例</RouterLink>
-      </nav>
+      <span class="brand">JustEnough</span>
       <div class="utilities">
         <button type="button" class="help icon" aria-label="使用说明" title="使用说明" @click="help?.showModal()">
           <CircleHelp />
@@ -38,7 +35,7 @@ watchEffect(() => {
       </div>
     </div>
   </header>
-  <main class="container" id="content" tabindex="-1" @keydown.backspace="preventBackNavigation"><RouterView /></main>
+  <main class="container" id="content" tabindex="-1" @keydown.backspace="preventBackNavigation"><Home /></main>
   <dialog class="dialog help-dialog" ref="help" @keydown.backspace.prevent aria-labelledby="help-title">
     <div class="dialog-head">
       <h2 id="help-title">使用说明</h2>
@@ -62,8 +59,8 @@ watchEffect(() => {
       <li>
         <div>
           <h3>核对并确认副本</h3>
-          <p>信息卡只展示你选定的内容，可以下载或添加为售后附件。切换模式会清空撤销和重做记录，展示范围需重新选择。返回原图后，已定位字段默认全部遮挡。</p>
-          <p>按住对比可查看原图。预览后再确认下载或添加凭证。售后申请需单独模拟提交。</p>
+          <p>信息卡只展示你选定的内容。切换模式会清空撤销和重做记录，展示范围需重新选择。返回原图后，已定位字段默认全部遮挡。</p>
+          <p>按住对比可查看原图。核对预览中的遮挡范围或信息卡内容后，确认下载 PNG 副本。</p>
         </div>
       </li>
     </ol>

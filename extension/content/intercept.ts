@@ -14,6 +14,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   isHostProtected,
+  isLoopbackHost,
   loadSettings,
   SETTINGS_STORAGE_KEY,
   sanitizeSettings,
@@ -33,6 +34,7 @@ let topTabHost = ''
 let busy = false
 
 function isCurrentFrameProtected(): boolean {
+  if (isLoopbackHost(location.hostname)) return false
   if (isHostProtected(settings, location.hostname)) return true
   if (topTabHost && isHostProtected(settings, topTabHost)) return true
   return false
@@ -62,7 +64,7 @@ function extensionOrigin(): string {
 
 function reportTabStatus() {
   if (window !== window.top) return
-  const active = isHostProtected(settings, location.hostname)
+  const active = isCurrentFrameProtected()
   const message: RuntimeControlMessage = {
     channel: PROTOCOL_CHANNEL,
     type: 'REPORT_TAB_STATUS',
@@ -519,8 +521,10 @@ function onFileEventCapture(event: Event) {
 }
 
 if (!alreadyLoaded) {
-  window.addEventListener('input', onFileEventCapture, { capture: true })
-  window.addEventListener('change', onFileEventCapture, { capture: true })
+  if (!isLoopbackHost(location.hostname)) {
+    window.addEventListener('input', onFileEventCapture, { capture: true })
+    window.addEventListener('change', onFileEventCapture, { capture: true })
+  }
 
   void Promise.all([loadSettings(), refreshTopTabHost()]).then(([loaded]) => {
     settings = loaded

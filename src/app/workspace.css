@@ -331,26 +331,6 @@
 }
 .manual-view .panel-end { border: 0; grid-template-columns: auto minmax(180px, 1fr); }
 
-.dialog.embedded {
-  width: min(1240px, 96%);
-  max-height: 96dvh;
-  padding: 0 var(--space-5) var(--space-5);
-  background: var(--page);
-}
-.embedded > .dialog-head {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--page);
-  min-height: 60px;
-  border: 0;
-  margin-bottom: 0;
-}
-.embedded .workspace {
-  --work-height: clamp(460px, 96dvh - 84px, 800px);
-  margin-bottom: 0;
-}
-
 @media (max-height: 820px) {
   .panel-controls { padding: var(--space-5); }
   .purposes label { min-height: 40px; }
@@ -366,8 +346,8 @@
   .manual { font-size: var(--text-sm); padding-inline: var(--space-3); }
 }
 @media (max-width: 760px), (max-width: 880px) and (orientation: portrait) {
-  html, .dialog.embedded { scroll-padding-block: 60px 110px; }
-  .workspace, .embedded .workspace {
+  html { scroll-padding-block: 60px 110px; }
+  .workspace {
     --footer: calc(69px + env(safe-area-inset-bottom));
     --board: clamp(264px, min(100dvh - 384px, 100vw + 40px), 620px);
     display: block;
@@ -469,17 +449,6 @@
     padding: 10px max(var(--gutter), env(safe-area-inset-right))
       calc(10px + env(safe-area-inset-bottom)) max(var(--gutter), env(safe-area-inset-left));
   }
-  .dialog.embedded {
-    width: 100%;
-    height: 100dvh;
-    max-height: 100dvh;
-    border: 0;
-    border-radius: 0;
-    padding: 0 var(--gutter);
-    animation: none;
-  }
-  .embedded > .dialog-head { min-height: 52px; padding-top: env(safe-area-inset-top); }
-  .embedded .board { --board: clamp(320px, min(100dvh - 300px, 100vw + 80px), 600px); }
 }
 @media (max-width: 374px) {
   .panel-controls { column-gap: 6px; padding-inline: 6px; }
@@ -494,7 +463,7 @@
 }
 @media (max-height: 420px) and (max-width: 760px) {
   .panel .panel-end { position: static; }
-  .workspace, .embedded .workspace { margin-bottom: var(--bottom); }
+  .workspace { margin-bottom: var(--bottom); }
 }
 
 /* 字段修正沿用当前面板。小屏共享一个入口，保留每行的勾选和保留操作。 */

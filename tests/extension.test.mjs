@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer as createHttpServer } from 'node:http'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { isExtensionProtocol } from '../src/ocr/assets.ts'
 import { chromium } from 'playwright-core'
+import { createServer as createViteServer } from 'vite'
 import {
   DEFAULT_SETTINGS,
   isHostProtected,
@@ -45,16 +46,46 @@ const executablePath = process.env.CHROMIUM_PATH || [
 ].filter(Boolean).find(existsSync)
 
 describe('Edge 扩展配置与协议单元测试', () => {
+  test('旧版白名单及全站设置均不接管本机地址', () => {
+    const loopback = ['localhost', 'test.localhost', '127.0.0.1', '127.0.0.2', '0.0.0.0', '::', '[::]', '::1', '[::1]']
+    const legacy = { ...DEFAULT_SETTINGS, allowedHosts: [...loopback, 'taobao.com'] }
+    assert.deepEqual(sanitizeSettings(legacy).allowedHosts, ['taobao.com'])
+    for (const host of loopback) {
+      assert.equal(isHostProtected(legacy, host), false)
+      assert.equal(isHostProtected({ ...legacy, siteMode: 'all' }, host), false)
+      assert.equal(toggleHostProtection(DEFAULT_SETTINGS, host, true), DEFAULT_SETTINGS)
+    }
+    assert.equal(isHostProtected({ ...legacy, siteMode: 'all' }, 'localhost.example.com'), true)
+  })
+
+  test('裸 IPv6 规范为浏览器主机名，无效地址不进入站点设置', () => {
+    assert.equal(normalizeHost('::1'), '[::1]')
+    assert.equal(normalizeHost('2001:db8::5'), '[2001:db8::5]')
+    const invalid = [':', 'bad host', 'example..com', 'https://foo:bad', 'not:a:host', 'file:///foo']
+    for (const host of invalid) {
+      assert.equal(normalizeHost(host), '')
+      assert.equal(isHostProtected({ ...DEFAULT_SETTINGS, siteMode: 'all' }, host), false)
+    }
+    assert.deepEqual(sanitizeSettings({ allowedHosts: [...invalid, '::1', '2001:db8::5'] }).allowedHosts, ['[2001:db8::5]'])
+  })
+
+  test('扩展协议与普通网页使用不同的 OCR 加载路径', () => {
+    assert.equal(isExtensionProtocol('chrome-extension:'), true)
+    assert.equal(isExtensionProtocol('moz-extension:'), true)
+    assert.equal(isExtensionProtocol('https:'), false)
+    assert.equal(isExtensionProtocol(undefined), false)
+  })
+
   test('白名单与全站模式下的子域名暂停、恢复与同级子域隔离一致', () => {
     assert.equal(normalizeHost('https://Shop.Example.com:8443/order/123?a=1'), 'shop.example.com')
-    assert.equal(normalizeHost('  127.0.0.1:5173/edge-demo.html '), '127.0.0.1')
+    assert.equal(normalizeHost('  127.0.0.1:5173/ '), '127.0.0.1')
     assert.equal(normalizeHost(''), '')
     assert.equal(toRegistrableHost('rate.taobao.com'), 'taobao.com')
     assert.equal(toRegistrableHost('127.0.0.1'), '127.0.0.1')
 
-    // 默认白名单覆盖本地演示与主流电商主域，不误伤后缀相似域名
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, '127.0.0.1'), true)
-    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'localhost'), true)
+    // 默认白名单覆盖主流电商主域，不误伤后缀相似域名
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, '127.0.0.1'), false)
+    assert.equal(isHostProtected(DEFAULT_SETTINGS, 'localhost'), false)
     assert.equal(isHostProtected(DEFAULT_SETTINGS, 'rate.taobao.com'), true)
     assert.equal(isHostProtected(DEFAULT_SETTINGS, 'im.taobao.com'), true)
     assert.equal(isHostProtected(DEFAULT_SETTINGS, 'aftersale.jd.com'), true)
@@ -94,7 +125,7 @@ describe('Edge 扩展配置与协议单元测试', () => {
     assert.equal(resumedAllSub.blockedHosts.includes('rate.taobao.com'), false)
 
     // 全局总开关关闭后所有站点均停止拦截
-    assert.equal(isHostProtected({ ...addedExact, enabled: false }, '127.0.0.1'), false)
+    assert.equal(isHostProtected({ ...addedExact, enabled: false }, 'taobao.com'), false)
 
     // 非法存储数据应安全回退到默认配置
     const sanitized = sanitizeSettings({ enabled: 'yes', siteMode: 'unknown', defaultPurpose: 'bad', allowedHosts: [123, 'A.COM'] })
@@ -181,6 +212,25 @@ describe('Edge 扩展配置与协议单元测试', () => {
     assert.equal(isFrameMessage({ channel: 'other', type: 'JE_READY', sessionId: 's-1' }, 's-1'), false)
   })
 
+  test('扩展仅打包 Tesseract，不额外生成 PaddleOCR 或 ORT 资源', { skip: !existsSync(distExtension) }, async () => {
+    assert.deepEqual((await readdir(resolve(distExtension, 'ocr-runtime'))).sort(), [
+      'LICENSE',
+      'LICENSE.md',
+      'chi_sim.traineddata.gz',
+      'eng.traineddata.gz',
+      'tesseract-core-lstm.wasm.js',
+      'tesseract-core-relaxedsimd-lstm.wasm.js',
+      'tesseract-core-simd-lstm.wasm.js',
+      'worker.min.js',
+      'worker.min.js.LICENSE.txt',
+    ].sort())
+    const assets = resolve(distExtension, 'assets')
+    for (const file of await readdir(assets)) {
+      assert.doesNotMatch(file, /worker-entry-|ort-wasm|ort\.bundle|paddle/i)
+      if (file.endsWith('.js')) assert.doesNotMatch(await readFile(resolve(assets, file), 'utf8'), /@paddleocr\/paddleocr-js/)
+    }
+  })
+
   test('Edge Manifest V3 声明符合最小权限与隔离沙箱规范', async () => {
     const manifest = JSON.parse(await readFile(resolve(root, 'extension/manifest.json'), 'utf8'))
     assert.equal(manifest.manifest_version, 3)
@@ -198,10 +248,7 @@ describe('Edge 扩展配置与协议单元测试', () => {
         'content/detached-hook.js',
         'extension/editor/index.html',
         'extension/popup/index.html',
-        'extension/demo/index.html',
         'icons/icon-128.png',
-        'ocr-runtime/worker.min.js',
-        'ocr-runtime/paddle-worker.js',
       ]) {
         assert.equal(existsSync(resolve(distExtension, rel)), true, `缺少扩展构建产物：${rel}`)
       }
@@ -262,8 +309,8 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     && '需先构建 dist-extension 并安装 Microsoft Edge / Chromium',
 }, () => {
   let context
-  let httpServer
-  let demoUrl = ''
+  const shopUrl = 'https://shop.example.test/upload'
+  const shopSettings = { ...DEFAULT_SETTINGS, allowedHosts: [...DEFAULT_SETTINGS.allowedHosts, 'shop.example.test'] }
   let tempDir = ''
   let piiNamedPngPath = ''
   let secondPngPath = ''
@@ -283,20 +330,6 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     await writeFile(webpPath, Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00', 'binary'))
     await writeFile(pdfPath, Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8'))
 
-    const demoHtml = await readFile(resolve(root, 'public/edge-demo.html'), 'utf8')
-    httpServer = createHttpServer((req, res) => {
-      if (req.url === '/edge-demo.html' || req.url === '/') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end(demoHtml)
-        return
-      }
-      res.writeHead(404)
-      res.end('Not Found')
-    })
-    await new Promise(resolveListen => httpServer.listen(0, '127.0.0.1', resolveListen))
-    const address = httpServer.address()
-    demoUrl = `http://127.0.0.1:${address.port}/edge-demo.html`
-
     context = await chromium.launchPersistentContext(profileDir, {
       executablePath,
       headless: false,
@@ -309,11 +342,42 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
         '--no-first-run',
       ],
     })
+
+    // 浏览器直接响应保留测试域名的请求，上传框只在本测试中存在。
+    await context.route('https://shop.example.test/**', route => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      headers: { 'Cross-Origin-Embedder-Policy': 'require-corp' },
+      body: `<input id="native-input" type="file"><div id="native-result">尚未收到文件</div>
+        <button id="detached-btn">选图</button><div id="detached-result">尚未收到文件</div>
+        <input id="multi-input" type="file" multiple><div id="multi-result"></div>
+        <script>
+          function capture(input, name) {
+            input.onchange = () => {
+              const result = document.getElementById(name + '-result')
+              result.replaceChildren()
+              for (const file of input.files) {
+                const node = document.createElement(file.type.startsWith('image/') ? 'img' : 'span')
+                node.dataset.receivedFile = file.name
+                if (node.tagName === 'IMG') node.src = URL.createObjectURL(file)
+                else node.textContent = file.name
+                result.appendChild(node)
+              }
+            }
+          }
+          for (const name of ['native', 'multi']) capture(document.getElementById(name + '-input'), name)
+          document.getElementById('detached-btn').onclick = () => {
+            const input = document.createElement('input')
+            input.type = 'file'
+            capture(input, 'detached')
+            input.click()
+          }
+        </script>`,
+    }))
+    await setExtensionSettings({})
   })
 
   after(async () => {
     await context?.close()
-    await new Promise(resolveClose => httpServer?.close(() => resolveClose()))
     if (tempDir) await rm(tempDir, { recursive: true, force: true })
   })
 
@@ -326,18 +390,71 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
       await popup.goto(`chrome-extension://${extId}/extension/popup/index.html`)
       await popup.evaluate(async ({ key, defaults, updates }) => {
         await chrome.storage.local.set({ [key]: { ...defaults, ...updates } })
-      }, { key: SETTINGS_STORAGE_KEY, defaults: DEFAULT_SETTINGS, updates: patch })
+      }, { key: SETTINGS_STORAGE_KEY, defaults: shopSettings, updates: patch })
     } finally {
       await popup.close()
     }
   }
+
+  test('白名单和全站模式下，加载扩展的截图处理首页都能直接选图', async t => {
+    const vite = await createViteServer({ server: { host: '127.0.0.1', port: 0 } })
+    t.after(() => vite.close())
+    await vite.listen()
+    const home = vite.resolvedUrls.local[0]
+    const page = await context.newPage()
+    t.after(() => page.close())
+    t.after(() => setExtensionSettings({}))
+    page.setDefaultTimeout(20_000)
+
+    for (const siteMode of ['allowlist', 'all']) {
+      await setExtensionSettings({ siteMode })
+      await page.goto(home)
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.getByRole('button', { name: '选择本地图片' }).click(),
+      ])
+      await chooser.setFiles(piiNamedPngPath)
+      await page.locator('.purpose-stage').waitFor()
+      assert.equal(await page.locator('[data-justenough-overlay]').count(), 0)
+    }
+  })
+
+  test('从扩展菜单下载虚构订单，购物网站选图后自动识别并回填 PNG', async t => {
+    const page = await context.newPage()
+    t.after(() => page.close())
+    page.setDefaultTimeout(20_000)
+    await setExtensionSettings({ defaultPurpose: 'public_post' })
+    t.after(() => setExtensionSettings({}))
+    const extId = new URL(context.serviceWorkers()[0].url()).host
+    await page.goto('chrome-extension://' + extId + '/extension/popup/index.html')
+    const [sample] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: '下载虚构订单测试图' }).click(),
+    ])
+    await page.getByRole('status').waitFor({ state: 'hidden', timeout: 5000 })
+    const buffer = await readFile(await sample.path())
+    const response = await page.goto(shopUrl)
+    assert.equal(response.headers()['cross-origin-embedder-policy'], 'require-corp')
+    const [frame] = await Promise.all([
+      page.waitForEvent('framenavigated', frame => frame.url().includes('/extension/editor/index.html')),
+      page.locator('#native-input').setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer }),
+    ])
+    await frame.getByRole('button', { name: '公开晒单 · 更改', exact: true }).waitFor()
+    await frame.locator('.field-row').first().waitFor()
+    await frame.locator('.picture .mask').first().waitFor()
+    assert.equal(await page.locator('#native-result img').count(), 0)
+    await frame.getByRole('button', { name: '预览处理结果' }).click()
+    await frame.getByRole('button', { name: '确认并添加凭证' }).click()
+    await page.locator('#native-result img').waitFor()
+    assert.equal(await page.locator('#native-input').evaluate(input => input.files[0].type), 'image/png')
+  })
 
   test('原生 <input type="file"> 选图被拦截，确认后回填匿名脱敏 PNG 且脱离 DOM 组件取消零泄密', async t => {
     const page = await context.newPage()
     t.after(() => page.close())
     page.setDefaultTimeout(20_000)
 
-    await page.goto(demoUrl)
+    await page.goto(shopUrl)
     await page.waitForTimeout(300)
 
     // 1. 选择含姓名与订单号文件名的测试 PNG，验证原事件被阻断且扩展浮层弹出
@@ -449,7 +566,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     t.after(() => page.close())
     page.setDefaultTimeout(20_000)
 
-    await page.goto(demoUrl)
+    await page.goto(shopUrl)
     await page.waitForTimeout(300)
 
     // 1. 首次选择 A.png，弹出独立扩展处理窗口
@@ -482,7 +599,7 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     t.after(() => page.close())
     page.setDefaultTimeout(20_000)
 
-    await page.goto(demoUrl)
+    await page.goto(shopUrl)
     await page.waitForTimeout(300)
 
     // 1. 同时选择 A.png 与不支持脱敏的 B.webp：不弹编辑器，上传框清空，宿主收不到任何文件

@@ -124,11 +124,11 @@ function outputTests(engine, browserPath) {
     await Promise.all([browser?.close(), server?.close()])
   })
 
-  async function openPage(t, path = '/') {
+  async function openPage(t) {
     const page = await browser.newPage()
     t.after(() => page.close())
     page.setDefaultTimeout(15_000)
-    await page.goto(new URL(path, server.resolvedUrls.local[0]).href)
+    await page.goto(server.resolvedUrls.local[0])
     return page
   }
 
@@ -335,7 +335,6 @@ function outputTests(engine, browserPath) {
   async function previewPhoneCard(page) {
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').waitFor()
-    if (await button('发给客服 · 更改').count()) await button('发给客服 · 更改').click()
     await page.getByRole('radio', { name: '自己选择' }).check()
     await button('信息卡').click()
     await button('编辑手机号码').click()
@@ -452,10 +451,9 @@ function outputTests(engine, browserPath) {
     assert.equal(hash('sha256', bytes), digest)
   })
 
-  test('模拟售后调序后只交付当前卡片，取消返回原图和旧图事件不影响新预览', async t => {
-    const page = await openPage(t, '/demo/after-sales')
+  test('调序后只下载当前卡片，取消返回原图和旧图事件不影响新预览', async t => {
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
-    await button('使用示例订单').click()
     const phoneOnly = await previewPhoneCard(page)
     const image = page.getByAltText('即将交付的处理副本')
     await button('编辑收件人').click()
@@ -472,11 +470,11 @@ function outputTests(engine, browserPath) {
     await button('原图遮挡').click()
     await button('继续编辑').click()
     assert.equal(await image.getAttribute('src'), url)
-    const attachment = page.getByAltText('已确认的副本')
-    assert.equal(await attachment.count(), 0)
-    await button('确认并添加凭证').click()
-    assert.equal(await imageHash(attachment), digest)
-    assert.ok(await button('模拟提交申请').isEnabled())
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      button('确认并下载').click(),
+    ])
+    assert.equal(hash('sha256', await readFile(await download.path())), digest)
   })
 
   test('独立页修改遮挡后，实际下载与最新预览一致', async t => {
@@ -497,184 +495,23 @@ function outputTests(engine, browserPath) {
     assert.equal(hash('sha256', await readFile(await download.path())), latest)
   })
 
-  test('模拟售后取消不新增或替换附件，确认后只加入预览副本', async t => {
-    const page = await openPage(t, '/demo/after-sales')
-    const button = name => page.getByRole('button', { name, exact: true })
-    const attachment = page.getByAltText('已确认的副本')
-    await button('使用示例订单').click()
-    await button('取消处理').click()
-    assert.equal(await attachment.count(), 0)
-
-    await button('使用示例订单').click()
-    await button('预览处理结果').click()
-    const preview = await imageHash(page.getByAltText('即将交付的处理副本'))
-    await button('确认并添加凭证').click()
-    assert.equal(await imageHash(attachment), preview)
-    assert.ok(await button('模拟提交申请').isEnabled())
-
-    await button('使用示例订单').click()
-    const recipient = page.getByRole('checkbox', { name: /收件人/ })
-    assert.ok(await recipient.isChecked())
-    await recipient.click()
-    await button('取消处理').click()
-    await button('继续编辑').click()
-    assert.equal(await recipient.isChecked(), false)
-    await page.keyboard.press('Escape')
-    await button('放弃编辑').click()
-    assert.equal(await page.locator('dialog[open]').count(), 0)
-    assert.equal(await imageHash(attachment), preview)
-  })
-
-  async function openService(t, withAttachment = false) {
-    const page = await openPage(t)
-    const service = page.getByRole('link', { name: '模拟售后' })
-    const button = name => page.getByRole('button', { name, exact: true })
-    const reason = page.getByRole('textbox', { name: /问题描述/ })
-    const attachment = page.getByAltText('已确认的副本')
-    const home = page.getByRole('region', { name: '截图处理' })
-    const leave = () => page.getByRole('link', { name: '截图处理' }).click()
-    await service.click()
-    await reason.waitFor()
-    if (withAttachment) {
-      await button('使用示例订单').click()
-      await button('预览处理结果').click()
-      await button('确认并添加凭证').click()
-      await attachment.waitFor()
-    }
-    return { page, button, reason, attachment, home, service, leave }
-  }
-
-  test('仅改描述时默认继续填写，取消保留草稿，还原后直接离开', async t => {
-    const { page, button, reason, home, leave } = await openService(t)
-    const initial = await reason.inputValue()
-    await reason.fill('希望换货')
-    await leave()
-    const stay = button('继续填写')
-    await stay.waitFor()
-    assert.ok(await stay.evaluate(el => el === document.activeElement))
-    await page.keyboard.press('Escape')
-    await stay.waitFor({ state: 'hidden' })
-    assert.equal(await reason.inputValue(), '希望换货')
-    await reason.fill(initial)
-    await leave()
-    await home.waitFor()
-  })
-
-  test('只添加附件后退也需确认，取消不换副本，移除后没有草稿', async t => {
-    const { page, button, attachment, home, leave } = await openService(t, true)
-    const url = page.url()
-    const src = await attachment.getAttribute('src')
-    await page.goBack()
-    await button('继续填写').click()
-    await page.waitForURL(url)
-    assert.equal(await attachment.getAttribute('src'), src)
-    await button('查看附件').click()
-    await page.goBack()
-    await button('继续查看').click()
-    await page.waitForURL(url)
-    await button('关闭预览').click()
-    await button('移除附件').click()
-    await leave()
-    await home.waitFor()
-  })
-
-  test('关闭替换只放弃图片编辑，明确放弃草稿才清空表单', async t => {
-    const { page, button, reason, attachment, home, service, leave } = await openService(t, true)
-    const initial = await reason.inputValue()
-    await reason.fill('左侧耳机有杂音')
-    const src = await attachment.getAttribute('src')
-    await button('使用示例订单').click()
-    const recipient = page.getByRole('checkbox', { name: /收件人/ })
-    assert.ok(await recipient.isChecked())
-    await recipient.click()
-    const url = page.url()
-    await page.goBack()
-    await page.getByText(/放弃本次图片编辑和未提交的售后草稿/).waitFor()
-    await button('继续编辑').click()
-    await page.waitForURL(url)
-    assert.equal(await recipient.isChecked(), false)
-    await button('取消处理').click()
-    await button('放弃编辑').click()
-    assert.equal(await attachment.getAttribute('src'), src)
-    assert.equal(await reason.inputValue(), '左侧耳机有杂音')
-    await leave()
-    await button('放弃草稿').click()
-    await home.waitFor()
-    await service.click()
-    assert.equal(await reason.inputValue(), initial)
-    assert.equal(await attachment.count(), 0)
-  })
-
-  test('提交后修改会重新保护，再次提交后跳转不再询问', async t => {
-    const { button, reason, home, leave } = await openService(t, true)
-    await button('模拟提交申请').click()
-    await reason.fill('申请检测')
-    await leave()
-    await button('继续填写').click()
-    await button('模拟提交申请').click()
-    await leave()
-    await home.waitFor()
-  })
-
-  test('售后编辑时后退，继续编辑或按 Esc 保留遮挡和历史，放弃后才离开', async t => {
-    const page = await openPage(t)
-    const button = name => page.getByRole('button', { name, exact: true })
-    await page.getByRole('link', { name: '模拟售后' }).click()
-    await button('使用示例订单').click()
-    const serviceUrl = page.url()
-    const serviceTitle = await page.title()
-    await button('框选遮挡').click()
-    await page.getByRole('group', { name: '截图画布' }).press('Enter')
-    const mask = page.locator('[data-area-id="manual-1"]')
-    const position = await mask.getAttribute('style')
-
-    await page.goBack()
-    await button('继续编辑').click()
-    await page.waitForURL(serviceUrl)
-    assert.equal(await page.title(), serviceTitle)
-    assert.equal(await mask.getAttribute('style'), position)
-    await button('撤销').click()
-    assert.equal(await mask.count(), 0)
-    await button('重做').click()
-    assert.equal(await mask.getAttribute('style'), position)
-
-    await page.goBack()
-    await button('放弃并离开').waitFor()
-    await page.keyboard.press('Escape')
-    await page.waitForURL(serviceUrl)
-    assert.equal(await mask.getAttribute('style'), position)
-
-    await page.goBack()
-    await page.getByRole('dialog', { name: '离开售后页？' }).evaluate(dialog => dialog.close())
-    await page.waitForURL(serviceUrl)
-    assert.equal(await mask.getAttribute('style'), position)
-
-    await page.goBack()
-    await button('放弃并离开').click()
-    await page.getByRole('region', { name: '截图处理' }).waitFor()
-    assert.equal(await page.locator('dialog[open]').count(), 0)
-  })
-
-  test('售后未确认的修改触发浏览器刷新警告，确认添加凭证后不再提示', async t => {
-    const page = await openPage(t, '/demo/after-sales')
+  test('未保存的修改触发浏览器刷新警告，确认下载后不再提示', async t => {
+    const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     const prompts = []
     page.on('dialog', async dialog => {
       prompts.push(dialog.type())
       await dialog.accept()
     })
-    async function edit() {
-      await button('使用示例订单').click()
-      await page.getByRole('checkbox', { name: /收件人/ }).click()
-    }
-
-    await edit()
+    const recipient = page.getByRole('checkbox', { name: /收件人/ })
+    await recipient.click()
     await page.reload()
     assert.deepEqual(prompts, ['beforeunload'])
-    await edit()
+    await button('使用示例订单').click()
+    await page.locator('[data-purpose-option="public_post"]').click()
+    await recipient.click()
     await button('预览处理结果').click()
-    await button('确认并添加凭证').click()
-    await page.getByAltText('已确认的副本').waitFor()
+    await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
     await page.reload()
     assert.deepEqual(prompts, ['beforeunload'])
   })

@@ -3,6 +3,7 @@ import {
   type PortMessage,
   type RuntimeControlMessage,
 } from './shared/protocol.ts'
+import { isLoopbackHost } from './shared/settings.ts'
 
 interface WindowRelaySession {
   contentPort?: chrome.runtime.Port | undefined
@@ -128,9 +129,11 @@ chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
       }).catch(() => undefined)
       void chrome.action.setTitle({
         tabId,
-        title: msg.active
-          ? `JustEnough 正在保护 ${msg.host} 的图片上传`
-          : `JustEnough 在 ${msg.host} 已暂停（点击开启）`,
+        title: isLoopbackHost(msg.host)
+          ? 'JustEnough 不拦截本机网页选图'
+          : msg.active
+            ? `JustEnough 正在保护 ${msg.host} 的图片上传`
+            : `JustEnough 在 ${msg.host} 已暂停（点击开启）`,
       }).catch(() => undefined)
     }
     sendResponse({ ok: true })
