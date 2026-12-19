@@ -15,6 +15,7 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "npm run typecheck && node --test tests/*.test.mjs",
     "build": "npm run typecheck && vite build",
+    "build:extension": "npm run typecheck && node scripts/build-extension.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

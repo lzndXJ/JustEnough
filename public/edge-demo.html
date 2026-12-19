@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>模拟电商售后上传页 · JustEnough Edge 插件演示兜底</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Microsoft YaHei", "PingFang SC", sans-serif;
+        background: #f5f5f4;
+        color: #1c1917;
+        line-height: 1.5;
+      }
+      .wrap { max-width: 960px; margin: 28px auto; padding: 0 20px 48px; }
+      .banner {
+        background: #18181b;
+        color: #fafafa;
+        border-radius: 14px;
+        padding: 18px 22px;
+        margin-bottom: 20px;
+      }
+      .banner h1 { margin: 0 0 6px; font-size: 20px; }
+      .banner p { margin: 0; font-size: 13px; color: #d4d4d8; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+      .card {
+        background: #fff;
+        border: 1px solid #e7e5e4;
+        border-radius: 12px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .card h2 { margin: 0; font-size: 15px; }
+      .card p { margin: 0; font-size: 13px; color: #57534e; }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 9px 14px;
+        border-radius: 8px;
+        border: 1px solid #d6d3d1;
+        background: #1c1917;
+        color: #fff;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .btn.secondary { background: #f5f5f4; color: #1c1917; }
+      .result {
+        background: #fafaf9;
+        border: 1px dashed #d6d3d1;
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 12px;
+        min-height: 84px;
+      }
+      .result img {
+        max-width: 100%;
+        max-height: 220px;
+        display: block;
+        margin-top: 8px;
+        border-radius: 6px;
+        border: 1px solid #e7e5e4;
+      }
+      .meta { color: #15803d; font-weight: 600; }
+      .empty { color: #78716c; }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <header class="banner">
+        <h1>模拟第三方网站图片上传页（Edge 插件实测兜底）</h1>
+        <p>本页面不含任何 JustEnough 代码，用来真实演示 Edge 扩展如何在外部网页拦截 &lt;input type="file"&gt;，脱敏后再将 PNG 副本写回上传框。</p>
+      </header>
+
+      <section class="grid">
+        <article class="card">
+          <h2>场景 1：标准原生表单上传</h2>
+          <p>模拟传统售后/工单页面的原生 <code>&lt;input type="file"&gt;</code>。</p>
+          <input id="native-input" type="file" accept="image/png,image/jpeg" />
+          <div id="native-result" class="result"><span class="empty">尚未收到文件</span></div>
+        </article>
+
+        <article class="card">
+          <h2>场景 2：动态隐藏组件（模拟 React/Vue 上传）</h2>
+          <p>点击按钮触发脱离 DOM 树动态创建的 <code>&lt;input type="file"&gt;</code>，验证 <code>detached-hook</code> 与 <code>DataTransfer</code> 回填。</p>
+          <button id="detached-btn" type="button" class="btn">选择售后截图（脱离 DOM 组件）</button>
+          <div id="detached-result" class="result"><span class="empty">尚未收到文件</span></div>
+        </article>
+
+        <article class="card">
+          <h2>场景 3：多图凭证上传队列</h2>
+          <p>支持一次选择多张图片，验证逐张脱敏队列及任一取消时的整体零泄密中止。</p>
+          <input id="multi-input" type="file" accept="image/png,image/jpeg" multiple />
+          <div id="multi-result" class="result"><span class="empty">尚未收到文件</span></div>
+        </article>
+      </section>
+    </main>
+
+    <script>
+      function renderFiles(container, files) {
+        container.innerHTML = ''
+        if (!files || !files.length) {
+          container.innerHTML = '<span class="empty">尚未收到文件（已清空）</span>'
+          return
+        }
+        for (const file of files) {
+          const item = document.createElement('div')
+          item.dataset.receivedFile = file.name
+          const info = document.createElement('div')
+          info.className = 'meta'
+          info.textContent = `${file.name} · ${file.type || 'unknown'} · ${(file.size / 1024).toFixed(1)} KB`
+          item.appendChild(info)
+          if (file.type.startsWith('image/')) {
+            const img = document.createElement('img')
+            img.alt = file.name
+            img.src = URL.createObjectURL(file)
+            item.appendChild(img)
+          }
+          container.appendChild(item)
+        }
+      }
+
+      const nativeInput = document.getElementById('native-input')
+      const nativeResult = document.getElementById('native-result')
+      nativeInput.addEventListener('change', () => {
+        renderFiles(nativeResult, Array.from(nativeInput.files || []))
+      })
+
+      const detachedBtn = document.getElementById('detached-btn')
+      const detachedResult = document.getElementById('detached-result')
+      detachedBtn.addEventListener('click', () => {
+        const dynamicInput = document.createElement('input')
+        dynamicInput.type = 'file'
+        dynamicInput.accept = 'image/png,image/jpeg'
+        dynamicInput.onchange = () => {
+          renderFiles(detachedResult, Array.from(dynamicInput.files || []))
+        }
+        dynamicInput.click()
+      })
+
+      const multiInput = document.getElementById('multi-input')
+      const multiResult = document.getElementById('multi-result')
+      multiInput.addEventListener('change', () => {
+        renderFiles(multiResult, Array.from(multiInput.files || []))
+      })
+    </script>
+  </body>
+</html>
