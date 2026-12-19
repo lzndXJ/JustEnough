@@ -27,7 +27,7 @@ test('内置字段绑定到示例文件，同名同类型的外部图片不能�
 
 test('用途影响建议，不采纳时不增加遮挡，拒绝的建议不再出现', () => {
   const ids = data => basicRules.suggest(data).map(item => item.fieldId)
-  assert.deepEqual(ids(context), ['recipient', 'phone', 'address', 'order_id'])
+  assert.deepEqual(ids(context), ['recipient', 'phone', 'address', 'order_id', 'price', 'date'])
   assert.deepEqual(ids({ ...context, purpose: 'customer_support' }), ['recipient', 'phone', 'address'])
   assert.deepEqual(ids({ ...context, purpose: 'custom' }), [])
   assert.deepEqual(basicRules.resolve(context).extraMasks, [])

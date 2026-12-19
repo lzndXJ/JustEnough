@@ -86,7 +86,7 @@ test('原图模式仅提供 hidden 与 full，禁止写入部分脱敏；信息�
   )
   assert.deepEqual(
     visibilityOptionsFor('phone', 'card').map(o => o.value),
-    ['hidden', 'last_four', 'full'],
+    ['hidden', 'last_two', 'last_four', 'full'],
   )
 
   // 原图模式尝试写入 last_four 时直接拦截

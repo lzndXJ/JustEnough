@@ -100,7 +100,7 @@ test('未明确选择或忽略建议都不算授权（空卡片为 0 项），�
   assert.equal(formatCardDisplayText('phone', '138 0000 0268', 'last_four'), '*******0268')
   assert.equal(formatCardDisplayText('recipient', '林晓然', 'masked_name'), '林**')
   assert.equal(formatCardDisplayText('address', '上海市 · 示例路 28 号 306 室', 'city'), '上海市')
-  assert.equal(formatCardDisplayText('price', '¥649.00', 'price_range'), '¥500–1000')
+  assert.equal(formatCardDisplayText('price', '¥649.00', 'price_range'), '约 500–1000 元')
   assert.equal(formatCardDisplayText('date', '2026-12-08 10:36:24', 'date_only'), '2026-12-08')
   assert.equal(formatCardDisplayText('phone', '非手机号', 'last_four'), undefined)
 
@@ -136,7 +136,7 @@ const resolve = (fields, edits) => basicRules.resolve({ fields, edits, purpose: 
 test('编辑器与规则使用同一份城市、金额及号码脱敏结果，无法核实的城市不含原文', () => {
   for (const [kind, value, visibility, expected] of [
     ['address', '广西壮族自治区南宁市示例路', 'city', '南宁市'],
-    ['price', '￥１，０００．００', 'price_range', '¥1000–1500'],
+    ['price', '￥１，０００．００', 'price_range', '约 1000–5000 元'],
     ['phone', '+86–138‑0000−0268', 'last_four', '*******0268'],
     ['address', '小明上海市示例路', 'city', undefined],
     ['address', '浙江省南京市示例路', 'city', undefined],

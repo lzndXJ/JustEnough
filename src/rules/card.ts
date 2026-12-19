@@ -98,7 +98,7 @@ function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
   const rects = getFieldMasks(field)
   // 定位缺失时仅可在无手动框时使用明确修正值。
   if (!rects && (!checked || edits.masks.length > 0)) return { issue: 'MISSING_POSITION' }
-  if (field.needsTextReview && choice.visibility === 'full' && !checked) return { issue: 'TEXT_REVIEW' }
+  if (field.needsTextReview && (choice.visibility === 'full' || choice.visibility === 'district') && !checked) return { issue: 'TEXT_REVIEW' }
   if (rects?.some(rect => edits.masks.some(mask => overlaps(rect, mask)))) return { issue: 'MANUAL_MASK' }
   const result = checkCardText(field.kind, choice.correctedValue ?? field.value, choice.visibility)
   if (result.issue) return { issue: result.issue }
