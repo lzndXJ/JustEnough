@@ -50,7 +50,9 @@ export interface Field {
   readonly sourceMaskId?: string
 }
 
-export type Visibility = 'hidden' | 'full' | 'last_four' | 'city' | 'masked_name' | 'price_range' | 'date_only'
+export type Visibility = 'hidden' | 'full' | 'last_two' | 'last_four' | 'city' | 'district'
+  | 'masked_name' | 'name_edges' | 'price_range' | 'price_band' | 'month_only' | 'date_only'
+  | 'order_two' | 'order_four'
 
 /** 仅记录用户的明确决定。修正值后应重新选择可见范围，旧许可不沿用。 */
 export interface FieldChoice {

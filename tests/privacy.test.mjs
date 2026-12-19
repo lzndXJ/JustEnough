@@ -40,7 +40,7 @@ test('五种粒度均只返回允许的文本；未授权的商品、订单号�
   const data = context(choices, { cardOrder: ['date', 'product', 'price', 'date', 'unknown', 'order_id'] })
   assert.deepEqual(rows(data), [
     { label: '购买日期', text: '2026-12-08', corrected: false },
-    { label: '价格', text: '¥500–1000', corrected: false },
+    { label: '价格', text: '约 500–1000 元', corrected: false },
     { label: '收件人', text: '张**', corrected: false },
     { label: '手机号', text: '*******0268', corrected: false },
     { label: '收货地址', text: '杭州市', corrected: false },
@@ -48,9 +48,9 @@ test('五种粒度均只返回允许的文本；未授权的商品、订单号�
   assert.throws(() => rows(context([], { cardOrder: ['product'] })), /EMPTY_CARD/)
 })
 
-test('人民币区间按 500 元左闭右开；日期验证闰年，城市排除省和自治区', () => {
+test('人民币区间按量级左闭右开；日期验证闰年，城市排除省和自治区', () => {
   for (const [amount, expected] of [
-    ['¥0', '¥0–500'], ['499.99元', '¥0–500'], ['500', '¥500–1000'], ['￥１,０００.００', '¥1000–1500'],
+    ['¥0', '约 0–10 元'], ['499.99元', '约 100–500 元'], ['500', '约 500–1000 元'], ['￥１,０００.００', '约 1000–5000 元'],
   ]) assert.equal(render('price', amount, 'price_range'), expected)
   assert.equal(render('date', '2024年2月29日 10:05', 'date_only'), '2024-02-29')
   assert.equal(render('date', '2026/3/7', 'date_only'), '2026-03-07')
@@ -100,11 +100,11 @@ test('修正与恢复原值分别撤销旧授权，保留来源和无关选择�
   assert.deepEqual(ctx, before)
   assert.deepEqual(next.rejectedSuggestionIds, ['address'])
   ctx.edits = next
-  assert.deepEqual(rows(ctx).map(r => r.text), ['¥500–1000'])
+  assert.deepEqual(rows(ctx).map(r => r.text), ['约 500–1000 元'])
   ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
   assert.deepEqual(rows(ctx)[0], { label: '手机号', text: '*******3742', corrected: true })
   ctx.edits = correctField(ctx, 'phone')
-  assert.deepEqual(rows(ctx).map(r => r.text), ['¥500–1000'])
+  assert.deepEqual(rows(ctx).map(r => r.text), ['约 500–1000 元'])
   ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
   assert.deepEqual(rows(ctx)[0], { label: '手机号', text: '*******0268', corrected: false })
   assert.throws(() => correctField(ctx, 'phone', ''), /INVALID_FIELD_VALUE/)
@@ -196,7 +196,7 @@ test('相似型号和已授权的日期不会被当作受保护的金额或时�
   const data = context([select('product', 'full'), select('date', 'date_only'), select('price', 'price_range')])
   const value = '耳机 Pro6490 2026年12月8日'
   data.fields = fields.map(field => field.id === 'product' ? { ...field, value } : field)
-  assert.deepEqual(rows(data).map(row => row.text), [value, '¥500–1000', '2026-12-08'])
+  assert.deepEqual(rows(data).map(row => row.text), [value, '约 500–1000 元', '2026-12-08'])
 })
 
 test('商品修正文本夹带促销价时，卡片层独立拦截隐藏或区间授权的金额', () => {
@@ -230,7 +230,7 @@ test('跨模式、换用途保留手动画框并撤销全文与局部授权，�
   const mask = { id: 'a', x: 5, y: 0, width: 10, height: 10 }
   const ctx = context([select('phone', 'full')], { mode: 'original', masks: [mask], rejectedSuggestionIds: ['price'] })
   assert.deepEqual(visibilityOptions('phone', 'original'), ['hidden', 'full'])
-  assert.deepEqual(visibilityOptions('phone', 'card'), ['hidden', 'last_four', 'full'])
+  assert.deepEqual(visibilityOptions('phone', 'card'), ['hidden', 'last_two', 'last_four', 'full'])
   assert.throws(() => setFieldVisibility(ctx, 'phone', 'last_four'), /UNSUPPORTED_VISIBILITY/)
   ctx.edits = changeMode(ctx, 'card')
   assert.deepEqual(ctx.edits.masks, [mask])
@@ -274,4 +274,26 @@ test('接入现有会话后仅向渲染器交付授权文本，修正或换用�
   } finally {
     session.close()
   }
+})
+
+test('分档只输出授权的区县、金额范围、尾号和年月', () => {
+  assert.equal(render('address', '上海 上海市嘉定区 安亭镇示例路18号', 'district'), '上海市嘉定区')
+  assert.equal(render('address', '浙江省杭州市西湖区示例路2号', 'district'), '杭州市西湖区')
+  for (const raw of ['上海市西湖区示例路', '上海市安亭镇', '某市某区', '张三上海市嘉定区']) {
+    assert.throws(() => render('address', raw, 'district'), /INVALID_FIELD_VALUE/)
+  }
+  for (const [raw, expected] of [
+    ['3.20元', '约 3–5 元'], ['¥649.00', '约 600–700 元'], ['700', '约 700–800 元'],
+    ['-¥3', '减免 约 3–5 元'], ['0', '约 0–1 元'], ['4.99', '约 3–5 元'], ['5', '约 5–10 元'],
+  ]) assert.equal(render('price', raw, 'price_band'), expected)
+  assert.equal(render('phone', '138****0268', 'last_two'), '*********68')
+  assert.equal(render('order_id', 'JE202612081036', 'order_four'), '****1036')
+  assert.equal(render('order_id', 'JE202612081036', 'order_two'), '****36')
+  assert.throws(() => render('order_id', '1234', 'order_four'), /INVALID_FIELD_VALUE/)
+  assert.equal(render('recipient', '张晓明', 'name_edges'), '张*明')
+  assert.throws(() => render('recipient', '张明', 'name_edges'), /INVALID_FIELD_VALUE/)
+  assert.equal(render('date', '2026/3/7 12:30', 'month_only'), '2026-03')
+  const data = context([select('address', 'district')])
+  data.fields = fields.map(f => f.kind === 'address' ? { ...f, needsTextReview: true } : f)
+  assert.throws(() => rows(data), /REVIEW_FIELD/)
 })

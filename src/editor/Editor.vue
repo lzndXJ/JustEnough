@@ -194,7 +194,9 @@ watch([() => props.purpose, baseFieldIds, () => props.edits, () => props.image],
     const changedSource = (baseIds !== prevBaseIds && prevBaseIds.length > 0) || image !== prevImage
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
-    editing.value = selected.value = fieldsHover.value = fieldsFocus.value = undefined
+    // 从原图字段进入信息卡时留在该字段，切换本身不授权。
+    if (changedSource || purpose !== prevPurpose || edits.mode !== 'card') editing.value = undefined
+    selected.value = fieldsHover.value = fieldsFocus.value = undefined
     // 即使当前快照不变，旧用途下的撤销和重做记录也可能包含展示许可。
     history.value = createHistory()
   })
@@ -216,7 +218,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
           <div v-if="blocked || !included" class="card-empty">
             <IdCard />
             <h2>{{ blocked ? '有字段需要核对' : '选择要展示的字段' }}</h2>
-            <p>{{ blocked ? '修正或隐藏冲突项后，预览将自动更新。' : '点击「允许展示」或用铅笔选择脱敏方式，信息卡将在这里生成。' }}</p>
+            <p>{{ blocked ? '修正或隐藏冲突项后，预览将自动更新。' : '点击字段旁的铅笔选择展示粒度，或点击「允许展示」分享全文。' }}</p>
           </div>
           <slot v-else name="card-preview" />
         </div>
@@ -354,7 +356,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
         </slot>
       </div>
     </section>
-    <FieldDialog v-if="currentField" :field="currentField" :fields="visibleFields" :edits="edits"
+    <FieldDialog v-if="currentField" :key="edits.mode" @card="switchMode" :field="currentField" :fields="visibleFields" :edits="edits"
       :reason="rows.find(row => row.id === editing && row.review)?.reviewReason"
       @pick="editing = $event" @change="commit" @visibility="setVisibility" @close="editing = undefined" />
   </div>

@@ -348,7 +348,7 @@ test('只框选金额数字时合并到同位置的价格，撤销局部授权�
     session.update(setFieldVisibility(session.editorProps(), id, 'hidden'))
     await assert.rejects(session.preview(), /EMPTY_CARD/)
     session.update(setFieldVisibility(session.editorProps(), id, 'price_range'))
-    assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(r => r.text), ['¥1500–2000'])
+    assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(r => r.text), ['约 1000–5000 元'])
     session.close()
   }
 })

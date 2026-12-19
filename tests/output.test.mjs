@@ -265,6 +265,29 @@ function outputTests(engine, browserPath) {
     ])
   })
 
+  test('从原图字段进入信息卡，区县与精细区间下载只包含授权结果', async t => {
+    const page = await openPage(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('编辑收货地址').click()
+    await button('去信息卡设置展示粒度 →').click()
+    await button('仅到区县').click()
+    await button('编辑单价').click()
+    await button('精细区间').click()
+    assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['上海市嘉定区', '约 600–700 元'])
+    const expected = await page.evaluate(async () => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const file = await renderAndVerify({ mode: 'card', rows: [
+        { label: '收货地址', text: '上海市嘉定区', corrected: false },
+        { label: '单价', text: '约 600–700 元', corrected: false },
+      ] })
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    })
+    const digest = await imageHash(page.getByAltText('即将交付的处理副本'))
+    assert.equal(digest, Buffer.from(expected).toString('hex'))
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await download.path())), digest)
+  })
+
   async function previewPhoneCard(page) {
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
@@ -272,7 +295,7 @@ function outputTests(engine, browserPath) {
     await button('仅留后四位').click()
     const image = page.getByAltText('即将交付的处理副本')
     assert.equal(await button('预览处理结果').count(), 0)
-    assert.equal(await page.locator('.panel [data-card-field-id]').count(), 4)
+    assert.equal(await page.locator('.panel [data-card-field-id]').count(), 6)
     await page.locator('.board img[alt="即将交付的处理副本"]').waitFor()
     const actual = await imageHash(image)
     assert.match(await page.locator('#preview-guidance').innerText(), /人工修正/)
@@ -332,7 +355,7 @@ function outputTests(engine, browserPath) {
     await delayPhoneCard(page)
     await button('原图遮挡').click()
     await button('确认返回').click()
-    assert.equal(await page.locator('.mask').count(), 4)
+    assert.equal(await page.locator('.mask').count(), 6)
     await button('预览处理结果').click()
     const image = page.getByAltText('即将交付的处理副本')
     const digest = await imageHash(image)

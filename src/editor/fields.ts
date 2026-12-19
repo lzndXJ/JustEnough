@@ -39,10 +39,17 @@ export function manualReviewNotice(fields: readonly Field[]) {
 export const VISIBILITY_LABELS: Readonly<Record<Visibility, string>> = {
   hidden: '隐藏遮挡',
   full: '完整显示',
+  last_two: '仅留后两位',
   last_four: '仅留后四位',
+  order_two: '编号后两位',
+  order_four: '编号后四位',
+  name_edges: '保留首尾',
+  district: '仅到区县',
+  price_band: '精细区间',
+  month_only: '仅留年月',
   city: '仅留城市',
   masked_name: '姓名脱敏',
-  price_range: '价格区间',
+  price_range: '宽泛区间',
   date_only: '仅留日期',
 }
 

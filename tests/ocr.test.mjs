@@ -234,7 +234,7 @@ function outputFor(fields, selections, mode = 'card') {
 }
 
 for (const [suffix, selection, extra] of [
-  ['支付金额：649元', { price: 'price_range' }, [{ label: '支付金额', text: '¥500–1000', corrected: false }]],
+  ['支付金额：649元', { price: 'price_range' }, [{ label: '支付金额', text: '约 500–1000 元', corrected: false }]],
   ['合计：649元', { price: 'hidden' }, []],
   ['购买日期：2026-12-08 14:30:25', { date: 'date_only' }, [{ label: '购买日期', text: '2026-12-08', corrected: false }]],
   ['购买时间：2026年12月8日 14:30:25', { date: 'hidden' }, []],
@@ -267,7 +267,7 @@ test('促销价与商品同排时单独定位，完整商品行不能带出隐�
     const product = { label: '商品名称', text: '蓝牙耳机', corrected: false }
     assert.deepEqual(outputFor(fields, { product: 'full', price: 'hidden' }).rows, [product], label)
     assert.deepEqual(outputFor(fields, { product: 'full', price: 'price_range' }).rows, [
-      product, { label: label + '、实付金额', text: '¥500–1000', corrected: false },
+      product, { label: label + '、实付金额', text: '约 500–1000 元', corrected: false },
     ], label)
     assert.deepEqual(outputFor(fields, { price: 'hidden' }, 'original').extraMasks, [
       { x: 237, y: 7, width: 146, height: 26 }, { x: 37, y: 57, width: 186, height: 26 },
@@ -336,7 +336,7 @@ test('付款明细名称来自同一行，重复金额归并时保留名称，�
   assert.deepEqual(outputFor(discount, { price: 'full' }).rows, [
     { label: '店铺优惠', text: '-¥3.00', corrected: false },
   ])
-  assert.equal(outputFor(discount, { price: 'price_range' }).rows[0].text, '减免 ¥0–500')
+  assert.equal(outputFor(discount, { price: 'price_range' }).rows[0].text, '减免 约 0–10 元')
 })
 
 test('创建和付款同一时刻保留两个名称与位置，发货和成交分开标记', () => {

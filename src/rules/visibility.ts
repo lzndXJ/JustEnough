@@ -1,19 +1,21 @@
+import areas from '@province-city-china/area'
 import cities from '@province-city-china/city'
 import provinces from '@province-city-china/province'
 import type { FieldKind, Mode, Visibility } from '../contracts/index.ts'
 
-const partial: Partial<Record<FieldKind, Visibility>> = {
-  recipient: 'masked_name',
-  phone: 'last_four',
-  address: 'city',
-  price: 'price_range',
-  date: 'date_only',
+const partial: Partial<Record<FieldKind, readonly [Visibility, Visibility]>> = {
+  recipient: ['masked_name', 'name_edges'],
+  phone: ['last_two', 'last_four'],
+  order_id: ['order_two', 'order_four'],
+  address: ['city', 'district'],
+  price: ['price_range', 'price_band'],
+  date: ['month_only', 'date_only'],
 }
 
 /** 原图输出仅支持不透明矩形，不能用字符数估算局部遮挡坐标。 */
 export function visibilityOptions(kind: FieldKind, mode: Mode): readonly Visibility[] {
   const option = mode === 'card' && partial[kind]
-  return option ? ['hidden', option, 'full'] : ['hidden', 'full']
+  return option ? ['hidden', ...option, 'full'] : ['hidden', 'full']
 }
 
 export function cleanValue(value: string): string {
@@ -33,16 +35,36 @@ function dateOnly(value: string): string | undefined {
   return date.toISOString().slice(0, 10)
 }
 
-function cityOnly(value: string): string | undefined {
-  // 只返回本地行政区划表中的名称，不复制 OCR 中“市”前的任意文字。
+// 只从本地区划表取值，按上级代码约束区县，不截取任意 OCR 前缀。
+function locality(value: string, district: boolean): string | undefined {
   const address = value.replace(/^中国/, '')
-  // 有些平台将直辖市同时填在省、市两栏，省栏会省略“市”。
   const province = provinces.find(p => address.startsWith(p.name)
     || (p.name.endsWith('市') && address.startsWith(p.name.slice(0, -1) + p.name)))
-  if (province?.name.endsWith('市')) return province.name
+  const direct = province?.name.endsWith('市')
   const place = address.slice(province?.name.length ?? 0)
-  return cities.find(city => city.name.endsWith('市') && place.startsWith(city.name)
-    && (!province || city.province === province.province))?.name
+  const city = direct ? province : cities.find(c => c.name.endsWith('市') && place.startsWith(c.name)
+    && (!province || c.province === province.province))
+  if (!city || !district) return city?.name
+  const rest = direct
+    ? address.slice(address.indexOf(city.name) + city.name.length).replace(/^市辖区/, '')
+    : place.slice(city.name.length)
+  const tail = rest.startsWith(city.name) ? rest.slice(city.name.length) : rest
+  const area = areas.find(a => a.province === city.province && (direct || a.city === city.code.slice(2, 4))
+    && tail.replace(/^[·,、]/, '').startsWith(a.name))
+  if (area) return city.name + area.name
+}
+
+// 左闭右开，按整元计算。细档不越过粗档边界。
+function priceBounds(yuan: number, fine: boolean) {
+  if (yuan < 10) {
+    const steps = fine ? [0, 1, 3, 5, 10] : [0, 10]
+    const i = steps.findIndex(limit => limit > yuan)
+    return [steps[i - 1], steps[i]]
+  }
+  const unit = 10 ** Math.floor(Math.log10(yuan))
+  const step = fine ? unit : unit * 5
+  const start = Math.floor(yuan / step) * step
+  return [Math.max(unit, start), start + step]
 }
 
 /** 只有明确选择 full 才能返回全文。解析失败时禁止回退到输入值。 */
@@ -54,33 +76,50 @@ export function displayText(kind: FieldKind, raw: string, visibility: Visibility
   if (visibility === 'full') return text
   const value = text.normalize('NFKC').replace(/\s/g, '')
   switch (visibility) {
-    case 'last_four': {
-      const number = value.replace(/\p{Dash}/gu, '-').replace(/^(?:\(\+?86\)|\+?86)-?/, '')
-      if (/^1[3-9]\d-?(?:\d{4}|\*{2,6})-?\d{4}$/.test(number)) return '*******' + number.slice(-4)
+    case 'order_two':
+    case 'order_four': {
+      const id = value.replaceAll('-', '')
+      const keep = visibility === 'order_two' ? 2 : 4
+      if (/^[a-zA-Z0-9]{6,40}$/.test(id)) return '****' + id.slice(-keep)
       break
     }
+    case 'last_two':
+    case 'last_four': {
+      const number = value.replace(/\p{Dash}/gu, '-').replace(/^(?:\(\+?86\)|\+?86)-?/, '')
+      if (/^1[3-9]\d-?(?:\d{4}|\*{2,6})-?\d{4}$/.test(number)) {
+        return visibility === 'last_two' ? '*********' + number.slice(-2) : '*******' + number.slice(-4)
+      }
+      break
+    }
+    case 'name_edges':
     case 'masked_name': {
       if (/^\p{Script=Han}[\p{Script=Han}·*]{1,19}$/u.test(value)) {
         const chars = Array.from(value)
+        if (visibility === 'name_edges') {
+          if (chars.length < 3 || !/^\p{Script=Han}$/u.test(chars.at(-1)!)) break
+          return chars[0] + '*'.repeat(chars.length - 2) + chars.at(-1)
+        }
         return chars[0] + '*'.repeat(chars.length - 1)
       }
       break
     }
+    case 'district':
     case 'city': {
-      const city = cityOnly(value)
+      const city = locality(value, visibility === 'district')
       if (city) return city
       break
     }
+    case 'price_band':
     case 'price_range': {
       const amount = /^(?:-?(?:¥|CNY|人民币))?(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?元?$/i.exec(value)
       if (!amount) break
-      // 人民币区间左闭右开。只需整数元，避免浮点舍入跨过边界。
-      const start = Math.floor(Number(amount[1]!.replaceAll(',', '')) / 500) * 500
-      return (value.startsWith('-') ? '减免 ¥' : '¥') + start + '–' + (start + 500)
+      const [low, high] = priceBounds(Number(amount[1]!.replaceAll(',', '')), visibility === 'price_band')
+      return (value.startsWith('-') ? '减免 ' : '') + '约 ' + low + '–' + high + ' 元'
     }
+    case 'month_only':
     case 'date_only': {
       const date = dateOnly(value)
-      if (date) return date
+      if (date) return visibility === 'month_only' ? date.slice(0, 7) : date
       break
     }
   }
