@@ -11,6 +11,22 @@ function crc32(bytes: Uint8Array, start: number, end: number) {
   return (crc ^ 0xffffffff) >>> 0
 }
 
+// 部分 WebKit 版本在新建的 sRGB 画布上写入固定的 TIFF 目录。
+// 只匹配这 68 字节，不能包含其他标签、子目录或与 IHDR 不符的尺寸。
+function isCanvasExif(bytes: Uint8Array, width: number, height: number) {
+  if (bytes.length !== 68) return false
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const entry = (offset: number, tag: number, type: number, value: number) =>
+    view.getUint16(offset) === tag && view.getUint16(offset + 2) === type
+    && view.getUint32(offset + 4) === 1 && view.getUint32(offset + 8) === value
+  return view.getUint32(0) === 0x4d4d002a && view.getUint32(4) === 8
+    && view.getUint16(8) === 1 && entry(10, 0x8769, 4, 26) && view.getUint32(22) === 0
+    && view.getUint16(26) === 3
+    && entry(28, 0xa001, 3, 0x00010000) // sRGB 的 SHORT 值 1，大端序，尾部两字节为零。
+    && entry(40, 0xa002, 4, width) && entry(52, 0xa003, 4, height)
+    && view.getUint32(64) === 0
+}
+
 // 只允许对本模块的 sRGB 画布做规范化。未传入移除回调时，按最终文件的白名单检查。
 function inspectPng(buffer: ArrayBuffer, width: number, height: number, remove?: (start: number, end: number) => void) {
   const bytes = new Uint8Array(buffer)
@@ -21,6 +37,7 @@ function inspectPng(buffer: ArrayBuffer, width: number, height: number, remove?:
   let channels = 0
   let hasProfile = false
   let hasSignificantBits = false
+  let hasCanvasExif = false
   let afterData = false
   let dataBytes = 0
   while (offset + 12 <= bytes.length) {
@@ -52,6 +69,10 @@ function inspectPng(buffer: ArrayBuffer, width: number, height: number, remove?:
         throw new Error('INVALID_PNG')
       }
       hasProfile = true
+      remove(offset, end + 4)
+    } else if (remove && type === 'eXIf' && !hasCanvasExif && !dataBytes
+      && isCanvasExif(bytes.subarray(start, end), width, height)) {
+      hasCanvasExif = true
       remove(offset, end + 4)
     } else if (type === 'IDAT' && !afterData && length > 0) {
       dataBytes += length

@@ -39,6 +39,31 @@ test('移除 Firefox 私有块和 WebKit 色彩块，保留连续 IDAT 原字节
   }
 })
 
+test('只剥离 WebKit 生成的 sRGB 和尺寸记录，最终文件仍拒绝任何 EXIF', async () => {
+  const srgb = chunk('sRGB', [0])
+  const record = Buffer.from(
+    '4d4d002a00000008000187690004000000010000001a000000000003' +
+    'a00100030000000100010000a00200040000000100000001a0030004000000010000000100000000', 'hex')
+  const exif = chunk('eXIf', record)
+  const raw = png(header, srgb, exif, data, end)
+  assert.throws(() => checkPng(raw, 1, 1), /INVALID_PNG/)
+  const final = await normalizeCanvasPng(file(raw), 1, 1)
+  assert.deepEqual(await final.arrayBuffer(), png(header, srgb, data, end))
+  const damaged = Buffer.from(exif)
+  damaged[8] ^= 1
+  for (const invalid of [
+    png(header, srgb, damaged, data, end), png(header, srgb, exif, exif, data, end),
+    png(header, srgb, data, exif, end), png(header, srgb, chunk('eXIf', Buffer.concat([record, Buffer.of(0)])), data, end),
+  ]) await assert.rejects(normalizeCanvasPng(file(invalid), 1, 1), /INVALID_PNG/)
+  // 保持 CRC 正确，逐字节改变目录、标签、尺寸或末尾指针，均须拒绝。
+  for (let i = 0; i < record.length; i++) {
+    const modified = Buffer.from(record)
+    modified[i] ^= 1
+    const bytes = png(header, srgb, chunk('eXIf', modified), data, end)
+    await assert.rejects(normalizeCanvasPng(file(bytes), 1, 1), /INVALID_PNG/)
+  }
+})
+
 test('规范化仍检查被移除块的 CRC、位置、格式和重复，禁止拼接不连续 IDAT', async () => {
   const badCrc = Buffer.from(debug)
   badCrc[8] ^= 1
