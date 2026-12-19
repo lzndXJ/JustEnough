@@ -19,17 +19,29 @@ function comparable(value: string) {
 
 const pricePrefix = new RegExp(`(?:${priceLabel.source}|金额|总额|${currency.source}):?$`, 'i')
 
-// 只有金额字段、金额标签或货币单位能说明数字是价格。月份、门牌和型号可与价格同数。
-function amountsIn(text: string, kind: FieldKind) {
+// 默认只检查金额字段、金额标签或货币单位标记的数字。局部框另结合位置核对无标签数字。
+function amountsIn(text: string, kind: FieldKind, includeBare = false) {
   const value = text.normalize('NFKC').replace(/\s+/g, ' ').replace(/ ?([.,]) ?/g, '$1')
   const amounts = new Set<number>()
   for (const match of value.matchAll(/\d+(?:[ .,]\d+)*/g)) {
     const before = value.slice(0, match.index).replace(/\s/g, '')
     const labeled = kind === 'price' || pricePrefix.test(before)
     const yuan = /^ ?元/.test(value.slice(match.index + match[0].length))
-    if (!labeled && !yuan) continue
-    // 从金额标记一侧合并拆散的数字，保留另一侧可能存在的独立型号数字。
+    if (!labeled && !yuan && !includeBare) continue
     const parts = match[0].replaceAll(',', '').split(' ')
+    if (includeBare) {
+      // 没有标签时，两端可能都有型号或数量。只拼接相邻的完整数字片段。
+      for (let start = 0; start < parts.length; start++) {
+        let value = ''
+        for (let i = start; i < parts.length && i < start + 11; i++) {
+          value += parts[i]!
+          if (value.length > 12) break
+          if (/^\d{1,9}(?:\.\d{1,2})?$/.test(value)) amounts.add(Number(value))
+        }
+      }
+      continue
+    }
+    // 从金额标记一侧合并拆散的数字，保留另一侧可能存在的独立型号数字。
     // 价格最多九位整数、两位小数。
     for (let count = 1; count <= Math.min(parts.length, 11); count++) {
       if (labeled) amounts.add(Number(parts.slice(0, count).join('')))
@@ -126,6 +138,12 @@ function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
   return { row: { label: fieldTitle(field, labels[field.kind]), text, corrected } }
 }
 
+// 裁剪可能去掉价格标签。位置重叠或无法确定两者分离时也要核对无标签数字。
+function sharesPriceArea(field: Field, price: Field) {
+  return field.occurrences.some(({ rect }) => price.occurrences.some(other =>
+    !rect || !other.rect || overlaps(rect, other.rect)))
+}
+
 function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap<string, FieldChoice>) {
   const reviews = new Map<string, CardReview>()
   const candidates = new Map<string, {
@@ -133,14 +151,15 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
     normalized: string
     compact: string
     amounts: Set<number> | undefined
+    localAmounts: Set<number> | undefined
   }>()
-  const restricted: { id: string; keys: (string | number)[] }[] = []
+  const restricted: { field: Field; keys: (string | number)[] }[] = []
   for (const field of fields) {
     const choice = choices.get(field.id)
     const review = choice && choice.visibility !== 'hidden' ? checkRow(field, choice, edits) : undefined
     if (review) reviews.set(field.id, review)
     const allowed = !!review && 'row' in review
-    restricted.push({ id: field.id, keys: protectedValues(field, choice, allowed) })
+    restricted.push({ field, keys: protectedValues(field, choice, allowed) })
     if (!allowed) continue
 
     const { text } = review.row
@@ -148,19 +167,21 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
       field, normalized: comparable(text), compact: compact(text),
       // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
       amounts: choice?.visibility === 'full' ? amountsIn(text, field.kind) : undefined,
+      localAmounts: field.kind === 'other' && field.sourceMaskId ? amountsIn(text, field.kind, true) : undefined,
     })
   }
 
   // 某行被拦截后，其原有许可也失效。把新增的受保护内容加入队列，每行最多撤权一次。
-  for (const { id, keys } of restricted) {
+  for (const { field, keys } of restricted) {
     if (!keys.length) continue
     for (const [other, candidate] of candidates) {
-      if (other === id || !keys.some(key => typeof key === 'number'
+      if (other === field.id || !keys.some(key => typeof key === 'number'
         ? candidate.amounts?.has(key)
+          || (candidate.localAmounts?.has(key) && sharesPriceArea(candidate.field, field))
         : candidate.normalized.includes(key) || candidate.compact.includes(key))) continue
       reviews.set(other, { issue: 'PROTECTED_VALUE' })
       candidates.delete(other)
-      restricted.push({ id: other, keys: protectedValues(candidate.field, choices.get(other), false) })
+      restricted.push({ field: candidate.field, keys: protectedValues(candidate.field, choices.get(other), false) })
     }
   }
   return reviews

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSession } from '../src/app/index.ts'
-import { extractRegionFields } from '../src/ocr/index.ts'
-import { basicRules, changeMode, correctField, setFieldVisibility } from '../src/rules/index.ts'
-import { source } from './fixtures.ts'
+import { extractFields, extractRegionFields } from '../src/ocr/index.ts'
+import { basicRules, changeMode, correctField, reviewCardFields, setFieldVisibility } from '../src/rules/index.ts'
+import { services, source } from './fixtures.ts'
 
 function word(text, x0 = 20, y0 = 20, width = 120, confidence = 92) {
   return { text, confidence, bbox: { x0, y0, x1: x0 + width, y1: y0 + 24 } }
@@ -302,4 +302,161 @@ test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后�
     const preview = await session.preview()
     assert.ok(preview.file.size > 0, mode + ' 应可正常预览原图')
   }
+})
+
+const area = { id: 'manual-a', x: 96, y: 116, width: 188, height: 40 }
+
+function regionSession(recognize, words) {
+  return createSession(source, 'public_post', {
+    ...services,
+    rules: basicRules,
+    recognizer: {
+      recognize,
+      async recognizeRegion(_image, rect, id) {
+        return extractRegionFields([words(rect)], rect, rect, source, id)
+      },
+    },
+  })
+}
+
+async function setMasks(session, masks) {
+  session.update({ ...session.editorProps().edits, masks })
+  await flush()
+}
+
+test('只框选金额数字时合并到同位置的价格，撤销局部授权，保留区间展示', async () => {
+  for (const localFirst of [true, false]) {
+    const prices = extractFields([[word('实付', 20, 120, 40), word('¥', 65, 120, 15), word('1,649.00', 100, 120)]], source)
+    const session = regionSession(async () => prices, () => [word('１６４９', 4, 4)])
+    if (!localFirst) await session.recognize()
+    await setMasks(session, [area])
+    if (localFirst) {
+      const { fields } = session.editorProps()
+      assert.equal(fields[0].kind, 'other')
+      session.update(changeMode(session.editorProps(), 'card'))
+      session.update(setFieldVisibility(session.editorProps(), fields[0].id, 'full'))
+      const old = await session.preview()
+      await session.recognize()
+      assert.throws(() => session.confirm(old), /STALE_PREVIEW/)
+      assert.deepEqual(session.editorProps().edits.choices, [])
+    }
+    const props = session.editorProps()
+    assert.deepEqual(props.fields.map(f => f.kind), ['price'])
+    assert.equal(props.maskOcr.matchedExisting, 1)
+    const id = prices[0].id
+    session.update(changeMode(props, 'card'))
+    session.update(setFieldVisibility(session.editorProps(), id, 'hidden'))
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    session.update(setFieldVisibility(session.editorProps(), id, 'price_range'))
+    assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(r => r.text), ['¥1500–2000'])
+    session.close()
+  }
+})
+
+test('整图标价与不含货币符号的普通文字只在同位置去重', async () => {
+  const prices = extractFields([[word('实付¥649.00', 100, 120)]], source)
+  const session = regionSession(async () => prices, () => [word('649.00', 4, 4)])
+  await session.recognize()
+  await setMasks(session, [area])
+  assert.deepEqual(session.editorProps().fields.map(f => f.kind), ['price'])
+  await setMasks(session, [{ ...area, y: 300 }])
+  assert.deepEqual(session.editorProps().fields.map(f => f.kind), ['price', 'other'])
+  assert.equal(session.editorProps().maskOcr.matchedExisting, 0)
+  session.close()
+})
+
+test('局部普通文字不能夹带同位置的隐藏金额，同时允许其他位置的同值数字', async () => {
+  const prices = extractFields([[word('实付¥649.00', 100, 120)]], source)
+  const session = regionSession(async () => prices, () => [word('备注 649.00', 4, 4)])
+  await session.recognize()
+  await setMasks(session, [area])
+  session.update(changeMode(session.editorProps(), 'card'))
+  session.update(setFieldVisibility(session.editorProps(), prices[0].id, 'hidden'))
+  const id = session.editorProps().fields[1].id
+  session.update(setFieldVisibility(session.editorProps(), id, 'full'))
+  const { fields, edits } = session.editorProps()
+  assert.equal(reviewCardFields(fields, edits).get(id).issue, 'PROTECTED_VALUE')
+  await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  for (const value of ['649.00', '款式2 649.00', '备注 ６ ４９.００', '款式2 6 49.00 1件']) {
+    session.update(correctField(session.editorProps(), id, value))
+    session.update(setFieldVisibility(session.editorProps(), id, 'full'))
+    await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  }
+  await setMasks(session, [{ ...area, y: 300 }])
+  assert.equal(session.editorProps().fields.length, 2)
+  session.update(setFieldVisibility(session.editorProps(), id, 'full'))
+  assert.equal(basicRules.resolve(session.editorProps()).rows[0].text, '备注 649.00')
+  session.close()
+})
+
+test('同值地址合并后任一来源的低置信度均要求核对，删除局部框只撤回该框证据', async () => {
+  const chars = (x, y, low) => Array.from('测试市示例路88号',
+    (ch, i) => word(ch, x + i * 16, y, 15, low && i === 6 ? 5 : 95))
+  for (const localFirst of [true, false]) {
+    for (const baseLow of [true, false]) {
+      const base = extractFields([chars(104, 124, baseLow)], source)
+      const session = regionSession(async () => base, () => chars(8, 8, !baseLow))
+      if (!localFirst) await session.recognize()
+      await setMasks(session, [area])
+      if (localFirst) await session.recognize()
+      const props = session.editorProps()
+      assert.equal(props.fields.length, 1)
+      assert.equal(props.fields[0].needsTextReview, true)
+      assert.equal(Boolean(base[0].needsTextReview), baseLow)
+      session.update(changeMode(props, 'card'))
+      const { id, value } = base[0]
+      session.update(setFieldVisibility(session.editorProps(), id, 'full'))
+      await assert.rejects(session.preview(), /REVIEW_FIELD/)
+      session.update(correctField(session.editorProps(), id, value))
+      session.update(setFieldVisibility(session.editorProps(), id, 'full'))
+      await session.preview()
+      await setMasks(session, [])
+      assert.equal(Boolean(session.editorProps().fields[0].needsTextReview), baseLow)
+      session.close()
+    }
+  }
+})
+
+test('重叠框仍拦截，删除或移开任一框后剩余手机号关联自动恢复', async () => {
+  const second = { ...area, id: 'manual-b', x: 92, width: 200 }
+  const phone = '13800000268'
+  for (const first of [area, second]) {
+    const base = extractFields([[word(phone, 100, 120)]], source)
+    const session = regionSession(async () => base, rect => rect.y > 200 ? [] : [word(phone, 100 - rect.x, 4)])
+    await session.recognize()
+    await setMasks(session, [first])
+    await setMasks(session, [area, second])
+    session.update(changeMode(session.editorProps(), 'card'))
+    session.update(setFieldVisibility(session.editorProps(), base[0].id, 'last_four'))
+    assert.equal(session.editorProps().maskOcr.matchedExisting, 2)
+    await assert.rejects(session.preview(), /REVIEW_FIELD/)
+    await setMasks(session, first === area ? [second] : [{ ...area, y: 300 }, second])
+    const props = session.editorProps()
+    assert.equal(props.maskOcr.matchedExisting, 1)
+    assert.equal(props.fields[0].occurrences[0].sourceMaskId, second.id)
+    assert.equal(basicRules.resolve(props).rows[0].text, '*******0268')
+    session.close()
+  }
+})
+
+test('重试整图识别时重新匹配已去重的局部字段，整图漏识别时恢复局部候选', async () => {
+  let found = true
+  const phone = '13800000268'
+  const session = regionSession(async () => found ? extractFields([[word(phone, 100, 120)]], source) : [],
+    () => [word(phone, 4, 4)])
+  await session.recognize()
+  await setMasks(session, [area])
+  for (found of [true, false, true]) {
+    await session.recognize()
+    const props = session.editorProps()
+    assert.equal(props.fields.length, 1)
+    assert.equal(props.fields[0].occurrences[0].sourceMaskId, area.id)
+    assert.equal(props.maskOcr.matchedExisting, Number(found))
+    assert.equal(props.maskOcr.extracted, Number(!found))
+    assert.deepEqual(props.edits.choices, [])
+    session.update(changeMode(props, 'card'))
+    session.update(setFieldVisibility(session.editorProps(), props.fields[0].id, 'last_four'))
+    await session.preview()
+  }
+  session.close()
 })
