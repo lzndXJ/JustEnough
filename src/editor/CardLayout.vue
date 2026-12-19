@@ -20,7 +20,7 @@ const { events, dragClass } = useCardDrag(props, next => emit('change', next))
       <button v-if="rows.length > 1" type="button" :disabled="!edits.cardOrder.length"
         @click="emit('change', resetCardOrder(edits))">默认排序</button>
     </header>
-    <p class="muted level-tip">勾选展示全文，点击卡片可调粒度。两侧均可拖动排序，触屏请长按后拖动。</p>
+    <p class="muted level-tip">勾选展示全文，点击卡片可调粒度。两侧均可拖动排序，触屏请长按后拖动。聚焦勾选框后，可按 Alt + ↑ / ↓ 调序。</p>
     <ol v-if="rows.length" role="list" v-on="events">
       <li v-for="row in rows" :key="row.field.id" :data-card-field-id="row.field.id"
         :data-sort-id="row.field.id" :class="dragClass(row.field.id)">

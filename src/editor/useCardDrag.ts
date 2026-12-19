@@ -14,13 +14,52 @@ export function useCardDrag(
   let timer: number | undefined
   let suppressClick = false
 
+  let frame = 0
+  let pointerX = 0
+  let pointerY = 0
+
+  function hitTest(root: HTMLElement) {
+    const over = document.elementFromPoint(pointerX, pointerY)?.closest<HTMLElement>('[data-sort-id]')
+    target.value = over && root.contains(over) ? over.dataset.sortId : undefined
+  }
+
+  // 桌面两栏分别滚动，窄屏列表也可能由页面滚动。指针不动时仍要更新落点。
+  function scrollEdge() {
+    frame = 0
+    if (!gesture || !dragging.value) return
+    const { root } = gesture
+    const panel = root.closest<HTMLElement>('.panel-controls, .card-stage')
+    const scroller = panel && panel.scrollHeight > panel.clientHeight ? panel : document.scrollingElement
+    if (!scroller) return
+    const box = scroller.getBoundingClientRect()
+    const page = scroller === document.scrollingElement
+    const top = page ? 0 : Math.max(0, box.top)
+    const bottom = page ? innerHeight : Math.min(innerHeight, box.bottom)
+    if (pointerX < box.left || pointerX > box.right || pointerY < top || pointerY > bottom) return
+    const edge = Math.min(44, (bottom - top) / 4)
+    const delta = Math.min(0, pointerY - top - edge) + Math.max(0, pointerY - bottom + edge)
+    if (!delta) return
+    const before = scroller.scrollTop
+    scroller.scrollTop += Math.sign(delta) * Math.ceil(Math.abs(delta) / 4)
+    if (before === scroller.scrollTop) return
+    hitTest(root)
+    frame = requestAnimationFrame(scrollEdge)
+  }
+
   function reset() {
+    window.removeEventListener('pointerdown', secondaryPointer, true)
+    window.removeEventListener('blur', reset)
+    cancelAnimationFrame(frame)
+    frame = 0
     window.clearTimeout(timer)
     gesture = undefined
     dragging.value = target.value = undefined
   }
   watch(() => props.edits, reset)
   onBeforeUnmount(reset)
+  function secondaryPointer(event: PointerEvent) {
+    if (gesture && !event.isPrimary) reset()
+  }
 
   function begin() {
     if (!gesture) return
@@ -37,6 +76,8 @@ export function useCardDrag(
     const root = event.currentTarget as HTMLElement
     if (event.button !== 0 || !row || element.closest('label, .card-controls')
       || root.querySelectorAll('[data-sort-id]').length < 2) return
+    window.addEventListener('pointerdown', secondaryPointer, true)
+    window.addEventListener('blur', reset)
     row.setPointerCapture(event.pointerId)
     gesture = { id: event.pointerId, row, root, x: event.clientX, y: event.clientY }
     if (event.pointerType === 'touch') timer = window.setTimeout(begin, 300)
@@ -50,8 +91,10 @@ export function useCardDrag(
       if (event.pointerType === 'touch') return reset()
       begin()
     }
-    const over = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-sort-id]')
-    target.value = over && root.contains(over) ? over.dataset.sortId : undefined
+    pointerX = event.clientX
+    pointerY = event.clientY
+    hitTest(root)
+    if (!frame) frame = requestAnimationFrame(scrollEdge)
   }
 
   function pointerup(event: PointerEvent) {
