@@ -39,6 +39,10 @@
   --danger: #b42318;
   --danger-bg: #fff0ee;
   --print-shadow: 0 1px 3px #0000000a, 0 6px 20px #00000008;
+  --wordmark-fill: rgba(20, 22, 20, 0.044);
+  --wordmark-stroke: rgba(20, 22, 20, 0.075);
+  --wordmark-accent: rgba(22, 133, 84, 0.095);
+  --glow-a: rgba(22, 133, 84, 0.055);
   --small-radius: 6px;
   --radius: 8px;
   --frame: 10px;
@@ -70,6 +74,10 @@
   --danger: #ff8982;
   --danger-bg: #401f1b;
   --print-shadow: 0 0 0 1px #ffffff18;
+  --wordmark-fill: rgba(255, 255, 255, 0.045);
+  --wordmark-stroke: rgba(255, 255, 255, 0.08);
+  --wordmark-accent: rgba(46, 196, 134, 0.105);
+  --glow-a: rgba(46, 196, 134, 0.075);
 }
 
 * { box-sizing: border-box; }
@@ -80,6 +88,79 @@ body {
   font-size: var(--text-body);
   line-height: 1.55;
   min-height: 100dvh;
+}
+
+#app:has(.brand-backdrop) {
+  position: relative;
+  min-height: 100dvh;
+  isolation: isolate;
+}
+#app:has(.brand-backdrop) .site-head,
+#app:has(.brand-backdrop) main#content {
+  position: relative;
+  z-index: 1;
+}
+#app:has(.brand-backdrop) .picker-card,
+#app:has(.brand-backdrop) .purpose-card,
+#app:has(.brand-backdrop) .custom-template-card {
+  background: transparent;
+}
+#app:has(.brand-backdrop) .purpose-card:hover,
+#app:has(.brand-backdrop) .custom-template-card:hover {
+  background: color-mix(in srgb, var(--ink) 3.5%, transparent);
+}
+
+/* 方案 B 背景艺术字层：斜切三层实心 × 线框叠印 */
+.brand-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 22% 24%, var(--glow-a) 0%, transparent 48%),
+    radial-gradient(circle at 78% 76%, var(--glow-a) 0%, transparent 50%);
+  transition: opacity 280ms var(--ease);
+}
+#app:has(.workspace) .brand-backdrop {
+  opacity: 0.35;
+}
+.brand-wm-stack {
+  position: relative;
+  display: grid;
+  place-items: center;
+  transform: translateY(-1vh) rotate(-4deg);
+  -webkit-mask-image: radial-gradient(ellipse 96% 85% at 50% 50%, #000 56%, transparent 100%);
+  mask-image: radial-gradient(ellipse 96% 85% at 50% 50%, #000 56%, transparent 100%);
+}
+.brand-wm-echo {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  font-size: clamp(4.8rem, 14.2vw, 14rem);
+  line-height: 0.92;
+  letter-spacing: -0.052em;
+  white-space: nowrap;
+}
+.brand-wm-echo.is-upper {
+  color: transparent;
+  -webkit-text-stroke: 1.25px var(--wordmark-stroke);
+  transform: translate(-3.5vw, 18%);
+  opacity: 0.85;
+}
+.brand-wm-echo.is-main {
+  color: var(--wordmark-fill);
+  position: relative;
+  z-index: 1;
+}
+.brand-wm-echo.is-lower {
+  color: transparent;
+  -webkit-text-stroke: 1.4px var(--wordmark-accent);
+  font-style: italic;
+  font-weight: 400;
+  transform: translate(3.5vw, -18%);
 }
 
 h1, h2 {
@@ -683,6 +764,7 @@ html:has(dialog[open]) { overflow: hidden; }
     padding-top: env(safe-area-inset-top);
   }
   .brand { font-size: 1.375rem; }
+  .brand-wm-echo { font-size: clamp(3.8rem, 20vw, 6.8rem); }
   .file-bar { gap: 8px; padding-block: 4px; }
   .file-info { flex-direction: column; align-items: flex-start; gap: 2px; }
   .file-info h1 { font-size: var(--text-body); }
