@@ -1,35 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ChevronDown, ChevronUp, GripVertical, Pencil } from '@lucide/vue'
+import { computed } from 'vue'
+import { Pencil } from '@lucide/vue'
 import type { Edits, Field } from '../contracts/index.ts'
-import { type CardLayoutItem, moveCardField, reorderCardField, resetCardOrder } from './card.ts'
+import { type CardLayoutItem, moveCardField, resetCardOrder } from './card.ts'
+import { useCardDrag } from './useCardDrag.ts'
 import { fieldLabel, setFieldVisibility } from './fields.ts'
 
 const props = defineProps<{ rows: readonly CardLayoutItem[]; fields: readonly Field[]; edits: Edits }>()
 const emit = defineEmits<{ change: [edits: Edits]; edit: [id: string] }>()
 const included = computed(() => props.rows.filter(row => row.included).length)
-const dragging = ref<string>()
-const target = ref<string>()
-
-function startDrag(event: DragEvent, id: string) {
-  if (!event.dataTransfer) return
-  dragging.value = id
-  event.dataTransfer.effectAllowed = 'move'
-  // 拖动数据中不写入字段标识、原文或修正值。
-  event.dataTransfer.setData('application/x-justenough-row', 'move')
-}
-
-function endDrag() {
-  dragging.value = target.value = undefined
-}
-
-function drop(id: string) {
-  const from = dragging.value
-  endDrag()
-  if (from !== undefined && from !== id) {
-    emit('change', reorderCardField(props.fields, props.edits, from, id))
-  }
-}
+const { events, dragClass } = useCardDrag(props, next => emit('change', next))
 </script>
 
 <template>
@@ -40,14 +20,17 @@ function drop(id: string) {
       <button v-if="rows.length > 1" type="button" :disabled="!edits.cardOrder.length"
         @click="emit('change', resetCardOrder(edits))">默认排序</button>
     </header>
-    <p class="muted level-tip">切换用途会重新勾选。勾选展示全文，点击卡片上的字段可调整粒度。</p>
-    <ol v-if="rows.length" role="list">
-      <li v-for="(row, index) in rows" :key="row.field.id" :data-card-field-id="row.field.id"
-        :class="{ 'drag-over': target === row.field.id && dragging !== target }"
-        :draggable="rows.length > 1" @dragstart="startDrag($event, row.field.id)"
-        @dragover.prevent="target = dragging === undefined ? undefined : row.field.id"
-        @drop.prevent="drop(row.field.id)" @dragend="endDrag">
-        <GripVertical v-if="rows.length > 1" class="grip" aria-hidden="true" />
+    <p class="muted level-tip">勾选展示全文，点击卡片可调粒度。两侧均可拖动排序，触屏请长按后拖动。聚焦勾选框后，可按 Alt + ↑ / ↓ 调序。</p>
+    <ol v-if="rows.length" role="list" v-on="events">
+      <li v-for="row in rows" :key="row.field.id" :data-card-field-id="row.field.id"
+        :data-sort-id="row.field.id" :class="dragClass(row.field.id)">
+        <label class="permission" :title="row.authorized ? '取消展示' : '展示完整内容'">
+          <input type="checkbox" :checked="row.authorized" :aria-label="'展示' + fieldLabel(row.field)"
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            @keydown.alt.up.prevent="emit('change', moveCardField(fields, edits, row.field.id, 'up'))"
+            @keydown.alt.down.prevent="emit('change', moveCardField(fields, edits, row.field.id, 'down'))"
+            @change="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))" />
+        </label>
         <div class="card-row-body">
           <strong>{{ fieldLabel(row.field) }}</strong>
           <span v-if="row.corrected" class="muted">已修正</span>
@@ -56,21 +39,6 @@ function drop(id: string) {
           <p v-else class="muted">未展示</p>
         </div>
         <div class="card-controls">
-          <template v-if="rows.length > 1">
-            <button type="button" class="icon" :aria-label="'上移' + fieldLabel(row.field)"
-              :disabled="index === 0" @click="emit('change', moveCardField(fields, edits, row.field.id, 'up'))">
-              <ChevronUp />
-            </button>
-            <button type="button" class="icon" :aria-label="'下移' + fieldLabel(row.field)"
-              :disabled="index === rows.length - 1" @click="emit('change', moveCardField(fields, edits, row.field.id, 'down'))">
-              <ChevronDown />
-            </button>
-          </template>
-          <label class="permission" :title="row.authorized ? '取消展示' : '展示完整内容'">
-            <input type="checkbox" :checked="row.authorized" :aria-label="'展示' + fieldLabel(row.field)"
-              @change="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))" />
-            展示
-          </label>
           <button type="button" class="icon" title="编辑字段与展示粒度" :aria-label="'编辑' + fieldLabel(row.field)"
             @click="emit('edit', row.field.id)"><Pencil /></button>
         </div>
@@ -98,19 +66,22 @@ function drop(id: string) {
 button:focus-visible { outline-offset: -2px; }
 button:not(.icon):hover:enabled { text-decoration: underline; text-underline-offset: 4px; }
 ol { list-style: none; padding: 0; }
-li { padding-block: 10px; border-top: 1px solid var(--line); gap: 6px; }
-li[draggable="true"] { cursor: grab; }
-.drag-over { background: var(--hover); box-shadow: inset 0 1px var(--ink); }
-.grip { color: var(--muted); width: 14px; flex: none; }
+li { padding-block: 8px; gap: 6px; min-height: 48px; }
+li { user-select: none; -webkit-touch-callout: none; border-radius: var(--radius); padding-inline: 6px; }
+li:not(:only-child) { cursor: grab; }
+li:hover, li:focus-within { background: var(--hover); }
 .card-row-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.card-row-body strong { font-weight: 600; }
+.card-row-body strong { font-weight: 500; }
+@media (hover: hover) and (pointer: fine) {
+  li:not(:hover, :focus-within) .icon { opacity: 0; }
+}
 .card-row-body p, .card-row-body span { font-size: var(--text-label); }
 .card-range { color: var(--body); }
 .card-row-value { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-controls .icon { width: 32px; min-width: 32px; }
 .card-controls .icon svg { width: 16px; height: 16px; }
 @media (max-width: 980px) {
-  .grip { display: none; }
+
   .card-fields { margin-top: 8px; }
   .info-card-head { gap: 5px; }
 }

@@ -2,6 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import type { Edits, Field } from '../contracts/index.ts'
 import { buildCardLayoutItems } from './card.ts'
+import { useCardDrag } from './useCardDrag.ts'
 import { fieldLabel, setFieldVisibility, visibilityOptionsFor } from './fields.ts'
 
 const props = defineProps<{
@@ -11,6 +12,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ change: [edits: Edits]; edit: [id: string]; photo: [] }>()
 const active = ref<number>()
+const { events, dragClass, filterClick } = useCardDrag(props, apply, () => { active.value = undefined })
 const bar = ref<HTMLElement>()
 const targets = computed(() => {
   const rows = buildCardLayoutItems(props.fields, props.edits).filter(row => row.included)
@@ -50,9 +52,9 @@ function apply(next: Edits) {
 </script>
 
 <template>
-  <div class="targets" @focusout="leave" @keydown.esc="active = undefined">
+  <div class="targets" v-on="events" @click.capture="filterClick" @focusout="leave" @keydown.esc="active = undefined">
     <button v-for="({ top, height, row }, index) in targets" :key="index" type="button"
-      class="target" :style="{ top: top * 100 + '%', height: height * 100 + '%' }"
+      class="target" :data-sort-id="row?.field.id" :class="dragClass(row?.field.id)" :style="{ top: top * 100 + '%', height: height * 100 + '%' }"
       :aria-label="row ? '调整' + fieldLabel(row.field) + '展示粒度' : '调整商品照片'"
       :aria-expanded="active === index" @click="($event.currentTarget as HTMLElement).focus({ preventScroll: true }); select(index)" />
     <div v-if="current" ref="bar" class="quick-bar" role="group" aria-label="快捷调整"
@@ -73,6 +75,7 @@ function apply(next: Edits) {
 
 <style scoped>
 .target { position:absolute; left:5%; width:90%; border-radius:6px; background:transparent; cursor:pointer; }
+.target[data-sort-id] { cursor: grab; -webkit-touch-callout: none; user-select: none; }
 .target:hover, .target:focus-visible, .target[aria-expanded=true] {
   box-shadow:inset 0 0 0 2px #118553; background:rgb(17 133 83 / 6%);
 }
