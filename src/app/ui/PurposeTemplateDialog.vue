@@ -45,7 +45,7 @@ function submit() {
     return
   }
   if (!selectedKinds.value.length) {
-    error.value = '请至少选择一项需要自动识别并遮挡的信息。'
+    error.value = '请至少选择一项。'
     return
   }
   emit('save', {
@@ -73,20 +73,16 @@ onBeforeUnmount(() => dialog.value?.close())
       <div class="template-field">
         <label for="template-name">模板名称</label>
         <input id="template-name" ref="nameInput" v-model="name" type="text" maxlength="24" autocomplete="off"
-          placeholder="例如：发朋友圈、报销存档" @input="error = ''" />
+          placeholder="例如报销凭证" @input="error = ''" />
       </div>
       <fieldset class="template-kinds">
-        <legend>自动识别并遮挡以下信息</legend>
-        <p class="muted">进入微调编辑后，系统会自动识别并勾选下列已选信息，其余信息默认保留。</p>
+        <legend>选择要自动遮挡的信息</legend>
         <div class="template-kind-grid">
           <button v-for="item in TEMPLATE_FIELD_OPTIONS" :key="item.kind" type="button" role="checkbox"
-            class="template-kind-option" :aria-checked="isChecked(item.kind)"
+            class="template-kind-option" :aria-checked="isChecked(item.kind)" :title="item.hint"
             :class="{ checked: isChecked(item.kind) }" @click="toggleKind(item.kind)">
             <span class="tick" aria-hidden="true"><Check v-if="isChecked(item.kind)" /></span>
-            <span class="template-kind-copy">
-              <strong>{{ item.label }}</strong>
-              <span>{{ item.hint }}</span>
-            </span>
+            {{ item.label }}
           </button>
         </div>
       </fieldset>

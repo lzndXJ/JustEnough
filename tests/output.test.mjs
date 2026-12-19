@@ -273,12 +273,15 @@ function outputTests(engine, browserPath) {
     ])
   })
 
-  test('从原图字段进入信息卡，区县与精细区间下载只包含授权结果', async t => {
+  test('原图字段弹窗不关联信息卡，从工具栏进入信息卡后只导出授权的区县与金额区间', async t => {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await page.getByRole('radio', { name: '自己选择' }).check()
     await button('编辑收货地址').click()
-    await button('去信息卡设置展示粒度 →').click()
+    assert.doesNotMatch(await page.locator('.field-dialog').innerText(), /信息卡|展示粒度/)
+    await button('关闭编辑').click()
+    await button('信息卡').click()
+    await button('编辑收货地址').click()
     await button('仅到区县').click()
     await button('编辑单价').click()
     await button('精细区间').click()

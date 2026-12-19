@@ -77,6 +77,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
 
     // 1. 进入后首先出现选图界面，不直接展示样例图编辑画布
     await page.locator('.picker-stage').waitFor()
+    assert.doesNotMatch(await page.locator('.picker-stage').innerText(), /下一步/)
     assert.equal(await page.locator('.picture').count(), 0)
     assert.equal(await page.locator('.workspace').count(), 0)
 
@@ -84,6 +85,11 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
     await page.locator('.purpose-stage').waitFor()
     assert.equal(await page.locator('.workspace').count(), 0)
+    const thumb = await page.locator('.purpose-thumb').boundingBox()
+    const panel = await page.locator('.purpose-picker-panel').boundingBox()
+    const viewport = page.viewportSize()
+    assert.ok(thumb.height > viewport.height / 2 && panel.height > viewport.height / 2)
+    assert.ok(thumb.x + thumb.width <= panel.x && panel.y + panel.height <= viewport.height)
     for (const id of ['public_post', 'recommend', 'customer_support', 'custom']) {
       assert.equal(await page.locator(`[data-purpose-option="${id}"]`).count(), 1)
     }
@@ -138,6 +144,66 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await page.locator('.custom-template-trigger', { hasText: '仅遮金额' }).count(), 0)
   })
 
+  await t.test('长图和宽图在用途页与预览中默认完整显示，放大后可以恢复全图', async t => {
+    async function checkFit(image) {
+      await image.waitFor()
+      const fits = await image.evaluate(async img => {
+        await img.decode()
+        const rect = img.getBoundingClientRect()
+        const panel = img.parentElement
+        const bounds = panel.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+          && rect.left >= bounds.left && rect.right <= bounds.right
+          && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+          && panel.scrollHeight <= panel.clientHeight && panel.scrollWidth <= panel.clientWidth
+          && Math.abs(rect.width - rect.height * img.naturalWidth / img.naturalHeight) < 1
+      })
+      assert.ok(fits, '图片应等比放入容器，横向和竖向均不需要滚动')
+    }
+
+    for (const [width, height, viewport] of [
+      [1279, 2774, { width: 1280, height: 720 }],
+      [640, 1700, { width: 390, height: 844 }],
+      [2000, 400, { width: 375, height: 667 }],
+    ]) {
+      const page = await browser.newPage({ viewport, reducedMotion: 'reduce' })
+      t.after(() => page.close())
+      page.setDefaultTimeout(15_000)
+      await page.goto(server.resolvedUrls.local[0])
+      await page.locator('.picker-stage').waitFor()
+      const png = await page.evaluate(async ([w, h]) => {
+        const { localRecognizer } = await import('/src/ocr/index.ts')
+        localRecognizer.recognize = async () => [{
+          id: 'price', kind: 'price', value: '¥12.00',
+          occurrences: [{ id: 'p1', rect: { x: 24, y: 24, width: 100, height: 30 } }],
+        }]
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = 'white'
+        ctx.fillRect(0, 0, w, h)
+        return canvas.toDataURL().split(',')[1]
+      }, [width, height])
+      await page.locator('input[type=file]').setInputFiles({
+        name: '测试.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+      })
+      await checkFit(page.locator('.purpose-thumb img'))
+      await page.locator('[data-purpose-option="public_post"]').click()
+      await page.locator('.picture .mask').waitFor()
+      await page.getByRole('button', { name: '预览处理结果' }).click()
+      const dialog = page.locator('.preview-dialog')
+      const image = dialog.locator('img')
+      await checkFit(image)
+      assert.ok(await dialog.evaluate(el => el.scrollHeight <= el.clientHeight))
+      await dialog.getByRole('button', { name: '原始大小' }).click()
+      assert.deepEqual(await image.evaluate(img => [img.clientWidth, img.clientHeight]), [width, height])
+      await dialog.locator('.preview-stage').evaluate(el => el.scrollTo(500, 500))
+      await dialog.getByRole('button', { name: '适应窗口' }).click()
+      await checkFit(image)
+    }
+  })
+
   await t.test('工作台切换用途后更换图片，新图按当前用途遮挡订单号和金额，不回退旧用途', async t => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
     t.after(() => page.close())
@@ -188,7 +254,7 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     const page = await open(t)
     const button = name => page.getByRole('button', { name, exact: true })
     // 1. 新建自定义模板（隐藏收件人、手机号、地址、金额，保留商品）
-    await button('自定义自动遮挡模板').click()
+    await button('新建自定义模板').click()
     const dlg = page.locator('dialog.template-dialog')
     await dlg.getByLabel('模板名称').fill('原名模板')
     await dlg.getByRole('checkbox', { name: /金额/ }).click()
@@ -781,9 +847,10 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     const button = name => page.getByRole('button', { name, exact: true })
     await button('编辑字段').tap()
     await page.getByLabel('选择字段').selectOption('phone')
-    await page.getByLabel('识别内容').fill('139 0000 1234')
-    await button('保存修正').tap()
-    await page.getByRole('checkbox', { name: /手机号码/ }).tap()
+    const original = page.getByRole('dialog', { name: '设置遮挡' })
+    assert.equal(await original.getByRole('textbox').count(), 0)
+    await original.getByRole('button', { name: '保留', exact: true }).tap()
+    assert.ok(!await page.getByRole('checkbox', { name: /手机号码/ }).isChecked())
     await button('信息卡').tap()
     assert.match(await page.locator('#mode-description').innerText(), /按当前用途勾选/)
     await button('继续编辑').tap()
@@ -794,6 +861,11 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     await page.getByRole('combobox', { name: '分享用途' }).selectOption('custom')
     assert.equal(await page.locator('.card-row-value').count(), 0)
     assert.equal(await button('预览处理结果').count(), 0)
+    await button('编辑手机号码').tap()
+    await page.getByLabel('修正识别内容').fill('139 0000 1234')
+    await button('保存修正').tap()
+    assert.ok(!await page.getByRole('checkbox', { name: '展示手机号码' }).isChecked())
+    assert.equal(await page.locator('.card-row-value').count(), 0)
     await button('编辑手机号码').tap()
     await button('仅留后四位').tap()
     assert.equal(await page.locator('.card-row-value').innerText(), '*******1234')
@@ -818,6 +890,9 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await page.locator('.mask').count(), 7)
     assert.ok(await button('撤销').isDisabled())
     assert.ok(await button('重做').isDisabled())
+    await button('编辑字段').tap()
+    await page.getByLabel('选择字段').selectOption('phone')
+    assert.equal(await original.locator('form').count(), 0)
   })
 
   await t.test('画框后立即预览，局部 OCR 返回新字段时自动关闭旧预览并引导重新预览', async t => {

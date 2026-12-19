@@ -48,11 +48,13 @@ function coverage(rect: Rect, masks: readonly Rect[]) {
 function checkForOmissions(fields: readonly Field[]) {
   const risks: string[] = []
   const phones = fields.filter(f => f.kind === 'phone').reduce((sum, f) => sum + f.occurrences.length, 0)
+  const hasAddress = fields.some(f => f.kind === 'address')
+  if (phones && hasAddress && !fields.some(f => f.kind === 'recipient')) risks.push('收件人姓名')
   if (phones) risks.push('重复号码')
-  if (fields.some(f => f.kind === 'address')) risks.push('跨行门牌')
+  if (hasAddress) risks.push('跨行门牌')
   if (fields.some(f => f.kind === 'product' || f.kind === 'price')) risks.push('商品旁的单价')
-  if (risks.length === 1 && phones === 1) return '仅识别到 1 处手机号，请检查备用电话或重复号码。'
-  return risks.length ? '请核对' + risks.join('、') + '是否遗漏。' : '请核对是否还有未识别的内容。'
+  if (risks.length === 1 && phones === 1) return '仅识别到 1 处手机号，请核对备用电话和重复号码。'
+  return risks.length ? '请核对' + risks.join('、') + '。' : '请检查是否漏遮。'
 }
 
 /** 仅用于已生成的原图副本。按位置核对实际遮挡，不改变编辑器的选择或历史。 */

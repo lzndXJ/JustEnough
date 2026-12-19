@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watchEffect } from 'vue'
-import { CircleAlert, Moon, ShieldCheck, Sun, X } from '@lucide/vue'
+import { CircleAlert, Moon, Sun, X } from '@lucide/vue'
 import type { ConfirmedFile, Purpose, SourceImage } from '../../src/contracts/index.ts'
 import { readImage } from '../../src/app/index.ts'
 import { Workspace } from '../../src/app/ui/index.ts'
@@ -25,7 +25,7 @@ const source = shallowRef<SourceImage>()
 const meta = ref<OpenImagePayload>()
 const editorDirty = ref(false)
 const dark = ref(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
-const statusText = ref('正在等待网页传入待处理图片…')
+const statusText = ref('正在等待图片…')
 const errorText = ref('')
 const discardDialog = ref<HTMLDialogElement>()
 
@@ -33,11 +33,6 @@ let settleOpen: ((result: OpenResult) => void) | undefined
 let activePort: chrome.runtime.Port | undefined
 let disposed = false
 let finished = false
-
-const hostHint = computed(() => {
-  const host = meta.value?.hostLabel
-  return host ? `来源站点：${host}` : '本地浏览器隔离处理'
-})
 
 const queueBadge = computed(() => {
   if (!meta.value || meta.value.queueTotal <= 1) return ''
@@ -170,7 +165,7 @@ async function deliverResult(result: OpenResult) {
 
 async function beginEdit(payload: OpenImagePayload, bytes: Uint8Array) {
   meta.value = payload
-  statusText.value = '正在校验图片方向与尺寸…'
+  statusText.value = '正在检查图片…'
   errorText.value = ''
   const rawBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   const file = new File([rawBuffer], payload.name, {
@@ -251,7 +246,7 @@ function setupWindowPort() {
       expectedBytes = msg.byteLength
       expectedChunks = msg.totalChunks
       receivedChunks.length = 0
-      statusText.value = '正在接收本地图片数据…'
+      statusText.value = '正在读取图片…'
     } else if (msg.type === 'PORT_IMAGE_CHUNK' && msg.direction === 'request') {
       receivedChunks[msg.index] = msg.data
     } else if (msg.type === 'PORT_RESULT_DONE' && msg.direction === 'request') {
@@ -323,35 +318,19 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="ext-shell">
-    <header class="ext-bar">
-      <div class="ext-brand">
-        <ShieldCheck class="ext-shield" />
-        <div class="ext-titles">
-          <h1>JustEnough 上传前隐私保护</h1>
-          <p class="ext-sub">
-            <span>{{ hostHint }}</span>
-            <span v-if="queueBadge" class="ext-pill">{{ queueBadge }}</span>
-            <span class="ext-note">全程本地内存处理，确认后仅回填脱敏 PNG</span>
-          </p>
+    <header class="site-head ext-bar">
+      <div class="ext-inner">
+        <h1 class="brand">JustEnough</h1>
+        <span v-if="meta?.hostLabel" class="ext-host" :title="meta.hostLabel">{{ meta.hostLabel }}</span>
+        <span v-if="queueBadge" class="ext-count">{{ queueBadge }}</span>
+        <div class="ext-actions">
+          <button type="button" class="icon" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="dark = !dark">
+            <Sun v-if="dark" /><Moon v-else />
+          </button>
+          <button type="button" class="btn secondary" @click="requestCancel">
+            <X />取消上传
+          </button>
         </div>
-      </div>
-      <div class="ext-actions">
-        <button
-          type="button"
-          class="icon"
-          :aria-label="dark ? '切换浅色模式' : '切换深色模式'"
-          @click="dark = !dark"
-        >
-          <Sun v-if="dark" /><Moon v-else />
-        </button>
-        <button
-          type="button"
-          class="btn secondary"
-          aria-label="取消上传"
-          @click="requestCancel"
-        >
-          <X /><span>取消上传</span>
-        </button>
       </div>
     </header>
 
@@ -360,12 +339,11 @@ onBeforeUnmount(() => {
         <CircleAlert class="ext-state-icon" />
         <h2>无法处理所选图片</h2>
         <p>{{ errorText }}</p>
-        <p class="muted">为保护隐私，原图不会提交到目标网站。</p>
-        <button type="button" class="btn primary" @click="confirmCancel">关闭并返回网页</button>
+        <button type="button" class="btn primary" @click="confirmCancel">返回网页</button>
       </div>
 
       <div v-else-if="!source" class="ext-state" role="status">
-        <p>{{ statusText || '正在准备本地脱敏工作台…' }}</p>
+        <p>{{ statusText || '正在打开编辑器…' }}</p>
       </div>
 
       <Workspace
@@ -387,12 +365,12 @@ onBeforeUnmount(() => {
       @cancel.prevent="discardDialog?.close()"
     >
       <div class="dialog-head">
-        <h2 id="ext-discard-title">放弃本次脱敏并取消上传？</h2>
+        <h2 id="ext-discard-title">取消上传？</h2>
       </div>
-      <p id="ext-discard-copy">关闭后将清空本次编辑，且不会向网页上传原图或旧副本。</p>
+      <p id="ext-discard-copy">当前修改将丢失，图片不会填入网页。</p>
       <div class="dialog-actions">
         <button type="button" class="btn primary" autofocus @click="discardDialog?.close()">继续编辑</button>
-        <button type="button" class="btn secondary discard" @click="confirmCancel">放弃并取消上传</button>
+        <button type="button" class="btn secondary discard" @click="confirmCancel">确认取消上传</button>
       </div>
     </dialog>
   </div>
@@ -411,75 +389,43 @@ onBeforeUnmount(() => {
   position: sticky;
   top: 0;
   z-index: 20;
+}
+
+.ext-inner, .ext-body {
+  width: min(100% - 2 * var(--pad), 1400px);
+  margin-inline: auto;
+}
+
+.ext-inner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  min-height: var(--header-height);
   gap: 16px;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
 }
 
-.ext-brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
+.ext-host {
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+  color: var(--body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.ext-shield {
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  color: #16a34a;
-}
-
-.ext-titles {
-  min-width: 0;
-}
-
-.ext-titles h1 {
-  font-size: 0.95rem;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.ext-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-
-.ext-pill {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--soft);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  font-weight: 500;
-}
-
-.ext-note {
-  opacity: 0.9;
-}
-
-.ext-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
+.ext-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ext-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .ext-body {
-  flex: 1;
-  padding: 16px 20px 24px;
-  max-width: 1320px;
-  width: 100%;
-  margin: 0 auto;
+  --file-height: var(--space-4);
+  padding-top: var(--file-height);
+}
+
+@media (max-width: 580px) {
+  .ext-inner { flex-wrap: wrap; gap: 4px 10px; padding-block: 6px; }
+  .ext-actions { gap: 0; }
+  .ext-actions .btn { padding-inline: 8px; }
+  .ext-host { order: 1; width: 100%; border: 0; padding-left: 0; }
+  .ext-count { order: 2; }
+  .ext-host:has(+ .ext-count) { flex: 1 1 60%; }
 }
 
 .ext-state {

@@ -20,7 +20,7 @@ const { events, dragClass } = useCardDrag(props, next => emit('change', next))
       <button v-if="rows.length > 1" type="button" :disabled="!edits.cardOrder.length"
         @click="emit('change', resetCardOrder(edits))">默认排序</button>
     </header>
-    <p class="muted level-tip">勾选展示全文，点击卡片可调粒度。两侧均可拖动排序，触屏请长按后拖动。聚焦勾选框后，可按 Alt + ↑ / ↓ 调序。</p>
+    <p class="muted level-tip">勾选展示全文，点铅笔修正文字或调整展示范围。拖动可排序。</p>
     <ol v-if="rows.length" role="list" v-on="events">
       <li v-for="row in rows" :key="row.field.id" :data-card-field-id="row.field.id"
         :data-sort-id="row.field.id" :class="dragClass(row.field.id)">
@@ -39,7 +39,7 @@ const { events, dragClass } = useCardDrag(props, next => emit('change', next))
           <p v-else class="muted">未展示</p>
         </div>
         <div class="card-controls">
-          <button type="button" class="icon" title="编辑字段与展示粒度" :aria-label="'编辑' + fieldLabel(row.field)"
+          <button type="button" class="icon" title="修正文字或调整展示范围" :aria-label="'编辑' + fieldLabel(row.field)"
             @click="emit('edit', row.field.id)"><Pencil /></button>
         </div>
       </li>
