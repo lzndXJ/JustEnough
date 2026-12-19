@@ -40,6 +40,7 @@ function drop(id: string) {
       <button v-if="rows.length > 1" type="button" :disabled="!edits.cardOrder.length"
         @click="emit('change', resetCardOrder(edits))">默认排序</button>
     </header>
+    <p class="muted level-tip">点击铅笔调整粒度，允许展示会公开全文。</p>
     <ol v-if="rows.length" role="list">
       <li v-for="(row, index) in rows" :key="row.field.id" :data-card-field-id="row.field.id"
         :class="{ 'drag-over': target === row.field.id && dragging !== target }"
@@ -69,7 +70,7 @@ function drop(id: string) {
             @click="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))">
             {{ row.authorized ? '隐藏' : '允许展示' }}
           </button>
-          <button type="button" class="icon" :aria-label="'编辑' + fieldLabel(row.field)"
+          <button type="button" class="icon" title="编辑字段与展示粒度" :aria-label="'编辑' + fieldLabel(row.field)"
             @click="emit('edit', row.field.id)"><Pencil /></button>
         </div>
       </li>
@@ -79,6 +80,7 @@ function drop(id: string) {
 </template>
 
 <style scoped>
+.level-tip { margin-bottom: 8px; font-size: var(--text-label); }
 .card-fields { margin-top: var(--space-4); min-width: 0; }
 .info-card-head, li, .card-controls { display: flex; align-items: center; }
 .info-card-head { min-height: 52px; gap: 8px; flex-wrap: wrap; }

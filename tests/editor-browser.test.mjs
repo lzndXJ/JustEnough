@@ -429,30 +429,30 @@ describe('浏览器编辑器交互回归', {
     await assertPhoneRegionAllBlack()
     await button('返回修改').click()
 
-    // 2. 切到「信息卡」模式：切到「自己选择」且未授权任何字段时，工作台显示 0 / 4 项
+    // 2. 切到「信息卡」模式：切到「自己选择」且未授权任何字段时，工作台显示 0 / 6 项
     await button('信息卡').click()
     const cardHeadBadge = page.locator('.info-card-head .badge')
-    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 6 项')
     await page.getByRole('radio', { name: '自己选择' }).check()
-    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 6 项')
 
     const sideText = page.locator('.card-fields')
     assert.ok(!(await sideText.innerText()).includes('138 0000 0268'))
 
-    // 3. 展开手机号码选择「仅留后四位」，卡片行只显示 *******0268 而非 11 位数字，计数变为 1 / 4 项
+    // 3. 展开手机号码选择「仅留后四位」，卡片行只显示 *******0268 而非 11 位数字，计数变为 1 / 6 项
     await button('编辑手机号码').click()
     await page.locator('.field-dialog .visibility-pills').getByRole('button', { name: '仅留后四位', exact: true }).click()
     const phoneCardRowValue = page.locator('[data-card-field-id="phone"] .card-row-value')
     assert.equal(await phoneCardRowValue.innerText(), '*******0268')
-    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 6 项')
 
     // 4. 在信息卡中先点「隐藏」再点「允许展示」（全文授权），随后切回「原图遮挡」
     const phoneCardRow = page.locator('[data-card-field-id="phone"]')
     await phoneCardRow.getByRole('button', { name: '隐藏', exact: true }).click()
-    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 4 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 0 / 6 项')
     await phoneCardRow.getByRole('button', { name: '允许展示', exact: true }).click()
     assert.equal(await phoneCardRowValue.innerText(), '138 0000 0268')
-    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 1 / 6 项')
 
     await button('原图遮挡').click()
     await button('确认返回').click()

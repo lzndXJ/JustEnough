@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { checkCardText } from '../rules/index.ts'
 import { X } from '@lucide/vue'
 import type { Edits, Field, Visibility } from '../contracts/index.ts'
 import { correctFieldValue, displayFieldText, fieldLabel, getFieldChoice, hasUnlocatedOccurrence, visibilityOptionsFor } from './fields.ts'
 
 const props = defineProps<{ field: Field; fields: readonly Field[]; edits: Edits; reason: string | undefined }>()
 const emit = defineEmits<{
+  card: []
   pick: [id: string]
   close: []
   change: [edits: Edits]
@@ -18,6 +20,18 @@ const unavailable = computed(() => props.edits.mode === 'original' && hasUnlocat
 const needsCheck = computed(() => props.edits.mode === 'card' && props.field.needsTextReview && choice.value?.correctedValue === undefined)
 const draft = ref('')
 const invalid = ref(false)
+const options = computed(() => visibilityOptionsFor(props.field.kind, props.edits.mode))
+const graded = computed(() => options.value.length === 4)
+function requiresCheck(scope: Visibility) {
+  return needsCheck.value && (scope === 'full' || scope === 'district')
+}
+
+function example(scope: Visibility) {
+  if (scope === 'hidden') return '不写入信息卡'
+  if (requiresCheck(scope)) return '请先核对文字'
+  if (scope === 'name_edges' && Array.from(value.value.text.trim()).length < 3) return '姓名过短'
+  return checkCardText(props.field.kind, value.value.text, scope).text ?? '格式不匹配，请先修正'
+}
 watch(value, current => {
   draft.value = current.text
   invalid.value = false
@@ -53,15 +67,30 @@ onBeforeUnmount(() => dialog.value?.close())
     </select>
     <p v-if="unavailable" class="muted">至少一处文字无法准确定位，不能自动遮挡。请返回原图，选择「框选」，拖动框住每一处需要隐藏的内容。</p>
     <template v-else>
-      <div class="visibility-pills">
-        <button v-for="item in visibilityOptionsFor(field.kind, edits.mode)" :key="item.value" type="button"
-          :aria-pressed="item.value === choice?.visibility" :disabled="draft !== value.text || (needsCheck && item.value === 'full')"
-          @click="choose(item.value)">{{ item.label }}</button>
+      <p v-if="graded" class="muted">展示粒度 · 选择后更新卡片，百分比表示展示详略。</p>
+      <div class="visibility-pills" :class="{ graded }">
+        <button v-for="(item, index) in options" :aria-label="item.label" :key="item.value" type="button"
+          :aria-describedby="graded ? 'example-' + item.value : undefined"
+          :aria-pressed="item.value === (choice?.visibility ?? (edits.mode === 'card' ? 'hidden' : undefined))"
+          :disabled="draft !== value.text || requiresCheck(item.value) ||
+            (item.value === 'name_edges' && !checkCardText(field.kind, value.text, item.value).text)"
+          @click="choose(item.value)">
+          <template v-if="graded">
+            <span class="level">{{ ['隐藏', '33%', '66%', '100%'][index] }}</span>
+            <span class="scope">{{ index ? item.label : '不分享' }}</span>
+            <span :id="'example-' + item.value" class="example">{{ example(item.value) }}</span>
+          </template>
+          <template v-else>{{ item.label }}</template>
+        </button>
       </div>
+      <button v-if="edits.mode === 'original' && visibilityOptionsFor(field.kind, 'card').length > 2"
+        type="button" class="to-card" :disabled="draft !== value.text" @click="emit('card')">
+        去信息卡设置展示粒度 →
+      </button>
       <p v-if="reason && edits.mode === 'original'" class="muted">{{ reason }}</p>
       <form @submit.prevent="correct(draft)">
         <p v-if="field.positionOnly">仅定位到疑似姓名区域。用于信息卡前，请手动填写并确认展示范围。</p>
-        <p v-if="needsCheck">部分地址文字识别不清。请对照原图确认或修正，再允许展示全文。</p>
+        <p v-if="needsCheck">部分地址文字识别不清。请对照原图确认或修正，再展示区县或全文。</p>
         <label>识别内容<input v-model="draft" autocomplete="off" @input="invalid = false" /></label>
         <p class="muted">修正后将重新隐藏该字段，原图文字不会改变。</p>
         <p v-if="invalid" role="alert">请输入有效内容。</p>
@@ -99,4 +128,23 @@ onBeforeUnmount(() => dialog.value?.close())
   white-space: nowrap;
 }
 .visibility-pills button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.to-card { min-height: 44px; text-decoration: underline; text-underline-offset: 4px; }
+.graded { display: grid; grid-template-columns: minmax(0, 1fr); }
+.graded button {
+  display: grid;
+  grid-template-columns: 3.3em 6em minmax(0, 1fr);
+  align-items: center;
+  text-align: left;
+  gap: 6px;
+  padding: 10px;
+  font-size: var(--text-sm);
+  white-space: normal;
+}
+.graded button:hover:enabled, .graded button[aria-pressed="true"] { background: var(--hover); }
+.level { font-weight: 650; font-variant-numeric: tabular-nums; }
+.example { color: var(--body); text-align: right; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .graded button { grid-template-columns: 3.3em 1fr; }
+  .example { grid-column: 2; text-align: left; }
+}
 </style>
