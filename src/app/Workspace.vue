@@ -25,6 +25,7 @@ const emit = defineEmits<{
   attach: [file: ConfirmedFile]
   change: [dirty: boolean]
   rendering: [active: boolean]
+  purposeChange: [purpose: Purpose, customTemplate: CustomPurposeTemplate | undefined]
 }>()
 
 const { templates, saveTemplate, deleteTemplate } = usePurposeTemplates()
@@ -215,6 +216,7 @@ function changePurpose(purpose: Purpose, customTemplate?: CustomPurposeTemplate)
   else applyOriginalSuggestions()
   editedInMode = false
   changed()
+  emit('purposeChange', state.value.purpose, state.value.customTemplate)
 }
 
 function openCreateTemplate() {
@@ -434,6 +436,16 @@ onBeforeUnmount(() => {
             </select>
             <ChevronDown aria-hidden="true" />
           </label>
+          <template v-if="state.purpose === 'custom' && state.customTemplate">
+            <button type="button" class="icon compact-template-btn"
+              :aria-label="'编辑当前模板 ' + state.customTemplate.name"
+              :title="'编辑模板 ' + state.customTemplate.name"
+              @click="openEditTemplate(state.customTemplate)"><Pencil /></button>
+            <button type="button" class="icon compact-template-btn danger"
+              :aria-label="'删除当前模板 ' + state.customTemplate.name"
+              :title="'删除模板 ' + state.customTemplate.name"
+              @click="onDeleteTemplate(state.customTemplate)"><Trash2 /></button>
+          </template>
           <button type="button" class="icon compact-template-btn" aria-label="新建自定义模板" title="新建自定义模板"
             @click="openCreateTemplate"><Plus /></button>
         </div>

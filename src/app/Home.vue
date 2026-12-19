@@ -47,10 +47,24 @@ const templateDialogOpen = ref(false)
 const editingTemplate = shallowRef<CustomPurposeTemplate>()
 
 function applyImage(next: Selection, nextStage: Stage) {
+  if (selectedPurpose.value === 'custom' && selectedCustomTemplate.value) {
+    const live = templates.value.find(item => item.id === selectedCustomTemplate.value?.id)
+    if (live) {
+      selectedCustomTemplate.value = live
+    } else {
+      selectedPurpose.value = 'public_post'
+      selectedCustomTemplate.value = undefined
+    }
+  }
   current.value = next
   stage.value = nextStage
   version.value++
   dirty.value = false
+}
+
+function onWorkspacePurposeChange(purpose: Purpose, customTemplate: CustomPurposeTemplate | undefined) {
+  selectedPurpose.value = purpose
+  selectedCustomTemplate.value = purpose === 'custom' ? customTemplate : undefined
 }
 
 function resetToPicker() {
@@ -309,7 +323,7 @@ onBeforeUnmount(() => {
     <div v-else-if="stage === 'edit' && current" :inert="loading">
       <Workspace :key="version" :image="current.source" :sample="current.sample"
         :initial-purpose="selectedPurpose" :initial-custom-template="selectedCustomTemplate"
-        @change="dirty = $event" @rendering="rendering = $event" />
+        @change="dirty = $event" @rendering="rendering = $event" @purpose-change="onWorkspacePurposeChange" />
     </div>
   </section>
 

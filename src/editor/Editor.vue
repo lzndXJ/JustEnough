@@ -54,8 +54,13 @@ interface TouchHoldState {
   timer: number | undefined
   active: boolean
 }
+interface SuppressedClick {
+  kind: 'field' | 'ocr'
+  id: string
+  until: number
+}
 let touchHold: TouchHoldState | undefined
-let suppressClickUntil = 0
+let suppressedClick: SuppressedClick | undefined
 
 const activeField = computed(() => fieldsTouchHold.value ?? fieldsHover.value ?? fieldsFocus.value)
 const activeOcrMask = computed(() => ocrTouchHold.value ?? ocrHover.value)
@@ -74,7 +79,11 @@ const highlight = computed(() => {
 
 function clearTouchHold(keepSuppress = false) {
   if (touchHold?.timer !== undefined) window.clearTimeout(touchHold.timer)
-  if (keepSuppress && touchHold?.active) suppressClickUntil = Date.now() + 450
+  if (keepSuppress && touchHold?.active) {
+    suppressedClick = { kind: touchHold.kind, id: touchHold.id, until: Date.now() + 450 }
+  } else if (!keepSuppress) {
+    suppressedClick = undefined
+  }
   touchHold = undefined
   fieldsTouchHold.value = undefined
   ocrTouchHold.value = undefined
@@ -103,6 +112,8 @@ function onRowPointerLeave(event: PointerEvent, kind: 'field' | 'ocr', id: strin
 }
 
 function onRowPointerDown(event: PointerEvent, kind: 'field' | 'ocr', id: string) {
+  // 任意新一次指针按下都代表新交互开始，清理上一次长按遗留的点击拦截，避免误吞后续操作。
+  suppressedClick = undefined
   if (event.pointerType !== 'touch' || !event.isPrimary) return
   clearTouchHold()
   const state: TouchHoldState = {
@@ -117,7 +128,7 @@ function onRowPointerDown(event: PointerEvent, kind: 'field' | 'ocr', id: string
   state.timer = window.setTimeout(() => {
     if (touchHold !== state) return
     state.active = true
-    suppressClickUntil = Date.now() + 500
+    suppressedClick = { kind, id, until: Date.now() + 500 }
     if (kind === 'field') fieldsTouchHold.value = id
     else ocrTouchHold.value = id
     revealFieldTarget(kind, id)
@@ -137,13 +148,29 @@ function onRowPointerEnd(event: PointerEvent) {
   clearTouchHold(true)
 }
 
-function onRowContextMenu(event: MouseEvent) {
-  if (touchHold || Date.now() < suppressClickUntil) event.preventDefault()
+function isSuppressedTarget(kind: 'field' | 'ocr', id: string) {
+  return !!suppressedClick
+    && suppressedClick.kind === kind
+    && suppressedClick.id === id
+    && Date.now() < suppressedClick.until
 }
 
-function onRowClickCapture(event: MouseEvent) {
-  if (Date.now() >= suppressClickUntil) return
-  suppressClickUntil = 0
+function onRowContextMenu(event: MouseEvent, kind: 'field' | 'ocr', id: string) {
+  const holdingSame = touchHold?.kind === kind && touchHold.id === id
+  if (holdingSame || isSuppressedTarget(kind, id)) event.preventDefault()
+}
+
+function onRowClickCapture(event: MouseEvent, kind: 'field' | 'ocr', id: string) {
+  if (event.detail === 0 || !suppressedClick) return
+  if (Date.now() >= suppressedClick.until) {
+    suppressedClick = undefined
+    return
+  }
+  if (suppressedClick.kind !== kind || suppressedClick.id !== id) {
+    suppressedClick = undefined
+    return
+  }
+  suppressedClick = undefined
   event.preventDefault()
   event.stopPropagation()
 }
@@ -294,9 +321,13 @@ watch([() => props.edits, () => props.recognition], ([edits, status], [before, p
   if (status === 'ready' && prevStatus !== 'ready') return
   if (edits !== before && card.value && included.value && !blocked.value) emit('preview')
 })
-const purposeSignature = computed(() => props.purpose + ':' + (props.customTemplate
-  ? props.customTemplate.id + ':' + props.customTemplate.hideKinds.join(',')
-  : ''))
+// 模板名称、ID 或字段类型任一变化均视为用途变更，统一清空跨用途撤销与重做历史。
+const purposeSignature = computed(() => [
+  props.purpose,
+  props.customTemplate?.id ?? '',
+  props.customTemplate?.name ?? '',
+  props.customTemplate?.hideKinds.join(',') ?? '',
+].join('\0'))
 
 watch([purposeSignature, baseFieldIds, () => props.edits, () => props.image, () => props.recognition],
   ([purpose, baseIds, edits, image, status], [prevPurpose, prevBaseIds, prevEdits, prevImage, prevStatus]) => {
@@ -396,7 +427,8 @@ onUnmounted(() => {
                   @pointerleave="item.sourceMaskId && onRowPointerLeave($event, 'ocr', item.sourceMaskId)"
                   @pointerdown="item.sourceMaskId && onRowPointerDown($event, 'ocr', item.sourceMaskId)"
                   @pointermove="onRowPointerMove" @pointerup="onRowPointerEnd" @pointercancel="onRowPointerEnd"
-                  @contextmenu="onRowContextMenu" @click.capture="onRowClickCapture">
+                  @contextmenu="item.sourceMaskId && onRowContextMenu($event, 'ocr', item.sourceMaskId)"
+                  @click.capture="item.sourceMaskId && onRowClickCapture($event, 'ocr', item.sourceMaskId)">
                   <b>{{ FIELD_KIND_LABELS[item.kind] }}</b>：{{ item.value }}
                 </li>
               </ul>
@@ -429,7 +461,8 @@ onUnmounted(() => {
                 @pointerleave="onRowPointerLeave($event, 'field', row.id)"
                 @pointerdown="onRowPointerDown($event, 'field', row.id)"
                 @pointermove="onRowPointerMove" @pointerup="onRowPointerEnd" @pointercancel="onRowPointerEnd"
-                @contextmenu="onRowContextMenu" @click.capture="onRowClickCapture"
+                @contextmenu="onRowContextMenu($event, 'field', row.id)"
+                @click.capture="onRowClickCapture($event, 'field', row.id)"
                 @focusin="fieldsFocus = focusVisible($event) ? row.id : undefined" @focusout="fieldsFocus = undefined">
                 <button type="button" class="option" role="checkbox" :title="row.review ? row.reviewReason : undefined"
                   :aria-checked="row.partial ? 'mixed' : row.count + row.handCovered > 0"

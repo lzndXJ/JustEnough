@@ -389,9 +389,12 @@
   .purpose-compact-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+    min-width: 0;
   }
-  .compact-template-btn { min-width: 38px; min-height: 38px; }
+  .compact-template-btn { min-width: 34px; min-height: 38px; width: 34px; color: var(--body); }
+  .compact-template-btn svg { width: 15px; height: 15px; }
+  .compact-template-btn.danger:hover { color: var(--danger); background: var(--danger-bg); }
   .purpose-compact, .purpose-change {
     display: inline-flex;
     align-items: center;
@@ -399,15 +402,18 @@
     font-weight: 600;
     font-size: var(--text-body);
     gap: 4px;
+    min-width: 0;
   }
   .purpose-compact select {
     appearance: none;
     min-height: 44px;
+    max-width: 120px;
     border: 0;
     border-radius: var(--small-radius);
     background: var(--hover);
     padding: 0 24px 0 8px;
     font-weight: 500;
+    text-overflow: ellipsis;
   }
   .purpose-compact svg { position: absolute; right: 4px; pointer-events: none; }
   .field-head {

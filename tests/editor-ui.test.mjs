@@ -121,6 +121,127 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.equal(await page.locator('.custom-template-trigger', { hasText: '仅遮金额' }).count(), 0)
   })
 
+  await t.test('工作台切换用途后更换图片，新图按当前用途遮挡订单号和金额，不回退旧用途', async t => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+    t.after(() => page.close())
+    page.setDefaultTimeout(15_000)
+    await page.goto(new URL('/', server.resolvedUrls.local[0]).href)
+    await page.getByRole('button', { name: '使用示例订单', exact: true }).click()
+    // 1. 先按「联系客服」进入工作台（订单编号与单价默认不遮挡）
+    await page.locator('[data-purpose-option="customer_support"]').click()
+    await page.getByRole('button', { name: '选中遮挡框 收件人', exact: true }).waitFor()
+    assert.equal(await page.getByRole('checkbox', { name: /订单编号/ }).isChecked(), false)
+    assert.equal(await page.getByRole('checkbox', { name: /单价/ }).isChecked(), false)
+
+    // 2. 在工作台切换为「公开晒单」
+    await page.getByRole('radio', { name: '公开晒单' }).check()
+    assert.equal(await page.getByRole('checkbox', { name: /订单编号/ }).isChecked(), true)
+    assert.equal(await page.getByRole('checkbox', { name: /单价/ }).isChecked(), true)
+
+    // 3. 更换一张带订单号与金额的新图，验证新图沿用当前「公开晒单」并自动遮挡两者
+    await page.evaluate(async () => {
+      const { localRecognizer } = await import('/src/ocr/index.ts')
+      localRecognizer.recognize = async () => [
+        { id: 'ord-new', kind: 'order_id', value: 'JE202699990001', occurrences: [{ id: 'o1', rect: { x: 40, y: 40, width: 220, height: 32 } }] },
+        { id: 'prc-new', kind: 'price', value: '¥888.00', occurrences: [{ id: 'p1', rect: { x: 40, y: 100, width: 140, height: 32 } }] },
+      ]
+      const canvas = document.createElement('canvas')
+      canvas.width = 480
+      canvas.height = 300
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, 480, 300)
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([blob], 'switched.png', { type: 'image/png' }))
+      const input = document.querySelector('input[type=file]')
+      input.files = transfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await page.getByRole('button', { name: '确认更换', exact: true }).click()
+    await page.getByRole('checkbox', { name: /订单编号/ }).waitFor()
+    assert.equal(await page.getByRole('radio', { name: '公开晒单' }).isChecked(), true)
+    assert.equal(await page.getByRole('checkbox', { name: /订单编号/ }).isChecked(), true)
+    assert.equal(await page.getByRole('checkbox', { name: /888\.00/ }).isChecked(), true)
+    assert.equal(await page.locator('.picture .mask').count(), 2)
+    await checkMaskedPreview(page, 40, 40, 220, 32)
+  })
+
+  await t.test('信息卡手动授权并编辑后，仅重命名当前自定义模板，撤销和重做均不能恢复旧展示许可', async t => {
+    const page = await open(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    // 1. 新建自定义模板（隐藏收件人、手机号、地址、金额，保留商品）
+    await button('自定义自动遮挡模板').click()
+    const dlg = page.locator('dialog.template-dialog')
+    await dlg.getByLabel('模板名称').fill('原名模板')
+    await dlg.getByRole('checkbox', { name: /金额/ }).click()
+    await dlg.getByRole('button', { name: '保存并应用', exact: true }).click()
+
+    // 2. 进入信息卡，手动授权原本隐藏的手机号，再额外勾选单价制造撤销历史，随后撤销一步保留重做栈
+    await button('信息卡').click()
+    const phoneCheck = page.getByRole('checkbox', { name: '展示手机号码' })
+    const priceCheck = page.getByRole('checkbox', { name: '展示单价' })
+    assert.equal(await phoneCheck.isChecked(), false)
+    assert.equal(await priceCheck.isChecked(), false)
+    await phoneCheck.check()
+    await priceCheck.check()
+    await button('撤销').click()
+    assert.equal(await phoneCheck.isChecked(), true)
+    assert.equal(await priceCheck.isChecked(), false)
+    assert.equal(await button('撤销').isEnabled(), true)
+    assert.equal(await button('重做').isEnabled(), true)
+
+    // 3. 仅修改当前模板名称，不改字段类型
+    await button('编辑模板 原名模板').click()
+    await dlg.getByLabel('模板名称').fill('改名后模板')
+    await dlg.getByRole('button', { name: '保存修改', exact: true }).click()
+
+    // 4. 已撤回的展示许可不再勾选，且撤销、重做均禁用且快捷键无法恢复
+    assert.equal(await phoneCheck.isChecked(), false)
+    assert.equal(await priceCheck.isChecked(), false)
+    assert.equal(await button('撤销').isDisabled(), true)
+    assert.equal(await button('重做').isDisabled(), true)
+    await page.keyboard.press('Control+z')
+    await page.keyboard.press('Control+Shift+z')
+    assert.equal(await phoneCheck.isChecked(), false)
+    assert.equal(await priceCheck.isChecked(), false)
+
+    await button('删除模板 改名后模板').click()
+  })
+
+  await t.test('移动端工作台可直接新建、编辑和删除当前自定义模板，无需离开工作台', async t => {
+    const page = await open(t, true)
+    const dlg = page.locator('dialog.template-dialog')
+    const select = page.getByRole('combobox', { name: '分享用途' })
+
+    // 1. 移动端新建自定义模板（仅遮挡金额）
+    await page.getByRole('button', { name: '新建自定义模板', exact: true }).tap()
+    await dlg.waitFor()
+    await dlg.getByLabel('模板名称').fill('移动模板')
+    await dlg.getByRole('checkbox', { name: /收件人/ }).tap()
+    await dlg.getByRole('checkbox', { name: /手机号码/ }).tap()
+    await dlg.getByRole('checkbox', { name: /收货地址/ }).tap()
+    await dlg.getByRole('checkbox', { name: /金额/ }).tap()
+    await dlg.getByRole('button', { name: '保存并应用', exact: true }).tap()
+    assert.equal(await page.locator('.picture .mask').count(), 1)
+    assert.match(await select.locator('option:checked').innerText(), /移动模板/)
+
+    // 2. 在工作台直接编辑当前模板（改名并新增遮挡手机号码）
+    await page.getByRole('button', { name: '编辑当前模板 移动模板', exact: true }).tap()
+    await dlg.waitFor()
+    await dlg.getByLabel('模板名称').fill('移动改名')
+    await dlg.getByRole('checkbox', { name: /手机号码/ }).tap()
+    await dlg.getByRole('button', { name: '保存修改', exact: true }).tap()
+    assert.equal(await page.locator('.picture .mask').count(), 2)
+    assert.match(await select.locator('option:checked').innerText(), /移动改名/)
+
+    // 3. 在工作台直接删除当前模板，自动安全回落并从选项移除
+    await page.getByRole('button', { name: '删除当前模板 移动改名', exact: true }).tap()
+    assert.equal(await page.locator('.picture .mask').count(), 6)
+    assert.equal(await select.inputValue(), 'public_post')
+    assert.equal(await select.locator('option', { hasText: '移动改名' }).count(), 0)
+  })
+
   await t.test('PC 端进入微调编辑时首帧即按自适应尺寸渲染，不先按原图放置再闪烁缩放', async t => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' })
     t.after(() => page.close())
@@ -362,31 +483,40 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await field.isChecked())
   })
 
-  await t.test('手机端长按信息栏目触发左侧黄框与右侧文字变色联动且松手不误改勾选，短按仍正常切换', async t => {
+  await t.test('手机端长按信息栏目触发左侧黄框与右侧文字变色联动且松手不误改勾选，随即轻点另一行正常响应', async t => {
     const page = await open(t, true)
     const touch = await touchInput(page)
-    const row = page.locator('.field-row[data-field="recipient"]')
-    const field = row.getByRole('checkbox', { name: /收件人/ })
-    assert.ok(await field.isChecked())
-    const box = await row.boundingBox()
-    assert.ok(box)
-    const point = { id: 1, x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }
-    await touch('touchStart', point)
+    const rowA = page.locator('.field-row[data-field="recipient"]')
+    const fieldA = rowA.getByRole('checkbox', { name: /收件人/ })
+    const rowB = page.locator('.field-row[data-field="phone"]')
+    const fieldB = rowB.getByRole('checkbox', { name: /手机号码/ })
+    assert.ok(await fieldA.isChecked())
+    assert.ok(await fieldB.isChecked())
+    const boxA = await rowA.boundingBox()
+    assert.ok(boxA)
+    const pointA = { id: 1, x: Math.round(boxA.x + boxA.width / 2), y: Math.round(boxA.y + boxA.height / 2) }
+    await touch('touchStart', pointA)
     await page.waitForTimeout(420)
     assert.equal(await page.locator('.mask.is-linked').count(), 1)
-    assert.equal(await row.evaluate(el => el.classList.contains('is-linked')), true)
+    assert.equal(await rowA.evaluate(el => el.classList.contains('is-linked')), true)
     const maskOutline = await page.locator('.mask.is-linked').evaluate(el => getComputedStyle(el).outlineColor)
-    const textColor = await row.locator('.field-copy').evaluate(el => getComputedStyle(el).color)
+    const textColor = await rowA.locator('.field-copy').evaluate(el => getComputedStyle(el).color)
     assert.equal(maskOutline, 'rgb(245, 180, 0)')
     assert.equal(textColor, 'rgb(184, 122, 0)')
     await touch('touchEnd')
-    await page.waitForTimeout(80)
+    await page.waitForTimeout(30)
     assert.equal(await page.locator('.mask.is-linked').count(), 0)
-    assert.equal(await row.evaluate(el => el.classList.contains('is-linked')), false)
-    assert.ok(await field.isChecked(), '长按松手后不能误取消勾选')
-    // 正常短按依然可以取消勾选
-    await field.tap()
-    assert.equal(await field.isChecked(), false)
+    assert.equal(await rowA.evaluate(el => el.classList.contains('is-linked')), false)
+    assert.ok(await fieldA.isChecked(), '长按 A 松手后不能误取消勾选 A')
+
+    // 紧接着（远小于 450ms 窗口）轻点另一行 B，即使浏览器未对 A 派发合成点击，B 也必须立即响应一次
+    await fieldB.tap()
+    assert.equal(await fieldB.isChecked(), false, '长按 A 后随即轻点 B 必须正常响应')
+    assert.ok(await fieldA.isChecked())
+
+    // 再次短按 A 本身也依然可以正常切换
+    await fieldA.tap()
+    assert.equal(await fieldA.isChecked(), false)
   })
 
   await t.test('只换用途且遮挡相同时直接离开，有实际改动时仍保护编辑', async t => {
