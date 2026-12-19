@@ -2,6 +2,13 @@
 export type Purpose = 'public_post' | 'recommend' | 'customer_support' | 'custom'
 export type Mode = 'original' | 'card'
 
+/** 用户自定义的自动遮挡模板，仅保存模板名称与需要自动遮挡的字段类型。 */
+export interface CustomPurposeTemplate {
+  readonly id: string
+  readonly name: string
+  readonly hideKinds: readonly FieldKind[]
+}
+
 /** 只有输出模块能在用户确认有效预览后授予此类型。运行时仍检查文件身份。 */
 declare const confirmed: unique symbol
 export type ConfirmedFile = File & { readonly [confirmed]: true }
@@ -73,6 +80,7 @@ export interface Edits {
 
 export interface EditContext {
   readonly purpose: Purpose
+  readonly customTemplate?: CustomPurposeTemplate
   readonly fields: readonly Field[]
   readonly edits: Edits
 }

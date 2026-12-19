@@ -8,6 +8,7 @@ export type CanvasZoomTarget = number | 'fit' | 'fit-width'
 /** 缩放只影响 DOM 视图，所有遮挡与命中测试共用同一张图片的边界。 */
 export function useCanvasView(image: SourceImage, viewport: Ref<HTMLElement | undefined>, stage: Ref<HTMLElement | undefined>) {
   const size = shallowRef({ width: 0, height: 0 })
+  const ready = ref(false)
   const tall = image.height > image.width * 1.6
   const wide = image.width > image.height * 2.3
   const mode = ref<CanvasZoomTarget | 'read'>(tall || wide ? 'read' : 'fit')
@@ -32,17 +33,42 @@ export function useCanvasView(image: SourceImage, viewport: Ref<HTMLElement | un
   })
   const isAutoFit = computed(() => mode.value === 'fit')
   const isFitWidth = computed(() => mode.value === 'fit-width')
-  const pixels = computed(() => ({
-    width: Math.max(1, image.width * scale.value),
-    height: Math.max(1, image.height * scale.value),
-  }))
-  const scrolls = computed(() => pixels.value.width > size.value.width + 1 || pixels.value.height > size.value.height + 1)
+  const pixels = computed(() => {
+    // 视口尚未完成首次测量前不按原图尺寸撑开，避免出现先按 100% 放置再闪缩到自适应的问题。
+    if (!ready.value) return { width: 0, height: 0 }
+    return {
+      width: Math.max(1, image.width * scale.value),
+      height: Math.max(1, image.height * scale.value),
+    }
+  })
+  const scrolls = computed(() => ready.value && (pixels.value.width > size.value.width + 1 || pixels.value.height > size.value.height + 1))
   const canZoomIn = computed(() => scale.value < 8)
   const canZoomOut = computed(() => scale.value > minimum.value)
+
+  function readContentSize(el: HTMLElement) {
+    const style = getComputedStyle(el)
+    const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    return { width: Math.max(0, width), height: Math.max(0, height) }
+  }
+
+  function applySize(width: number, height: number) {
+    if (width <= 0 || height <= 0) return
+    if (ready.value && Math.abs(size.value.width - width) < 0.5 && Math.abs(size.value.height - height) < 0.5) return
+    size.value = { width, height }
+    ready.value = true
+  }
+
   const observer = new ResizeObserver(([entry]) => {
-    if (entry) size.value = entry.contentRect
+    if (entry) applySize(entry.contentRect.width, entry.contentRect.height)
   })
-  onMounted(() => { if (viewport.value) observer.observe(viewport.value) })
+  onMounted(() => {
+    if (!viewport.value) return
+    // 在首次绘制前同步读取内容区尺寸，确保首帧即按最终自适应尺寸渲染。
+    const initial = readContentSize(viewport.value)
+    applySize(initial.width, initial.height)
+    observer.observe(viewport.value)
+  })
   onUnmounted(() => observer.disconnect())
 
   function center() {
@@ -85,5 +111,5 @@ export function useCanvasView(image: SourceImage, viewport: Ref<HTMLElement | un
     if (y < view.top || y + h > view.bottom) area.scrollTop += y + h / 2 - view.top - area.clientHeight / 2
   }
 
-  return { size, scale, pixels, scrolls, canZoomIn, canZoomOut, isAutoFit, isFitWidth, zoom, reveal }
+  return { size, ready, scale, pixels, scrolls, canZoomIn, canZoomOut, isAutoFit, isFitWidth, zoom, reveal }
 }

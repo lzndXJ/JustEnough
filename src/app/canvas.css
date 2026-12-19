@@ -93,6 +93,7 @@
 .picture.scrolls:active { cursor: grabbing; }
 .picture.drawing { cursor: crosshair; touch-action: none; }
 .picture.comparing { cursor: default; }
+.picture.unmeasured { visibility: hidden; }
 .picture :is(.mask, .guide, .field-outline, .draft, .resize-frame) {
   position: absolute;
   pointer-events: none;
@@ -108,16 +109,24 @@
   box-shadow: 0 0 0 1px #fff;
   border-radius: 3px;
 }
-.picture .guide:is(:hover, :focus-visible, .is-linked) {
+.picture .guide:is(:hover, :focus-visible) {
   border-width: 2px;
   outline: none;
 }
-.picture .field-outline.is-linked {
-  outline: 2px solid var(--guide);
-  outline-offset: 2px;
+.picture .guide.is-linked {
+  z-index: 3;
+  border: 2px dashed #f5b400;
+  outline: none;
   box-shadow: 0 0 0 2px #fff;
 }
-/* 框选支持实心遮挡（默认）与中空线框两种编辑视图；预览与交付始终输出纯黑 PNG。 */
+.picture .field-outline.is-linked {
+  z-index: 3;
+  border-radius: 4px;
+  outline: 2.5px solid #f5b400;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 2px #fff;
+}
+/* 框选支持中空线框（默认）与实心遮挡两种编辑视图；预览与交付始终输出纯黑 PNG。 */
 .picture :is(.mask, .draft) {
   border-radius: 4px;
 }
@@ -133,7 +142,7 @@
   outline-offset: -1px;
   box-shadow: 0 0 0 2px #fff;
 }
-.picture.mask-solid .mask:is(:hover, :focus-visible, .is-linked, .is-selected) {
+.picture.mask-solid .mask:is(:hover, :focus-visible, .is-selected) {
   outline: 2.5px solid var(--mask-outline);
   box-shadow: 0 0 0 3px #fff;
 }
@@ -144,11 +153,18 @@
   box-shadow: 0 0 0 2px #fff;
 }
 .picture .mask { z-index: 1; }
-.picture.mask-outline .mask:is(:hover, :focus-visible, .is-linked, .is-selected) {
+.picture.mask-outline .mask:is(:hover, :focus-visible, .is-selected) {
   outline-width: 3px;
   box-shadow: 0 0 0 3px #fff;
 }
 .picture .mask.is-selected { z-index: 2; }
+/* 联动高亮仅使用黄色边框，在中空线框和实心遮挡视图下均清晰可见。 */
+.picture:is(.mask-solid, .mask-outline) .mask.is-linked {
+  z-index: 3;
+  outline: 3px solid #f5b400;
+  outline-offset: -1px;
+  box-shadow: 0 0 0 3px #fff;
+}
 .picture .mask.is-selected:has(~ .resize-frame) { cursor: move; touch-action: none; }
 .resize-frame { z-index: 3; }
 .resize-handle {

@@ -38,8 +38,8 @@ const stage = ref<HTMLElement>()
 const tools = ref<HTMLElement>()
 const zoomTrigger = ref<HTMLButtonElement>()
 const magnifier = ref<HTMLCanvasElement>()
-const { size, scale, pixels, canZoomIn, canZoomOut, isAutoFit, isFitWidth, scrolls, zoom, reveal } = useCanvasView(props.image, viewport, stage)
-const displayMode = computed<MaskDisplayMode>(() => props.maskDisplay ?? 'solid')
+const { size, ready, scale, pixels, canZoomIn, canZoomOut, isAutoFit, isFitWidth, scrolls, zoom, reveal } = useCanvasView(props.image, viewport, stage)
+const displayMode = computed<MaskDisplayMode>(() => props.maskDisplay ?? 'outline')
 const drawing = ref(!matchMedia('(pointer: coarse), (max-width: 760px)').matches)
 const comparing = ref(false)
 const zoomOpen = ref(false)
@@ -97,6 +97,11 @@ function locate(id: string, pick = false) {
   flashed.value = id
   window.clearTimeout(flashTimer)
   flashTimer = window.setTimeout(() => { flashed.value = undefined }, 1800)
+}
+
+function revealArea(id: string) {
+  const area = props.areas.find(item => item.id === id)
+  if (area) reveal(area.rect)
 }
 
 function linked(id: string) {
@@ -414,7 +419,7 @@ onUnmounted(() => {
   window.clearTimeout(compareTimer)
   URL.revokeObjectURL(source)
 })
-defineExpose({ locate, reset, focusCanvas, drawing })
+defineExpose({ locate, revealArea, reset, focusCanvas, drawing })
 </script>
 
 <template>
@@ -462,7 +467,7 @@ defineExpose({ locate, reset, focusCanvas, drawing })
         :aria-description="drawing ? '回车添加遮挡，方向键移动，按住 Shift 和方向键调整大小，删除键删除' : '方向键浏览截图'"
         @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="cancelPointer"
         @lostpointercapture="cancelPointer" @scroll="placeTools" @wheel="onWheel">
-        <div class="picture" ref="stage" :class="[displayMode === 'solid' ? 'mask-solid' : 'mask-outline', { comparing, sample, drawing, scrolls }]"
+        <div class="picture" ref="stage" :class="[displayMode === 'solid' ? 'mask-solid' : 'mask-outline', { comparing, sample, drawing, scrolls, unmeasured: !ready }]"
           :style="{ width: pixels.width + 'px', height: pixels.height + 'px' }">
           <img :src="source" alt="待处理的截图" draggable="false" />
           <template v-if="!comparing">
