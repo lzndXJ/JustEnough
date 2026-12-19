@@ -17,6 +17,8 @@ export const basicRules: RuleEngine = {
   suggest({ purpose, fields, edits }) {
     const tips: Suggestion[] = []
     for (const field of fields) {
+      // 来源于手动遮挡框的局部 OCR 提取字段已处于遮挡态，不重复弹出原图遮挡建议。
+      if (field.sourceMaskId && edits.mode === 'original') continue
       if (edits.rejectedSuggestionIds.includes(field.id)) continue
       const advice = getPurposeAdvice(purpose, field.kind)
       if (advice === 'custom') continue

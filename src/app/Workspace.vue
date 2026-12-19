@@ -30,6 +30,17 @@ const purposes = [
 const session = createSession(props.image, props.initialPurpose ?? 'public_post', {
   rules: basicRules, renderAndVerify,
   recognizer: props.sample ? sampleRecognizer(props.image.file) : localRecognizer,
+  regionRecognizer: localRecognizer,
+  onAsyncUpdate({ invalidated }) {
+    if (closed) return
+    if (invalidated && (preview.value || busy.value)) {
+      generation++
+      back()
+      if (busy.value) finishRendering()
+      message.value = '遮挡区识别结果已更新，请核对后重新预览。'
+    }
+    state.value = session.editorProps()
+  },
 })
 const state = shallowRef(session.editorProps())
 let saved = state.value.edits

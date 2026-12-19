@@ -43,7 +43,11 @@ export interface Field {
   readonly occurrences: readonly {
     readonly id: string
     readonly rect: Rect | null
+    /** 该次出现关联的手动遮挡来源框标识（仅排除自身来源框，其余重叠框仍须拦截）。 */
+    readonly sourceMaskId?: string
   }[]
+  /** 由手动遮挡框局部 OCR 提取并用于建立信息卡的来源框标识。 */
+  readonly sourceMaskId?: string
 }
 
 export type Visibility = 'hidden' | 'full' | 'last_two' | 'last_four' | 'city' | 'district'
