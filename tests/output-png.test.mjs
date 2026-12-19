@@ -39,28 +39,30 @@ test('移除 Firefox 私有块和 WebKit 色彩块，保留连续 IDAT 原字节
   }
 })
 
-test('只剥离 WebKit 生成的 sRGB 和尺寸记录，最终文件仍拒绝任何 EXIF', async () => {
-  const srgb = chunk('sRGB', [0])
-  const record = Buffer.from(
-    '4d4d002a00000008000187690004000000010000001a000000000003' +
-    'a00100030000000100010000a00200040000000100000001a0030004000000010000000100000000', 'hex')
-  const exif = chunk('eXIf', record)
-  const raw = png(header, srgb, exif, data, end)
+test('macOS WebKit 画布的尺寸和 sRGB 元数据只在规范化时识别，交付前完全移除', async () => {
+  // 1 × 1 虚构画布，主目录只指向 Exif 子目录，子目录只含色域、宽、高。
+  const metadata = Buffer.from(
+    '4d4d002a00000008000187690004000000010000001a00000000' +
+    '0003a00100030000000100010000a00200040000000100000001a0030004000000010000000100000000', 'hex')
+  const exif = chunk('eXIf', metadata)
+  const rgb = chunk('sRGB', [0])
+  const raw = png(header, rgb, exif, data, end)
   assert.throws(() => checkPng(raw, 1, 1), /INVALID_PNG/)
-  const final = await normalizeCanvasPng(file(raw), 1, 1)
-  assert.deepEqual(await final.arrayBuffer(), png(header, srgb, data, end))
-  const damaged = Buffer.from(exif)
-  damaged[8] ^= 1
+  const clean = await normalizeCanvasPng(file(raw), 1, 1)
+  assert.deepEqual(await clean.arrayBuffer(), png(header, rgb, data, end))
+
+  const broken = Buffer.from(exif)
+  broken[9] ^= 1
   for (const invalid of [
-    png(header, srgb, damaged, data, end), png(header, srgb, exif, exif, data, end),
-    png(header, srgb, data, exif, end), png(header, srgb, chunk('eXIf', Buffer.concat([record, Buffer.of(0)])), data, end),
+    png(header, rgb, broken, data, end), png(header, rgb, exif, exif, data, end),
+    png(header, rgb, data, exif, end), png(header, rgb, chunk('eXIf', metadata.subarray(0, 64)), data, end),
   ]) await assert.rejects(normalizeCanvasPng(file(invalid), 1, 1), /INVALID_PNG/)
-  // 保持 CRC 正确，逐字节改变目录、标签、尺寸或末尾指针，均须拒绝。
-  for (let i = 0; i < record.length; i++) {
-    const modified = Buffer.from(record)
-    modified[i] ^= 1
-    const bytes = png(header, srgb, chunk('eXIf', modified), data, end)
-    await assert.rejects(normalizeCanvasPng(file(bytes), 1, 1), /INVALID_PNG/)
+  // 逐字节篡改后重算 CRC，目录、标签、长度、色域或尺寸有任何差异都不得放行。
+  for (let i = 0; i < metadata.length; i++) {
+    const altered = Buffer.from(metadata)
+    altered[i] ^= 1
+    const invalid = png(header, rgb, chunk('eXIf', altered), data, end)
+    await assert.rejects(normalizeCanvasPng(file(invalid), 1, 1), /INVALID_PNG/)
   }
 })
 

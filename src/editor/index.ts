@@ -29,3 +29,4 @@ export type EditorEmits = {
 
 export { acceptSuggestions, manualReviewNotice } from './fields.ts'
 export { fieldRows } from './fieldState.ts'
+export { editsEqual } from './history.ts'

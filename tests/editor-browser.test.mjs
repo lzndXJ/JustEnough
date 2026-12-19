@@ -275,6 +275,7 @@ describe('浏览器编辑器交互回归', {
     await allow.click()
     assert.equal(await address.locator('.card-row-value').innerText(), '测试市示例路88号')
     await page.getByAltText('即将交付的处理副本').waitFor()
+    assert.match(await page.locator('#preview-guidance').innerText(), /地址中的电话/)
   })
 
   test('原图模式隐藏部分脱敏选项，且对缺坐标字段拦截自动隐藏并支持清除无效选择后手动框预览', async t => {
@@ -454,6 +455,7 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await cardHeadBadge.innerText(), '展示 1 / 4 项')
 
     await button('原图遮挡').click()
+    await button('确认返回').click()
 
     // 跨模式撤销历史已清空，撤销按钮不可用，按 Ctrl+Z 也不能恢复信息卡里的公开许可
     assert.equal(await button('撤销').isDisabled(), true)
