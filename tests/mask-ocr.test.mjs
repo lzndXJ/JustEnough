@@ -460,3 +460,42 @@ test('重试整图识别时重新匹配已去重的局部字段，整图漏识�
   }
   session.close()
 })
+
+test('局部商品名称在位置重叠时拦截隐藏金额，且不拦截其他位置的局部普通或商品全文', async () => {
+  const prices = extractFields([[word('实付¥649.00', 100, 120)]], source)
+  const session = regionSession(async () => prices, () => [word('商品名称：示例耳机 649.00', 4, 4, 170)])
+  await session.recognize()
+  await setMasks(session, [area])
+  session.update(changeMode(session.editorProps(), 'card'))
+  session.update(setFieldVisibility(session.editorProps(), prices[0].id, 'hidden'))
+  const product = session.editorProps().fields.find(field => field.kind === 'product')
+  assert.ok(product)
+  session.update(setFieldVisibility(session.editorProps(), product.id, 'full'))
+  const { fields, edits } = session.editorProps()
+  assert.equal(reviewCardFields(fields, edits).get(product.id).issue, 'PROTECTED_VALUE')
+  await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  // 人工修正为不含价格标签的同值数字时，只要仍与价格位置重叠也必须拦截
+  session.update(correctField(session.editorProps(), product.id, '示例耳机 649.00'))
+  session.update(setFieldVisibility(session.editorProps(), product.id, 'full'))
+  await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  session.close()
+})
+
+test('局部商品名称与价格位置分离时允许保留同值的商品型号数字', async () => {
+  const prices = extractFields([[word('实付¥649.00', 100, 120)]], source)
+  const separateArea = { ...area, y: 300 }
+  const session = regionSession(async () => prices, () => [word('商品名称：示例耳机 649.00', 4, 4, 170)])
+  await session.recognize()
+  await setMasks(session, [separateArea])
+  session.update(changeMode(session.editorProps(), 'card'))
+  session.update(setFieldVisibility(session.editorProps(), prices[0].id, 'hidden'))
+  const product = session.editorProps().fields.find(field => field.kind === 'product')
+  assert.ok(product)
+  session.update(setFieldVisibility(session.editorProps(), product.id, 'full'))
+  const preview = await session.preview()
+  assert.ok(preview.file.size > 0)
+  assert.deepEqual(basicRules.resolve(session.editorProps()).rows, [
+    { label: '商品名称', text: '示例耳机649.00', corrected: false },
+  ])
+  session.close()
+})

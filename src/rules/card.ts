@@ -167,7 +167,9 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
       field, normalized: comparable(text), compact: compact(text),
       // 局部展示由规则生成，区间端点、号码尾号等不代表原始金额。
       amounts: choice?.visibility === 'full' ? amountsIn(text, field.kind) : undefined,
-      localAmounts: field.kind === 'other' && field.sourceMaskId ? amountsIn(text, field.kind, true) : undefined,
+      localAmounts: field.sourceMaskId && field.kind !== 'price' && choice?.visibility === 'full'
+        ? amountsIn(text, field.kind, true)
+        : undefined,
     })
   }
 
