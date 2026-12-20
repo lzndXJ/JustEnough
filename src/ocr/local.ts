@@ -195,11 +195,31 @@ export const tesseractRecognizer: Recognizer = {
   },
 }
 
+/** 判断是否为移动端或低内存设备，优先分流至体积更小的本地 Tesseract.js。 */
+function preferTesseract(): boolean {
+  const nav = globalThis.navigator as (Navigator & {
+    readonly userAgentData?: { readonly mobile?: boolean }
+    readonly deviceMemory?: number
+  }) | undefined
+  if (!nav) return false
+  if (nav.userAgentData?.mobile === true) return true
+  const ua = nav.userAgent || ''
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true
+  // iPadOS Safari 默认上报桌面端 UA，需结合多点触控点数识别。
+  if (/Macintosh/i.test(ua) && nav.maxTouchPoints > 1) return true
+  if (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4) return true
+  return false
+}
+
 export const localRecognizer: Recognizer = {
   async recognize(image, signal) {
     signal.throwIfAborted()
     // 当前 Paddle SDK 的 OpenCV 绑定依赖动态代码生成，MV3 扩展内直接用本地 Tesseract。
     if (import.meta.env?.MODE === 'extension' || isExtensionProtocol(globalThis.location?.protocol)) {
+      return tesseractRecognizer.recognize(image, signal)
+    }
+    // 移动端或低内存设备跳过约 64.5 MB 的 PaddleOCR，直接调用内置 Tesseract.js（约 8.2 MB）。
+    if (preferTesseract()) {
       return tesseractRecognizer.recognize(image, signal)
     }
     // 两个整图引擎共用一次超时预算，回退不重新计时。
