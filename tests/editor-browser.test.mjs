@@ -211,8 +211,47 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await mask.count(), 1, '输入框内按快捷键不得误撤销画布遮挡框')
   })
 
+  // 固定设备特征，避免执行测试的电脑内存影响 OCR 引擎选择。
+  async function setOcrDevice(page, profile = {}) {
+    await page.evaluate(profile => {
+      const device = { userAgent: 'Desktop', deviceMemory: 8, maxTouchPoints: 0, userAgentData: undefined, ...profile }
+      for (const [key, value] of Object.entries(device)) {
+        Object.defineProperty(navigator, key, { value, configurable: true })
+      }
+    }, profile)
+  }
+
+  test('手机、桌面模式 iPad 和低内存设备直接使用 Tesseract，不请求 Paddle 模型', async t => {
+    const page = await openPage(t, false)
+    const probes = []
+    await page.route('**/ocr-runtime/*.tar', route => {
+      probes.push(route.request().url())
+      return route.fulfill({ status: 404 })
+    })
+    for (const profile of [
+      { userAgentData: { mobile: true } },
+      { userAgent: 'Mozilla/5.0 (iPhone)' },
+      { userAgent: 'Mozilla/5.0 (Linux; Android 14)', userAgentData: { mobile: false } },
+      { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 5 },
+      { deviceMemory: 4 },
+    ]) {
+      await setOcrDevice(page, profile)
+      const calls = await page.evaluate(async () => {
+        const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
+        let calls = 0
+        tesseractRecognizer.recognize = async () => { calls++; return [] }
+        const image = { width: 10, height: 10, file: new File([], 'test.png') }
+        await localRecognizer.recognize(image, new AbortController().signal)
+        return calls
+      })
+      assert.equal(calls, 1, JSON.stringify(profile))
+      assert.deepEqual(probes, [], JSON.stringify(profile))
+    }
+  })
+
   test('模型缺失时回退，超时直接退出，识别取消时释放迟到的位图', async t => {
     const page = await openPage(t, false)
+    await setOcrDevice(page)
     await page.route('**/ocr-runtime/*.tar', route => route.fulfill({ status: 404 }))
     const result = await page.evaluate(async () => {
       const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
@@ -245,6 +284,7 @@ describe('浏览器编辑器交互回归', {
 
   test('Paddle 贴边框可重试，退化框被过滤，尺寸不符不启动备用引擎', async t => {
     const page = await openPage(t, false)
+    await setOcrDevice(page)
     await page.route('**/ocr-runtime/*.tar', route => route.fulfill({
       status: 200, contentType: 'application/octet-stream', headers: { 'Content-Length': '5' },
     }))

@@ -24,6 +24,13 @@ watchEffect(() => {
 
 <template>
   <a href="#content" class="skip">跳到主要内容</a>
+  <div class="brand-backdrop" aria-hidden="true">
+    <div class="brand-wm-stack">
+      <span class="brand-wm-echo is-upper">JustEnough</span>
+      <span class="brand-wm-echo is-main">JustEnough</span>
+      <span class="brand-wm-echo is-lower">JustEnough</span>
+    </div>
+  </div>
   <header class="site-head">
     <div class="container header-inner">
       <span class="brand">JustEnough</span>

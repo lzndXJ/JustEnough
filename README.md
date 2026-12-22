@@ -56,9 +56,11 @@ npm run dev
 
 运行 `npm run dev` 后，打开[浏览器自测](http://127.0.0.1:5173/tests/ocr-browser.html)。程序绘制虚构订单，调用真实识别器，核对两处号码的遮挡像素、预览与确认文件的一致性、卡片仅保留后四位，以及修正号码后旧许可是否失效。该页仅用于开发。字体和图像质量会影响结果。
 
-首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后通过临时文件原子写入已忽略的 `public/ocr-runtime/`。安装脚本会移除校验失败的缓存，下载失败时提示改用 Tesseract。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和备用 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
+首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后通过临时文件原子写入已忽略的 `public/ocr-runtime/`。安装脚本会移除校验失败的缓存，下载失败时提示改用 Tesseract。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
 
-桌面网页与离线内置完整资源的 Android 安装包对外部图片优先使用 [PaddleOCR](src/ocr/paddle.ts)（移动端在线网页与低内存浏览器环境分流至本地 Tesseract.js 以免除大模型网络下载）。每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。最多选两个低分文字区域放大、增强对比度后重试。模型不可用或整图未提取出字段时，改用 Tesseract。两种整图引擎共用 45 秒时限，取消、超时或图片尺寸不符时直接停止。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
+网页版按[设备特征](src/ocr/local.ts)选择整图识别引擎。检测到移动设备（含桌面模式的 iPad）或浏览器报告的设备内存不超过 4 GiB 时，直接使用本地 Tesseract.js，跳过 PaddleOCR 模型下载。其他网页设备和内置离线模型的 Android 应用优先使用 [PaddleOCR](src/ocr/paddle.ts)，模型不可用或整图未提取出字段时回退到 Tesseract.js。整图识别总时限为 45 秒，取消、超时或图片尺寸不符时直接停止。
+
+每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。PaddleOCR 最多选两个低分文字区域放大、增强对比度后重试。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
 
 本地开发与预览服务设置了跨源隔离响应头，支持的浏览器最多使用三个 WASM 线程。部署静态站点时，可为同源应用配置 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。宿主不支持隔离时自动使用单线程，识别可能较慢。
 
@@ -170,7 +172,7 @@ project/
 3. 点击「下载示例订单」，在网站上传框中选择这张图片。检查遮挡结果，点「确认并填入网页」将 PNG 副本填回上传框。网站可能立即上传收到的文件，请使用虚构图片。多图逐张处理，取消或失败时清空本次选择。
 4. 本机回环地址（如 `127.0.0.1`、`localhost` 和 `[::1]`）始终跳过拦截。自动化测试用 `node --test tests/extension.test.mjs` 在浏览器内模拟上传框，无需访问真实购物网站。
 
-当前 PaddleOCR 依赖的 OpenCV 绑定需要动态生成代码。为保留 Manifest V3 的脚本限制，扩展只打包本地 Tesseract 及中英文语言包，整图和局部识别均使用该引擎。网页版仍优先使用 PaddleOCR，两者的识别结果可能不同。确认回填前请逐项核对。
+当前 PaddleOCR 依赖的 OpenCV 绑定需要动态生成代码。为保留 Manifest V3 的脚本限制，扩展只打包本地 Tesseract 及中英文语言包，整图和局部识别均使用该引擎。网页版在部分设备上优先使用 PaddleOCR，识别结果可能与扩展不同。确认回填前请逐项核对。
 
 [扩展编辑器](extension/editor/ExtensionEditor.vue) 通过 [createJustEnough](src/host/index.ts) 管理一次编辑。宿主只接收状态为 `confirmed` 的非空副本，拒绝原图对象。取消和错误均无文件。并发打开返回 `BUSY`，无效图片返回 `INVALID_IMAGE`，其他终止性错误返回 `PROCESSING_FAILED`。
 
