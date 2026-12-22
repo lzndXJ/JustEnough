@@ -608,8 +608,10 @@ describe('Edge 扩展真实加载端到端上传拦截回归', {
     assert.equal(lengthDuringBusy, 0)
 
     // 3. 取消 A.png 处理后，断言上传框内仍严格为空，且宿主未收到任何原图
-    const closed = editorWindow.waitForEvent('close', { timeout: 10_000 }).catch(() => undefined)
-    await editorWindow.getByRole('button', { name: '取消上传' }).click()
+    const closed = editorWindow.waitForEvent('close', { timeout: 10_000 })
+    await editorWindow.getByRole('button', { name: '取消上传' }).click().catch(error => {
+      if (!editorWindow.isClosed()) throw error
+    })
     await closed
     await page.waitForTimeout(250)
 

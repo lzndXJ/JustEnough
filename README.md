@@ -1,10 +1,10 @@
 # JustEnough
 
-网页版用于处理截图并下载 PNG 副本。Edge 扩展在网页选图上传时打开同一个编辑器，确认后将处理过的副本填回上传框。
+网页版用于处理截图并下载 PNG 副本。Edge 扩展在网页选图上传时打开同一个编辑器，确认后将处理过的副本填回上传框。Android 端将同一套页面与离线 OCR 资源打包进安装包，支持从系统相册分享导入或应用内选图，确认后可将副本保存到相册或直接分享给接收应用。
 
-网页版可以使用示例订单，或读取一张本地 JPEG/PNG 图片。可按分享用途自动勾选、画框、移动和调整大小，按住对比原图，最后预览并确认交付 PNG。图片在浏览器内处理，无需后端、账号或密钥。
+网页版可以使用示例订单，或读取一张本地 JPEG/PNG 图片。可按分享用途自动勾选、画框、移动和调整大小，按住对比原图，最后预览并确认交付 PNG。图片在本机处理，无需后端、账号或密钥。
 
-**范围说明**　示例订单是虚构数据，使用固定字段与坐标。两个入口均对外部图运行本地 OCR，根据当前用途自动勾选可定位字段。识别中或失败时仍可手动画框。原图模式支持整项遮挡、保留和手动画框。信息卡仅绘制获准展示的文字和照片选区，可预览并确认输出。文件校验无法发现未指定的敏感区域，请在确认前检查有无遗漏。
+**范围说明**　示例订单是虚构数据，使用固定字段与坐标。三个入口均对外部图运行本地 OCR，根据当前用途自动勾选可定位字段。识别中或失败时仍可手动画框。原图模式支持整项遮挡、保留和手动画框。信息卡仅绘制获准展示的文字和照片选区，可预览并确认输出。文件校验无法发现未指定的敏感区域，请在确认前检查有无遗漏。
 
 ## 本地启动
 
@@ -58,7 +58,7 @@ npm run dev
 
 首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后通过临时文件原子写入已忽略的 `public/ocr-runtime/`。安装脚本会移除校验失败的缓存，下载失败时提示改用 Tesseract。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
 
-网页版按[设备特征](src/ocr/local.ts)选择整图识别引擎。检测到移动设备（含桌面模式的 iPad）或浏览器报告的设备内存不超过 4 GiB 时，直接使用本地 Tesseract.js，跳过 PaddleOCR 模型下载。其他设备优先使用 [PaddleOCR](src/ocr/paddle.ts)，模型不可用或整图未提取出字段时回退到 Tesseract.js。整图识别总时限为 45 秒，取消、超时或图片尺寸不符时直接停止。
+网页版按[设备特征](src/ocr/local.ts)选择整图识别引擎。检测到移动设备（含桌面模式的 iPad）或浏览器报告的设备内存不超过 4 GiB 时，直接使用本地 Tesseract.js，跳过 PaddleOCR 模型下载。其他网页设备和内置离线模型的 Android 应用优先使用 [PaddleOCR](src/ocr/paddle.ts)，模型不可用或整图未提取出字段时回退到 Tesseract.js。整图识别总时限为 45 秒，取消、超时或图片尺寸不符时直接停止。
 
 每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。PaddleOCR 最多选两个低分文字区域放大、增强对比度后重试。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
 
@@ -131,7 +131,9 @@ project/
 │  ├─ rules/       C  把用途、字段与明确选择转换成允许输出的内容
 │  └─ output/      D  文件生成、校验和交付
 ├─ tests/             公共接口示例和跨模块测试
+├─ android/           Android 原生 WebView 工程、系统相册导入与保存/分享出口
 ├─ extension/         Edge 扩展、工具栏菜单和编辑弹窗
+├─ scripts/           Edge 扩展打包与 Android 离线资源同步脚本
 ├─ public/            本地静态资源
 ├─ AGENTS.md          AI 协作与提交前检查
 ├─ vite.config.ts     Vue 构建和本地开发配置
@@ -140,7 +142,7 @@ project/
 └─ tsconfig.json      TypeScript 严格检查配置
 ```
 
-[公共类型](src/contracts/index.ts) 只描述数据。[网页入口](src/main.ts) 加载截图处理页。网页版与 [Edge 扩展](extension/editor/ExtensionEditor.vue) 复用 [Workspace](src/app/Workspace.vue) 和预览弹窗，[app](src/app/index.ts) 中的 `createSession` 接入 B、C、D。当前开发入口包括 [Editor.vue](src/editor/Editor.vue)、[本地识别](src/ocr/local.ts)、[示例识别](src/ocr/demo.ts)、[用途规则](src/rules/basic.ts) 和 [PNG 生成](src/output/png.ts)。`tests/fixtures.ts` 中的文件仅用于接口测试，与网页示例分离。
+[公共类型](src/contracts/index.ts) 只描述数据。[网页入口](src/main.ts) 加载截图处理页。网页版、[Edge 扩展](extension/editor/ExtensionEditor.vue) 与 [Android 容器](android/app/src/main/java/com/justenough/gallery/MainActivity.kt) 复用 [Workspace](src/app/Workspace.vue) 和预览弹窗（Android 通过 [android.ts](src/app/android.ts) 接入分块桥接与 [AndroidActions.vue](src/app/ui/AndroidActions.vue) 双出口操作），[app](src/app/index.ts) 中的 `createSession` 接入 B、C、D。当前开发入口包括 [Editor.vue](src/editor/Editor.vue)、[本地识别](src/ocr/local.ts)、[示例识别](src/ocr/demo.ts)、[用途规则](src/rules/basic.ts) 和 [PNG 生成](src/output/png.ts)。`tests/fixtures.ts` 中的文件仅用于接口测试，与网页示例分离。
 
 ## 接口怎么接
 
@@ -173,6 +175,17 @@ project/
 当前 PaddleOCR 依赖的 OpenCV 绑定需要动态生成代码。为保留 Manifest V3 的脚本限制，扩展只打包本地 Tesseract 及中英文语言包，整图和局部识别均使用该引擎。网页版在部分设备上优先使用 PaddleOCR，识别结果可能与扩展不同。确认回填前请逐项核对。
 
 [扩展编辑器](extension/editor/ExtensionEditor.vue) 通过 [createJustEnough](src/host/index.ts) 管理一次编辑。宿主只接收状态为 `confirmed` 的非空副本，拒绝原图对象。取消和错误均无文件。并发打开返回 `BUSY`，无效图片返回 `INVALID_IMAGE`，其他终止性错误返回 `PROCESSING_FAILED`。
+
+## 在 Android 系统相册使用本地遮挡
+
+1. 在仓库根目录执行 `npm run prepare:android`，依次校验/准备 PaddleOCR 模型、构建 `dist/` 并运行 [prepare-android.mjs](scripts/prepare-android.mjs)，将页面及两套离线 OCR 资源同步至 `android/app/build/generated/justEnough/web/`（`.traineddata.gz` 映射为不压缩 `.bin`，防止 APK 打包工具自动解压）。
+2. 在已配置 JDK 17 与 Android SDK（`compileSdk 35`、`minSdk 29`）的环境中运行 `npm run build:android`。该命令使用项目自带的 Gradle Wrapper，无需全局安装 Gradle。也可以用 Android Studio 打开 `android/` 执行 `:app:assembleDebug`。`preBuild` 会自动调用 `prepare:android`。装好后无需连接电脑或开启本地服务器，可全程断网使用。
+3. **发给朋友（二次系统分享）**：在手机系统相册打开截图点「分享」，选择「JustEnough · 本地遮挡」（`ACTION_SEND`，支持单张 JPEG 或 PNG，沿用 15 MB、长边 12,000 像素、总计 1,200 万像素预算；也可直接打开应用点「从相册选择图片」调起系统 `PickVisualMedia` 选图器）。选择分享用途、核对遮挡并预览后，点「确认并分享」。原生只读 [CopyProvider](android/app/src/main/java/com/justenough/gallery/CopyProvider.kt) 在内存中向接收应用授予该确认副本的临时读取权限并拉起系统分享菜单（自动排除 JustEnough 自身），不传递原图地址，也不自动向相册写入文件。
+4. **发给客服（保存副本后选图）**：若系统分享菜单没有目标客服会话，可在预览核对后点「保存副本」。[Gallery.kt](android/app/src/main/java/com/justenough/gallery/Gallery.kt) 通过 `MediaStore`（`IS_PENDING = 1`）写入系统相册 `Pictures/JustEnough/`，随后重新打开输入流逐字节回读并核对文件长度与 `Preview.sha256` 一致后才发布为可见图片；中途取消或校验失败会立即删除未发布记录，不产生半张图片、不覆盖原图。
+
+[MainActivity.kt](android/app/src/main/java/com/justenough/gallery/MainActivity.kt) 使用 `WebViewAssetLoader` 将内置页面与离线资源统一映射到 `https://appassets.androidplatform.net`，关闭明文流量、本地文件与外部 `content://` 直接加载，仅向该顶层来源开放 `JustEnoughAndroid` 消息通道。[GalleryBridge.kt](android/app/src/main/java/com/justenough/gallery/GalleryBridge.kt) 与 [android.ts](src/app/android.ts) 采用带任务编号和偏移回执的 256 KiB 二进制分块协议（[PngTransfer.java](android/app/src/main/java/com/justenough/gallery/PngTransfer.java) 复用原始分块帧校验 PNG 签名与 SHA-256），避免整张长图 Base64 膨胀；换图、返回取消或拒绝替换时丢弃旧任务并保留已有编辑。Android 离线包优先调用随包内置的 PaddleOCR，符合回退条件时自动改用 Tesseract.js。
+
+无需真机即可执行 `node --test tests/android-bridge.test.mjs tests/android-browser.test.mjs` 验证双向分块协议、Java `PngTransfer` 摘要与随机读取回读，以及手机视口下离线资源的真实导入、重复金额联动遮挡、保存与二次分享流程。
 
 ## 首次联调与合并
 

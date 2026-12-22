@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, ArrowRight, CircleAlert, ImagePlus, LoaderCircle, Pencil, Plus, ReceiptText, RotateCcw, Trash2, X } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, CircleAlert, ImagePlus, LoaderCircle, Pencil, Plus, ReceiptText, RotateCcw, Share2, ShieldCheck, Trash2, X } from '@lucide/vue'
 import type { CustomPurposeTemplate, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
 import { readImage } from './index.ts'
+import { androidPort, connectAndroid, type AndroidBridge } from './android.ts'
 import {
   BUILTIN_PURPOSES, describeCustomTemplate, usePurposeTemplates,
 } from './purposeTemplates.ts'
@@ -29,6 +30,10 @@ const showLoading = ref(false)
 let loadingTimer: number | undefined
 const rendering = ref(false)
 const error = ref('')
+const port = androidPort()
+const android = shallowRef<AndroidBridge>()
+const importing = ref(false)
+const delivering = ref(false)
 let disposed = false
 
 const previewUrl = ref('')
@@ -138,7 +143,7 @@ function decide(confirmed: boolean) {
 }
 
 async function load(file?: File) {
-  if (loading.value || rendering.value || pending.value || pendingReset.value) return
+  if (loading.value || rendering.value || importing.value || delivering.value || pending.value || pendingReset.value) return
   const opener = document.activeElement
   loading.value = true
   loadingTimer = window.setTimeout(() => { showLoading.value = true }, 180)
@@ -176,10 +181,30 @@ function warnBeforeLeaving(event: BeforeUnloadEvent) {
   }
 }
 
+function androidBack() {
+  const dialog = document.activeElement?.closest('dialog[open]')
+    ?? [...document.querySelectorAll('dialog[open]')].at(-1)
+  if (dialog instanceof HTMLDialogElement) {
+    if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close()
+  } else if (loading.value || rendering.value || delivering.value) {
+    return true
+  } else if (stage.value === 'pick') return false
+  else requestResetToPicker()
+  return true
+}
+
 onMounted(() => {
+  if (port) android.value = connectAndroid(port, {
+    canImport: () => !loading.value && !rendering.value && !delivering.value && !document.querySelector('dialog[open]'),
+    importing: active => { importing.value = active },
+    load: file => { void load(file) },
+    error: notice => { error.value = notice },
+    back: androidBack,
+  })
   window.addEventListener('beforeunload', warnBeforeLeaving)
 })
 onBeforeUnmount(() => {
+  android.value?.close()
   window.removeEventListener('beforeunload', warnBeforeLeaving)
   window.clearTimeout(loadingTimer)
   disposed = true
@@ -187,7 +212,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="home" aria-label="截图处理">
+  <div v-if="importing || delivering" class="android-progress" role="status">
+    <LoaderCircle class="spin" />{{ importing ? '正在读取相册图片…' : '正在核对并交付副本…' }}
+  </div>
+  <section class="home" aria-label="截图处理" :inert="importing || delivering">
     <div v-if="stage === 'edit' && current" class="file-bar">
       <div class="file-info">
         <h1 :title="[current.source.file.name, current.source.width + ' × ' + current.source.height + ' px', fileSize(current.source.file)].join(' · ')">
@@ -225,15 +253,20 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="stage === 'pick'" class="picker-stage">
-      <div class="picker-card">
-        <div class="picker-icon" aria-hidden="true"><ImagePlus /></div>
-        <h1>拖入或粘贴截图</h1>
+      <div class="picker-card" :class="{ 'gallery-picker': port }">
+        <div class="picker-icon" aria-hidden="true"><ShieldCheck v-if="port" /><ImagePlus v-else /></div>
+        <h1>{{ port ? '相册隐私遮挡' : '拖入或粘贴截图' }}</h1>
+        <p v-if="port" class="muted">在本机遮挡敏感信息，原图保持不变。</p>
         <div class="picker-actions">
-          <ImagePicker primary label="选择本地图片" :loading="showLoading" :disabled="loading"
+          <ImagePicker primary :label="port ? '从相册选择图片' : '选择本地图片'" :loading="showLoading" :disabled="loading"
             @select="load" @error="error = $event" />
           <button type="button" class="btn secondary sample-entry" :disabled="loading" @click="load()">
             <LoaderCircle v-if="showLoading" class="spin" /><ReceiptText v-else />使用示例订单
           </button>
+        </div>
+        <div v-if="port" class="gallery-tip">
+          <Share2 aria-hidden="true" />
+          <p>也可以在系统相册点「分享」，选择 JustEnough。核对遮挡后，再分享或保存副本。</p>
         </div>
       </div>
     </div>
@@ -285,6 +318,7 @@ onBeforeUnmount(() => {
 
     <div v-else-if="stage === 'edit' && current" :inert="loading">
       <Workspace :key="version" :image="current.source" :sample="current.sample"
+        :android="android" @delivering="delivering = $event"
         :initial-purpose="selectedPurpose" :initial-custom-template="selectedCustomTemplate"
         @change="dirty = $event" @rendering="rendering = $event" @purpose-change="onWorkspacePurposeChange" />
     </div>
@@ -301,7 +335,7 @@ onBeforeUnmount(() => {
       <button type="button" class="icon" aria-label="取消换图" @click="decide(false)"><X /></button>
     </div>
     <p id="replace-description">
-      <template v-if="pendingReset">当前修改还没有下载，返回选图后会清空当前图片的遮挡和编辑记录。</template>
+      <template v-if="pendingReset">当前修改还没有{{ port ? '保存' : '下载' }}，返回选图后会清空当前图片的遮挡和编辑记录。</template>
       <template v-else>更换为「{{ pending?.source.file.name }}」后，当前图片的遮挡和编辑记录将被清空。</template>
     </p>
     <div class="dialog-actions">
@@ -312,3 +346,30 @@ onBeforeUnmount(() => {
     </div>
   </dialog>
 </template>
+
+<style scoped>
+.gallery-picker { border-style: solid; gap: 10px; padding: 32px 20px 20px; }
+.gallery-picker .picker-actions { display: grid; width: min(100%, 320px); gap: 8px; }
+.gallery-tip {
+  display: flex;
+  gap: 12px;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 10px;
+  color: var(--body);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+}
+.gallery-tip svg { margin-top: 3px; }
+.android-progress {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--page);
+}
+</style>

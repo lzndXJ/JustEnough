@@ -9,6 +9,7 @@ const headers = {
 
 export default defineConfig({
   plugins: [vue()],
+  build: { target: 'chrome90' },
   server: { host: '127.0.0.1', headers },
   preview: { host: '127.0.0.1', headers },
 })
