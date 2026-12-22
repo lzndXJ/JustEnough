@@ -179,7 +179,7 @@ project/
 ## 在 Android 系统相册使用本地遮挡
 
 1. 在仓库根目录执行 `npm run prepare:android`，依次校验/准备 PaddleOCR 模型、构建 `dist/` 并运行 [prepare-android.mjs](scripts/prepare-android.mjs)，将页面及两套离线 OCR 资源同步至 `android/app/build/generated/justEnough/web/`（`.traineddata.gz` 映射为不压缩 `.bin`，防止 APK 打包工具自动解压）。
-2. 在已配置 JDK 17 与 Android SDK（`compileSdk 35`、`minSdk 29`）的环境中运行 `npm run build:android`（或用 Android Studio 打开 `android/` 执行 `:app:assembleDebug`；Gradle `preBuild` 也会自动调用 `prepare:android`）。装好后无需连接电脑或开启本地服务器，可全程断网使用。
+2. 在已配置 JDK 17 与 Android SDK（`compileSdk 35`、`minSdk 29`）的环境中运行 `npm run build:android`。该命令使用项目自带的 Gradle Wrapper，无需全局安装 Gradle。也可以用 Android Studio 打开 `android/` 执行 `:app:assembleDebug`。`preBuild` 会自动调用 `prepare:android`。装好后无需连接电脑或开启本地服务器，可全程断网使用。
 3. **发给朋友（二次系统分享）**：在手机系统相册打开截图点「分享」，选择「JustEnough · 本地遮挡」（`ACTION_SEND`，支持单张 JPEG 或 PNG，沿用 15 MB、长边 12,000 像素、总计 1,200 万像素预算；也可直接打开应用点「从相册选择图片」调起系统 `PickVisualMedia` 选图器）。选择分享用途、核对遮挡并预览后，点「确认并分享」。原生只读 [CopyProvider](android/app/src/main/java/com/justenough/gallery/CopyProvider.kt) 在内存中向接收应用授予该确认副本的临时读取权限并拉起系统分享菜单（自动排除 JustEnough 自身），不传递原图地址，也不自动向相册写入文件。
 4. **发给客服（保存副本后选图）**：若系统分享菜单没有目标客服会话，可在预览核对后点「保存副本」。[Gallery.kt](android/app/src/main/java/com/justenough/gallery/Gallery.kt) 通过 `MediaStore`（`IS_PENDING = 1`）写入系统相册 `Pictures/JustEnough/`，随后重新打开输入流逐字节回读并核对文件长度与 `Preview.sha256` 一致后才发布为可见图片；中途取消或校验失败会立即删除未发布记录，不产生半张图片、不覆盖原图。
 

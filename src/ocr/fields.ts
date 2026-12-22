@@ -359,13 +359,16 @@ function addressPrefix(next: Line) {
   return { text: text.replace(/[,;、|]+$/, ''), words: spans.map(s => s.word), partial }
 }
 
+// 旧版 WebView 可能缺少 randomUUID。批次只需在同一页面生命周期内唯一。
+let fallbackBatch = 0
+
 export function extractFields(
   lines: readonly (readonly OcrWord[])[],
   raster: Size,
   source: Size = raster,
 ): Field[] {
   // 重新识别时同一序号可能对应另一段内容，旧的可见范围不能按位置继承。
-  const batch = crypto.randomUUID()
+  const batch = crypto.randomUUID?.() ?? 'local-' + ++fallbackBatch
   const groups = new Map<string, Field>()
   const rows = lines.map(lineOf)
   rows.forEach((line, index) => {

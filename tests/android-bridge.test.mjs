@@ -9,6 +9,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { connectAndroid, decodeFrame, encodeFrame } from '../src/app/android.ts'
+import { extractFields } from '../src/ocr/index.ts'
 import { preferTesseract } from '../src/ocr/local.ts'
 
 const runExec = promisify(execFile)
@@ -143,6 +144,20 @@ test('旧版系统 WebView 不支持 ArrayBuffer 时自动切换 256 KiB 分块�
   assert.deepEqual(events.shift(), { type: 'commit', id: 1 })
   send({ type: 'done', id: 1 })
   await done
+})
+
+test('旧版 WebView 缺少 randomUUID 时仍能提取字段，重识别不会沿用旧批次 ID', t => {
+  const descriptor = Object.getOwnPropertyDescriptor(crypto, 'randomUUID')
+  Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true })
+  t.after(() => {
+    if (descriptor) Object.defineProperty(crypto, 'randomUUID', descriptor)
+    else delete crypto.randomUUID
+  })
+  const lines = [[{ text: '手机号码13900003742', confidence: 95, bbox: { x0: 0, y0: 0, x1: 90, y1: 20 } }]]
+  const extract = () => extractFields(lines, { width: 100, height: 30 })[0]
+  const phone = extract()
+  assert.equal(phone.kind, 'phone')
+  assert.notEqual(extract().id, phone.id)
 })
 
 test('Android 离线包来源保持优先使用 PaddleOCR，普通移动端网页分流至 Tesseract.js', () => {
