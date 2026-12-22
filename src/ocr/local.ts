@@ -195,12 +195,16 @@ export const tesseractRecognizer: Recognizer = {
   },
 }
 
-/** 判断是否为移动端或低内存设备，优先分流至体积更小的本地 Tesseract.js。 */
-function preferTesseract(): boolean {
-  const nav = globalThis.navigator as (Navigator & {
+/** 判断是否为移动端网页或低内存设备，优先分流至体积更小的本地 Tesseract.js。 */
+export function preferTesseract(
+  origin = globalThis.location?.origin,
+  nav = globalThis.navigator as (Navigator & {
     readonly userAgentData?: { readonly mobile?: boolean }
     readonly deviceMemory?: number
-  }) | undefined
+  }) | undefined,
+): boolean {
+  // Android 安装包已随 APK 离线内置 PaddleOCR 模型与运行时，按技术方案优先使用 PaddleOCR，满足回退条件时再改用 Tesseract.js。
+  if (origin === 'https://appassets.androidplatform.net') return false
   if (!nav) return false
   if (nav.userAgentData?.mobile === true) return true
   const ua = nav.userAgent || ''

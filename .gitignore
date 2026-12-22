@@ -21,3 +21,11 @@ test-results/
 
 # 启动与构建时从 npm 依赖复制的识别资源。
 /public/ocr-runtime/
+
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/**/build/
+/android/build/
+*.jks
+*.keystore

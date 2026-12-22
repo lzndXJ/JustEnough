@@ -2,7 +2,9 @@
 import { ref, watchEffect } from 'vue'
 import { CircleHelp, Moon, Sun, X } from '@lucide/vue'
 import Home from './Home.vue'
+import { androidPort } from './android.ts'
 
+const android = androidPort()
 const help = ref<HTMLDialogElement>()
 const dark = ref(false)
 
@@ -45,7 +47,7 @@ watchEffect(() => {
       <li>
         <div>
           <h3>导入图片</h3>
-          <p>选择、拖入或粘贴一张 JPEG 或 PNG。上限 15 MB、长边 12,000 像素、总计 1,200 万像素。</p>
+          <p>{{ android ? '从相册选图，或在相册分享一张 JPEG 或 PNG 给 JustEnough。' : '选择、拖入或粘贴一张 JPEG 或 PNG。' }}上限 15 MB、长边 12,000 像素、总计 1,200 万像素。</p>
         </div>
       </li>
       <li>
@@ -60,7 +62,8 @@ watchEffect(() => {
         <div>
           <h3>核对并确认副本</h3>
           <p>信息卡只展示你选定的内容。切换模式会清空撤销和重做记录，展示范围需重新选择。返回原图后，已定位字段默认全部遮挡。</p>
-          <p>按住对比可查看原图。核对预览中的遮挡范围或信息卡内容后，确认下载 PNG 副本。</p>
+          <p v-if="android">按住对比可查看原图。核对预览后，点「保存副本」存到相册的 JustEnough 文件夹，或点「确认并分享」选择接收应用。直接分享不会自动保存。</p>
+          <p v-else>按住对比可查看原图。核对预览中的遮挡范围或信息卡内容后，确认下载 PNG 副本。</p>
         </div>
       </li>
     </ol>

@@ -3,13 +3,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, Check, Download, Maximize, X, ZoomIn } from '@lucide/vue'
 import { fileSize } from './fileSize.ts'
 import type { PreviewGuidance } from '../previewGuidance.ts'
+import type { AndroidAction } from '../android.ts'
+import AndroidActions from './AndroidActions.vue'
 
 const props = defineProps<{
   file: File
-  mode: 'download' | 'attach'
+  mode: 'download' | 'attach' | 'android'
   guidance?: PreviewGuidance
 }>()
-const emit = defineEmits<{ cancel: []; confirm: []; error: []; locate: [fieldId: string] }>()
+const emit = defineEmits<{ cancel: []; confirm: [action?: AndroidAction]; error: []; locate: [fieldId: string] }>()
 const kept = computed(() => props.guidance?.retained.map(field => field.label).join('、'))
 const dialog = ref<HTMLDialogElement>()
 const stage = ref<HTMLDivElement>()
@@ -88,8 +90,10 @@ onBeforeUnmount(() => {
       <p v-if="guidance.hint && !guidance.pending.length && !guidance.review.length">{{ guidance.hint }}</p>
     </div>
     <div class="dialog-actions">
-      <button type="button" class="btn secondary" autofocus @click="emit('cancel')"><ArrowLeft />返回修改</button>
-      <button type="button" class="btn primary" :disabled="!dimensions" @click="emit('confirm')">
+      <button v-if="mode === 'android'" class="icon" aria-label="返回修改" type="button" autofocus @click="emit('cancel')"><ArrowLeft /></button>
+      <button v-else type="button" class="btn secondary" autofocus @click="emit('cancel')"><ArrowLeft />返回修改</button>
+      <AndroidActions v-if="mode === 'android'" :disabled="!dimensions" @confirm="emit('confirm', $event)" />
+      <button v-else type="button" class="btn primary" :disabled="!dimensions" @click="emit('confirm')">
         <template v-if="mode === 'attach'"><Check />确认并填入网页</template>
         <template v-else><Download />确认并下载</template>
       </button>

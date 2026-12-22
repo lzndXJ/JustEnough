@@ -14,12 +14,15 @@ import {
   BUILTIN_PURPOSES, describeCustomTemplate, purposeOptionKey, resolvePurposeOptionKey, usePurposeTemplates,
 } from './purposeTemplates.ts'
 import CopyPreview from './ui/CopyPreview.vue'
+import AndroidActions from './ui/AndroidActions.vue'
+import type { AndroidAction, AndroidBridge } from './android.ts'
 import PurposeTemplateDialog from './ui/PurposeTemplateDialog.vue'
 
 const props = defineProps<{
   image: SourceImage
   sample: boolean
   embedded?: boolean
+  android?: AndroidBridge | undefined
   initialPurpose?: Purpose
   initialCustomTemplate?: CustomPurposeTemplate | undefined
 }>()
@@ -27,6 +30,7 @@ const emit = defineEmits<{
   attach: [file: ConfirmedFile]
   change: [dirty: boolean]
   rendering: [active: boolean]
+  delivering: [active: boolean]
   purposeChange: [purpose: Purpose, customTemplate: CustomPurposeTemplate | undefined]
 }>()
 
@@ -54,6 +58,7 @@ const state = shallowRef(session.editorProps())
 let saved = state.value.edits
 const message = ref('')
 const busy = ref(false)
+let delivering = false
 const preview = shallowRef<Preview>()
 const card = computed(() => state.value.edits.mode === 'card')
 const cardNote = computed(() => cardGuidance(state.value))
@@ -320,7 +325,7 @@ function cardImageResult(event: Event) {
 }
 
 async function showPreview(keepMessage = false) {
-  if (busy.value || preview.value || photoNotice.value) return
+  if (delivering || busy.value || preview.value || photoNotice.value) return
   const request = ++generation
   let result: Preview | undefined
   if (!keepMessage) message.value = ''
@@ -359,11 +364,13 @@ async function showPreview(keepMessage = false) {
   preview.value = result
 }
 
-function confirm() {
-  if (!preview.value || (card.value && !cardReady.value)) return
+async function confirm(action?: AndroidAction) {
+  const shown = preview.value
+  if (delivering || !shown || (card.value && !cardReady.value)) return
+  if (!!props.android !== !!action) return
   let file: ConfirmedFile
   try {
-    file = session.confirm(preview.value)
+    file = session.confirm(shown)
   } catch {
     back()
     message.value = '文件已失效，请重新预览。'
@@ -372,6 +379,30 @@ function confirm() {
   preview.value = undefined
   if (props.embedded) {
     emit('attach', file)
+    return
+  }
+  if (props.android && action) {
+    const snapshot = state.value.edits
+    delivering = true
+    emit('delivering', true)
+    try {
+      await props.android.deliver(action, file, shown.sha256)
+      if (closed) return
+      if (action === 'save') {
+        message.value = '副本已保存到相册的 JustEnough 文件夹。'
+        saved = snapshot
+        emit('change', !editsEqual(state.value.edits, saved))
+      } else {
+        message.value = '已打开系统分享菜单，副本未保存到相册。'
+      }
+    } catch {
+      message.value = '副本交付失败，编辑已保留。请重新预览后再试。'
+      return
+    } finally {
+      delivering = false
+      if (!closed) emit('delivering', false)
+    }
+    if (card.value && state.value.edits === snapshot) void showPreview(true)
     return
   }
   try {
@@ -412,8 +443,9 @@ onBeforeUnmount(() => {
     <template #card-action>
       <button v-if="photoNotice" type="button" class="btn secondary action" disabled>暂不可生成</button>
       <button v-else-if="!busy && !preview" class="btn secondary action" type="button" @click="showPreview()">重新生成</button>
+      <AndroidActions v-else-if="android" :disabled="!cardReady || busy" @confirm="confirm" />
       <button v-else class="btn primary action" type="button" :disabled="!cardReady || busy"
-        aria-describedby="preview-guidance" @click="confirm">
+        aria-describedby="preview-guidance" @click="confirm()">
         <template v-if="embedded"><Check />确认并填入网页</template>
         <template v-else><Download />确认并下载</template>
       </button>
@@ -478,7 +510,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
   </Editor>
-  <CopyPreview v-if="preview && !card" :file="preview.file" :mode="embedded ? 'attach' : 'download'"
+  <CopyPreview v-if="preview && !card" :file="preview.file" :mode="embedded ? 'attach' : android ? 'android' : 'download'"
     :guidance="guidance" @locate="locate"
     @cancel="back" @confirm="confirm" @error="previewError" />
   <PurposeTemplateDialog v-if="templateDialogOpen" :editing="editingTemplate"
