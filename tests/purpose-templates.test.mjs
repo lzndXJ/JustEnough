@@ -43,14 +43,14 @@ test('自定义遮挡模板按用户勾选的字段类型生成自动遮挡建�
   )
 })
 
-test('自定义模板切到信息卡仅自动勾选未遮挡的安全字段，绝不自动勾选收件人/手机号/地址', () => {
+test('自定义模板按原图勾选类型同步脱敏项，不带入未勾选的商品', () => {
   const tpl = { id: 'tpl-minimal', name: '仅隐藏价格', hideKinds: ['price'] }
   const cardEdits = { mode: 'card', masks: [], choices: [], cardOrder: [], rejectedSuggestionIds: [] }
   const next = applyCardPurpose(
     { purpose: 'custom', customTemplate: tpl, fields: [address, phone, price, product], edits: cardEdits },
     new Set(),
   )
-  assert.deepEqual(next.choices, [{ fieldId: 'product', visibility: 'full' }])
+  assert.deepEqual(next.choices, [{ fieldId: 'price', visibility: 'price_range' }])
 })
 
 test('会话切换不同自定义模板会撤回旧公开许可、使旧预览失效并刷新遮挡建议', async () => {
@@ -76,5 +76,5 @@ test('会话切换不同自定义模板会撤回旧公开许可、使旧预览�
   // 切换到信息卡后仍按当前自定义模板过滤
   session.update(changeMode(session.editorProps(), 'card'))
   const cardNext = applyCardPurpose(session.editorProps(), new Set())
-  assert.deepEqual(cardNext.choices, [{ fieldId: 'product', visibility: 'full' }])
+  assert.deepEqual(cardNext.choices, [{ fieldId: 'price', visibility: 'price_range' }])
 })

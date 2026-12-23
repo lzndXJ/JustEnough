@@ -1,7 +1,7 @@
 import type { CardRow, EditContext, Rect, Suggestion } from '../contracts/index.ts'
 
 export { photoAllowed, samplePhoto } from './photo.ts'
-export { applyCardPurpose, basicRules, getPurposeAdvice } from './basic.ts'
+export { applyCardPurpose, basicRules, getPurposeAdvice, syncCardSelection } from './basic.ts'
 export { getFieldMasks, overlaps as rectsOverlap } from './positions.ts'
 export { checkCardText, reviewCardFields } from './card.ts'
 export { changeMode, correctField, resetForPurpose, setFieldVisibility } from './edits.ts'

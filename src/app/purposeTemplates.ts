@@ -14,19 +14,19 @@ export const BUILTIN_PURPOSES: readonly BuiltinPurposeMeta[] = [
     id: 'public_post',
     label: '公开晒单',
     note: '遮挡收件信息、订单号、金额和时间',
-    cardNote: '推荐展示商品和价格区间。',
+    cardNote: '脱敏展示收件信息、订单号、金额和时间。',
   },
   {
     id: 'recommend',
     label: '推荐朋友',
     note: '遮挡收件信息、订单号和时间',
-    cardNote: '推荐展示商品和实际金额。',
+    cardNote: '脱敏展示收件信息、订单号和时间。',
   },
   {
     id: 'customer_support',
     label: '联系客服',
     note: '只遮挡收件信息',
-    cardNote: '推荐展示商品、订单编号、金额和时间。',
+    cardNote: '脱敏展示收件信息。',
   },
   {
     id: 'custom',

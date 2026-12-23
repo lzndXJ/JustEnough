@@ -325,7 +325,11 @@ describe('浏览器编辑器交互回归', {
   test('卡片拖动与右侧排序同步，单击仍可调档，撤销及键盘调序不改变授权', async t => {
     const page = await openPage(t)
     const button = name => page.getByRole('button', { name, exact: true })
+    for (const id of ['recipient', 'phone', 'address', 'order_id', 'date', 'product']) {
+      await page.locator(`[data-field="${id}"] [role=checkbox]`).click()
+    }
     await button('信息卡').click()
+    await button('进入信息卡').click()
     const price = button('调整单价展示粒度')
     const product = button('调整商品名称展示粒度')
     await price.waitFor()
@@ -420,7 +424,9 @@ describe('浏览器编辑器交互回归', {
   test('中断首次照片框选时清空草稿，重新框选中断时还原正常松手的选区', async t => {
     const page = await openPage(t)
     const button = name => page.getByRole('button', { name, exact: true })
+    await page.getByRole('checkbox', { name: /商品名称/ }).click()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('移除照片').click()
     await button('添加照片').click()
     const area = page.locator('.crop-source')
@@ -535,7 +541,8 @@ describe('浏览器编辑器交互回归', {
     assert.deepEqual(masked, { price: true, phone: true, product: false })
     await button('返回修改').click()
     await button('信息卡').click()
-    assert.deepEqual(await page.locator('.card-row-value').allInnerTexts(), ['无线耳机', '约 500–1000 元'])
+    await button('进入信息卡').click()
+    assert.deepEqual(await page.locator('.card-row-value').allInnerTexts(), ['约 500–1000 元', '*********68'])
     await page.getByRole('radio', { name: '自己选择' }).check()
     for (const label of ['商品名称', '收货地址']) {
       const row = page.locator('[data-card-field-id]').filter({ hasText: label })
@@ -573,6 +580,8 @@ describe('浏览器编辑器交互回归', {
     await page.locator('#preview-guidance').getByText(notice).waitFor()
     await button('返回修改').click()
     await button('信息卡').click()
+    await button('进入信息卡').click()
+    await page.getByRole('checkbox', { name: '展示订单编号' }).uncheck()
     const address = page.locator('[data-card-field-id]').filter({ hasText: '收货地址' })
     const allow = address.getByRole('checkbox', { name: '展示收货地址' })
     await allow.click()
@@ -741,10 +750,11 @@ describe('浏览器编辑器交互回归', {
     await assertPhoneRegionAllBlack()
     await button('返回修改').click()
 
-    // 2. 公开晒单自动展示价格区间和商品，自己选择清空推荐。
+    // 2. 公开晒单自动同步六项，自己选择清空推荐。
     await button('信息卡').click()
+    await button('进入信息卡').click()
     const cardHeadBadge = page.locator('.info-card-head .badge')
-    assert.equal(await cardHeadBadge.innerText(), '展示 2 / 7 项')
+    assert.equal(await cardHeadBadge.innerText(), '展示 6 / 7 项')
     await page.getByRole('radio', { name: '自己选择' }).check()
     assert.equal(await cardHeadBadge.innerText(), '展示 0 / 7 项')
 

@@ -281,6 +281,7 @@ function outputTests(engine, browserPath) {
     assert.doesNotMatch(await page.locator('.field-dialog').innerText(), /信息卡|展示粒度/)
     await button('关闭编辑').click()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('编辑收货地址').click()
     await button('仅到区县').click()
     await button('编辑单价').click()
@@ -303,7 +304,9 @@ function outputTests(engine, browserPath) {
   test('直接点卡片切换粒度，照片可移除和重选，禁止覆盖隐私字段', async t => {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
+    await page.getByRole('checkbox', { name: /商品名称/ }).click()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('调整商品照片').waitFor()
     const image = page.getByAltText('即将交付的处理副本')
     const before = await imageHash(image)
@@ -340,6 +343,7 @@ function outputTests(engine, browserPath) {
     await button('信息卡').waitFor()
     await page.getByRole('radio', { name: '自己选择' }).check()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('编辑手机号码').click()
     await button('仅留后四位').click()
     const image = page.getByAltText('即将交付的处理副本')
@@ -364,6 +368,7 @@ function outputTests(engine, browserPath) {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('编辑收件人').click()
     await button('姓名脱敏').click()
     await button('编辑手机号码').click()
@@ -382,6 +387,7 @@ function outputTests(engine, browserPath) {
     const button = name => page.getByRole('button', { name, exact: true })
     await page.getByRole('radio', { name: '自己选择' }).check()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('编辑手机号码').click()
     await page.evaluate(() => {
       const encode = HTMLCanvasElement.prototype.toBlob
