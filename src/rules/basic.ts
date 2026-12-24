@@ -71,6 +71,17 @@ export function applyCardPurpose({ purpose, customTemplate, fields, edits }: Edi
   }
 }
 
+/** 原图缺少整项决定时，信息卡限制仍保护所有已知位置。 */
+export function implicitMaskIds(edits: Edits) {
+  const ids = new Set<string>()
+  if (edits.mode !== 'original' || !edits.cardLimits?.size) return ids
+  const decided = new Set(edits.choices.map(choice => choice.fieldId))
+  for (const id of edits.cardLimits.keys()) {
+    if (!decided.has(id)) ids.add(id)
+  }
+  return ids
+}
+
 export const basicRules: RuleEngine = {
   suggest({ purpose, customTemplate, fields, edits }) {
     const tips: Suggestion[] = []
@@ -107,9 +118,9 @@ export const basicRules: RuleEngine = {
     if (edits.mode !== 'original') throw new Error('UNSUPPORTED_MODE')
     const extraMasks: Rect[] = []
     // 定位不完整时编辑器无法整项勾选。没有明确保留决定时，导出仍须保护全部已知位置。
-    for (const id of edits.cardLimits?.keys() ?? []) {
+    for (const id of implicitMaskIds(edits)) {
       const field = byId.get(id)
-      if (field && !choices.has(id)) extraMasks.push(...knownFieldRects(field))
+      if (field) extraMasks.push(...knownFieldRects(field))
     }
     for (const choice of edits.choices) {
       if (choice.visibility === 'full') continue
