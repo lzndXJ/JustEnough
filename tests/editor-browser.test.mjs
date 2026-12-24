@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { hash } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { after, before, describe, test } from 'node:test'
-import { chromium } from 'playwright-core'
+import { chromium, devices } from 'playwright-core'
 import { createServer } from 'vite'
 import { cropBounds } from './photo-crop.mjs'
 
@@ -31,8 +33,8 @@ describe('浏览器编辑器交互回归', {
     await Promise.all([browser?.close(), server?.close()])
   })
 
-  async function openPage(t, enterSample = true) {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  async function openPage(t, enterSample = true, options = {}) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, ...options })
     t.after(() => page.close())
     page.setDefaultTimeout(15_000)
     await page.goto(server.resolvedUrls.local[0])
@@ -221,31 +223,218 @@ describe('浏览器编辑器交互回归', {
     }, profile)
   }
 
-  test('手机、桌面模式 iPad 和低内存设备直接使用 Tesseract，不请求 Paddle 模型', async t => {
-    const page = await openPage(t, false)
-    const probes = []
-    await page.route('**/ocr-runtime/*.tar', route => {
-      probes.push(route.request().url())
-      return route.fulfill({ status: 404 })
+  const runtime = new URL('../public/ocr-runtime/', import.meta.url)
+  const missingWorker = !existsSync(new URL('paddle-worker.js', runtime)) && '请先运行 npm run prepare:ocr'
+  const missingModels = missingWorker || !['det', 'rec'].every(type =>
+    existsSync(new URL('PP-OCRv6_small_' + type + '.tar', runtime))) && '请先运行 npm run prepare:models'
+
+  test('OCR Worker 命中 ETag 时仍保留 WebKit 所需的跨源隔离头', { skip: missingWorker }, async () => {
+    const url = new URL('ocr-runtime/paddle-worker.js', server.resolvedUrls.local[0])
+    const initial = await fetch(url, { method: 'HEAD' })
+    assert.equal(initial.status, 200)
+    const etag = initial.headers.get('etag')
+    assert.ok(etag)
+    const cached = await fetch(url, { method: 'HEAD', headers: { 'If-None-Match': etag } })
+    assert.equal(cached.status, 304)
+    assert.equal(cached.headers.get('cross-origin-embedder-policy'), 'require-corp')
+  })
+
+  // 金额分布于不同分片，按绘制位置核对输出，不从 OCR 返回的矩形反推测试坐标。
+  async function orderFile(page) {
+    const data = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 720
+      canvas.height = 3400
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.font = '32px "Microsoft YaHei", sans-serif'
+      ctx.fillStyle = '#222'
+      ctx.fillText('联系电话 13900003742', 42, 300)
+      for (const [label, y] of [['无线降噪耳机', 710], ['实付金额', 3110]]) {
+        ctx.fillStyle = '#333'
+        ctx.fillText(label, 42, y)
+        ctx.fillStyle = '#ed4308'
+        ctx.fillText('¥649.00', 670 - ctx.measureText('¥649.00').width, y)
+      }
+      return canvas.toDataURL().split(',')[1]
     })
-    for (const profile of [
-      { userAgentData: { mobile: true } },
-      { userAgent: 'Mozilla/5.0 (iPhone)' },
-      { userAgent: 'Mozilla/5.0 (Linux; Android 14)', userAgentData: { mobile: false } },
-      { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 5 },
-      { deviceMemory: 4 },
-    ]) {
-      await setOcrDevice(page, profile)
-      const calls = await page.evaluate(async () => {
-        const { localRecognizer, tesseractRecognizer } = await import('/src/ocr/local.ts')
-        let calls = 0
-        tesseractRecognizer.recognize = async () => { calls++; return [] }
-        const image = { width: 10, height: 10, file: new File([], 'test.png') }
-        await localRecognizer.recognize(image, new AbortController().signal)
-        return calls
+    return { name: 'order.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') }
+  }
+
+  function trackRuntime(page) {
+    const requests = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname.startsWith('/ocr-runtime/')) {
+        requests.push(request.method() + ' ' + url.pathname.split('/').pop())
+      }
+    })
+    return requests
+  }
+
+  async function startOrder(page, file) {
+    await page.locator('input[type=file]').setInputFiles(file)
+    await page.locator('[data-purpose-option="public_post"]').click()
+    await page.locator('.picture:not(.unmeasured)').waitFor()
+  }
+
+  async function checkDownload(page, regions) {
+    const button = name => page.getByRole('button', { name, exact: true })
+    await button('预览处理结果').click()
+    const preview = await page.getByAltText('即将交付的处理副本').evaluate(async (img, regions) => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      ctx.drawImage(img, 0, 0)
+      const black = regions.map(rect => ctx.getImageData(...rect).data.every((n, i) => n === (i % 4 === 3 ? 255 : 0)))
+      const corner = Array.from(ctx.getImageData(0, 0, 1, 1).data)
+      const bytes = await (await fetch(img.src)).arrayBuffer()
+      return { black, corner, digest: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))) }
+    }, regions)
+    assert.deepEqual(preview.black, regions.map(() => true))
+    assert.deepEqual(preview.corner, [255, 255, 255, 255])
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await download.path())), Buffer.from(preview.digest).toString('hex'))
+  }
+
+  test('桌面和低内存移动网页实际加载 Paddle，分片金额联动遮挡，预览与下载相同', { skip: missingModels }, async t => {
+    const desktop = await openPage(t, false)
+    await setOcrDevice(desktop)
+    const mobile = await openPage(t, false, devices['Pixel 7'])
+    await mobile.evaluate(() => { Object.defineProperty(navigator, 'deviceMemory', { value: 4 }) })
+    const file = await orderFile(desktop)
+    for (const page of [desktop, mobile]) {
+      const requests = trackRuntime(page)
+      await startOrder(page, file)
+      await page.locator('.field-row').first().waitFor({ timeout: 50_000 })
+      for (const asset of ['paddle-worker.js', 'PP-OCRv6_small_det.tar', 'PP-OCRv6_small_rec.tar', 'ort-wasm-simd-threaded.jsep.wasm']) {
+        assert.equal(requests.filter(r => r === 'GET ' + asset).length, 1, asset)
+      }
+      assert.ok(!requests.some(r => /worker\.min\.js|traineddata/.test(r)))
+      const price = page.getByRole('checkbox', { name: /649.*2 处/ })
+      assert.equal(await price.isChecked(), true)
+      await checkDownload(page, [[572, 694, 90, 10], [572, 3094, 90, 10]])
+    }
+  })
+
+  test('低内存桌面直接使用 Tesseract，移动网页模型缺失或加载失败时只回退一次', { skip: missingWorker }, async t => {
+    for (const failure of ['desktop', 'HEAD', 'GET']) {
+      const page = await openPage(t, false)
+      const mobile = failure !== 'desktop'
+      await setOcrDevice(page, { userAgent: mobile ? 'iPhone' : 'Desktop', deviceMemory: 2 })
+      const requests = trackRuntime(page)
+      await page.route('**/ocr-runtime/*.tar', route => {
+        // 区分探测失败与探测成功后 Worker 无法读取模型。
+        if (failure === 'GET' && route.request().method() === 'HEAD') {
+          return route.fulfill({ status: 200, headers: { 'Content-Length': '1024' } })
+        }
+        return route.fulfill({ status: 404 })
       })
-      assert.equal(calls, 1, JSON.stringify(profile))
-      assert.deepEqual(probes, [], JSON.stringify(profile))
+      await startOrder(page, await orderFile(page))
+      await page.getByRole('checkbox', { name: /手机号码/ }).waitFor({ timeout: 50_000 })
+      assert.equal(requests.some(r => r.endsWith('.tar')), mobile)
+      assert.equal(requests.includes('GET paddle-worker.js'), failure === 'GET')
+      assert.equal(requests.filter(r => r === 'GET worker.min.js').length, 1)
+    }
+  })
+
+  test('移动网页在整图加载中可框选，局部使用 Tesseract，Paddle 返回后保留手动框', { skip: missingModels }, async t => {
+    const page = await openPage(t, false)
+    await setOcrDevice(page, { userAgent: 'Macintosh', maxTouchPoints: 5, deviceMemory: 4 })
+    const requests = trackRuntime(page)
+    const gate = Promise.withResolvers()
+    await page.route('**/ocr-runtime/paddle-worker.js', async route => {
+      await gate.promise
+      await route.continue()
+    })
+    const loading = page.waitForRequest('**/ocr-runtime/paddle-worker.js')
+    await startOrder(page, await orderFile(page))
+    await loading
+    const manual = page.locator('[data-area-id="manual-1"]')
+    const local = page.waitForRequest('**/ocr-runtime/worker.min.js')
+    let style
+    try {
+      await page.locator('.canvas-area').press('Enter')
+      await manual.waitFor()
+      style = await manual.getAttribute('style')
+      await local
+    } finally {
+      gate.resolve()
+    }
+    await page.locator('.field-row').first().waitFor({ timeout: 50_000 })
+    assert.equal(await manual.getAttribute('style'), style)
+    assert.equal(requests.filter(r => r === 'GET worker.min.js').length, 1)
+    assert.equal(requests.filter(r => r === 'GET paddle-worker.js').length, 1)
+  })
+
+  test('移动网页两个引擎都不可用时仍可框选并交付实际 PNG', async t => {
+    const page = await openPage(t, false)
+    await setOcrDevice(page, { userAgent: 'iPad', deviceMemory: 4 })
+    const requests = trackRuntime(page)
+    await page.route('**/ocr-runtime/**', route => route.fulfill({ status: 404 }))
+    await startOrder(page, await orderFile(page))
+    await page.getByText('识别不可用，请手动框选').waitFor()
+    assert.ok(requests.some(r => r.endsWith('.tar')))
+    assert.ok(requests.some(r => r.endsWith('.traineddata.gz')))
+    // 按图片坐标拖出覆盖电话的框。长图默认按宽度展示，视口中心不等于图片中心。
+    const box = await page.locator('.picture').boundingBox()
+    await page.mouse.move(box.x + box.width * 0.03, box.y + box.height * 0.04)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.95, box.y + box.height * 0.12, { steps: 4 })
+    await page.mouse.up()
+    await page.locator('[data-area-id="manual-1"]').waitFor()
+    await checkDownload(page, [[220, 280, 160, 15]])
+  })
+
+  test('移动网页整图未提取字段时仅回退一次', { skip: missingModels }, async t => {
+    const page = await openPage(t, false)
+    await setOcrDevice(page, { userAgentData: { mobile: true }, deviceMemory: 2 })
+    const requests = trackRuntime(page)
+    const count = await page.evaluate(async () => {
+      const { localRecognizer } = await import('/src/ocr/index.ts')
+      const canvas = document.createElement('canvas')
+      const { width, height } = canvas
+      const file = await new Promise(resolve => canvas.toBlob(resolve))
+      const fields = await localRecognizer.recognize({ file, width, height }, new AbortController().signal)
+      return fields.length
+    })
+    assert.equal(count, 0)
+    assert.deepEqual(requests.filter(r => r.includes('worker')), ['GET paddle-worker.js', 'GET worker.min.js'])
+  })
+
+  test('移动网页下载模型时换图或返回选图会终止旧 Worker，不启动备用识别', { skip: missingModels }, async t => {
+    for (const action of ['载入示例', '重新选图']) {
+      const page = await openPage(t, false)
+      await setOcrDevice(page, { userAgent: 'Android', deviceMemory: 4 })
+      const requests = trackRuntime(page)
+      const gate = Promise.withResolvers()
+      await page.route('**/ocr-runtime/*.tar', async route => {
+        if (route.request().method() === 'GET') await gate.promise
+        await route.continue()
+      })
+      const loading = page.waitForRequest(r => r.method() === 'GET' && r.url().endsWith('.tar'))
+      await startOrder(page, await orderFile(page))
+      await loading
+      const worker = page.workers().find(w => w.url().endsWith('paddle-worker.js'))
+      assert.ok(worker)
+      const closed = worker.waitForEvent('close')
+      try {
+        await page.getByRole('button', { name: action, exact: true }).click()
+        await closed
+      } finally {
+        gate.resolve()
+      }
+      if (action === '载入示例') {
+        await page.getByRole('checkbox', { name: /收件人/ }).waitFor()
+        assert.equal(await page.getByText(/649.*2 处/).count(), 0)
+      } else {
+        await page.getByRole('button', { name: '使用示例订单' }).waitFor()
+        assert.equal(await page.locator('.picture').count(), 0)
+      }
+      assert.ok(!requests.some(r => /worker\.min\.js|traineddata/.test(r)))
     }
   })
 

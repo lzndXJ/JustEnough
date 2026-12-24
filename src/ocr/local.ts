@@ -195,7 +195,7 @@ export const tesseractRecognizer: Recognizer = {
   },
 }
 
-/** 判断是否为移动端网页或低内存设备，优先分流至体积更小的本地 Tesseract.js。 */
+/** 网页整图识别仅在低内存桌面设备上跳过 PaddleOCR。 */
 export function preferTesseract(
   origin = globalThis.location?.origin,
   nav = globalThis.navigator as (Navigator & {
@@ -203,16 +203,15 @@ export function preferTesseract(
     readonly deviceMemory?: number
   }) | undefined,
 ): boolean {
-  // Android 安装包已随 APK 离线内置 PaddleOCR 模型与运行时，按技术方案优先使用 PaddleOCR，满足回退条件时再改用 Tesseract.js。
+  // Android 应用始终优先使用随包内置的模型，即使 WebView 没有上报移动特征。
   if (origin === 'https://appassets.androidplatform.net') return false
   if (!nav) return false
-  if (nav.userAgentData?.mobile === true) return true
+  const lowMemory = typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4
   const ua = nav.userAgent || ''
-  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true
-  // iPadOS Safari 默认上报桌面端 UA，需结合多点触控点数识别。
-  if (/Macintosh/i.test(ua) && nav.maxTouchPoints > 1) return true
-  if (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4) return true
-  return false
+  const mobile = nav.userAgentData?.mobile === true || /Android|iPhone|iPad|iPod|Mobile/i.test(ua)
+  // iPadOS 桌面模式使用 Macintosh UA，仍按移动网页处理。
+  const desktopIPad = /Macintosh/i.test(ua) && nav.maxTouchPoints > 1
+  return lowMemory && !mobile && !desktopIPad
 }
 
 export const localRecognizer: Recognizer = {
@@ -222,7 +221,6 @@ export const localRecognizer: Recognizer = {
     if (import.meta.env?.MODE === 'extension' || isExtensionProtocol(globalThis.location?.protocol)) {
       return tesseractRecognizer.recognize(image, signal)
     }
-    // 移动端或低内存设备跳过约 64.5 MB 的 PaddleOCR，直接调用内置 Tesseract.js（约 8.2 MB）。
     if (preferTesseract()) {
       return tesseractRecognizer.recognize(image, signal)
     }

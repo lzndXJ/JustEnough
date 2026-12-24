@@ -60,11 +60,17 @@ npm run dev
 
 首次 `npm ci` 会从 PaddleOCR 官方下载 PP-OCRv6 small 检测和识别模型（共约 31 MB），核对 SHA-256 后通过临时文件原子写入已忽略的 `public/ocr-runtime/`。安装脚本会移除校验失败的缓存，下载失败时提示改用 Tesseract。如果安装时没有网络，或安装时禁用了脚本，请在构建前联网执行 `npm run prepare:models`。启动和构建时，`npm run prepare:ocr` 从锁定的依赖复制 Worker、ONNX Runtime Web 和 Tesseract.js 中英文识别资源。识别时仅加载同源资源，图片不上传。
 
-网页版按[设备特征](src/ocr/local.ts)选择整图识别引擎。检测到移动设备（含桌面模式的 iPad）或浏览器报告的设备内存不超过 4 GiB 时，直接使用本地 Tesseract.js，跳过 PaddleOCR 模型下载。其他网页设备和内置离线模型的 Android 应用优先使用 [PaddleOCR](src/ocr/paddle.ts)，模型不可用或整图未提取出字段时回退到 Tesseract.js。整图识别总时限为 45 秒，取消、超时或图片尺寸不符时直接停止。
+整图识别按[运行环境](src/ocr/local.ts)选择本地引擎。
 
-每个任务复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。PaddleOCR 最多选两个低分文字区域放大、增强对比度后重试。手动画框的局部识别仍使用 Tesseract。两种引擎都不可用时仍可手动画框。
+- **网页**　默认优先使用 [PaddleOCR](src/ocr/paddle.ts)。Android 手机、iPhone 和 iPad（含桌面模式）即使报告内存不超过 4 GiB，也先尝试 PaddleOCR。仅当桌面浏览器明确报告 `deviceMemory <= 4` 时直接使用 Tesseract.js。
+- **Android 应用**　优先使用安装包内置的 PaddleOCR，回退时使用包内的 Tesseract.js。
+- **Edge 扩展**　受 Manifest V3 脚本限制，始终使用 Tesseract.js。
 
-本地开发与预览服务设置了跨源隔离响应头，支持的浏览器最多使用三个 WASM 线程。部署静态站点时，可为同源应用配置 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。宿主不支持隔离时自动使用单线程，识别可能较慢。
+网页首次识别本地图片时会按需加载同源 Worker、模型和 WASM，移动网络下可能较慢。PaddleOCR 先用 HEAD 请求检查两个模型（限时 3 秒），探测失败、加载或初始化出错、识别失败或未提取出字段时，在剩余时间内回退到 Tesseract.js。成功提取字段后不会再启动整图备用引擎。两者共用 45 秒总时限，取消、总超时或图片尺寸不符时直接停止。
+
+每个引擎在一次任务中复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。PaddleOCR 最多选两个低分文字区域放大、增强对比度后重试。识别期间可立即手动画框，局部识别独立使用 Tesseract.js。整图识别完成会保留手动遮挡。两种引擎都不可用时仍可手动遮挡、预览和交付 PNG。
+
+本地开发与预览服务设置了跨源隔离响应头，支持的浏览器最多使用三个 WASM 线程。部署静态站点时，可为同源应用配置 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。开启隔离后，Worker 命中缓存的 304 响应也要保留相同的隔离策略，避免 WebKit 再次识别时阻止加载。宿主不支持隔离时自动使用单线程，识别可能较慢。
 
 可用 `node tests/ocr-compare.mjs` 对本地 `figures/` 中的图片逐张运行两个引擎，也可在命令末尾指定 `local-data/`。需要本机 Chromium、Chrome 或 Edge。脚本分别调用两种引擎，使用当前的提取规则，只输出序号、耗时、候选数量、可定位数量及类型。请勿提交个人图片。数量只能反映候选覆盖情况，判断内容是否正确、遮挡是否完整仍需对照原图。
 

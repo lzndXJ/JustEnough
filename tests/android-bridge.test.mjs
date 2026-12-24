@@ -160,11 +160,11 @@ test('旧版 WebView 缺少 randomUUID 时仍能提取字段，重识别不会�
   assert.notEqual(extract().id, phone.id)
 })
 
-test('Android 离线包来源保持优先使用 PaddleOCR，普通移动端网页分流至 Tesseract.js', () => {
+test('Android 离线包和移动网页都优先使用 PaddleOCR，离线包不依赖 WebView 的设备标记', () => {
   const androidUa = { userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36', maxTouchPoints: 5, deviceMemory: 4 }
   assert.equal(preferTesseract('https://appassets.androidplatform.net', androidUa), false)
-  assert.equal(preferTesseract('https://example.com', androidUa), true)
-  assert.equal(preferTesseract('https://example.com', { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', maxTouchPoints: 0, deviceMemory: 8 }), false)
+  assert.equal(preferTesseract('https://example.com', androidUa), false)
+  assert.equal(preferTesseract('https://appassets.androidplatform.net', { deviceMemory: 2 }), false)
 })
 
 function findJdkTool(name) {
