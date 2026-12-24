@@ -224,7 +224,7 @@ async function switchMode() {
 function setVisibility(visibility: Visibility) {
   const field = currentField.value
   if (!field) return
-  if (card.value) commit(setFieldVisibility(props.edits, field, visibility))
+  if (card.value) commit(setFieldVisibility(props.edits, field, visibility, props.fields))
   else {
     const row = rows.value.find(item => item.id === field.id)
     if (row && (visibility === 'hidden' || visibility === 'full')) {

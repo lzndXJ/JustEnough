@@ -325,7 +325,7 @@ export function createSession(
     // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
     const needsReset = edits.originalDraft || edits.cardDraft || edits.cardPhoto || edits.originalMaskIds?.length
       || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
-    update(needsReset ? resetForPurpose(edits) : edits)
+    update(needsReset ? resetForPurpose(edits, currentResult().fields) : edits)
   }
 
   // 整图重试时，先把有效的保护还原到仍在场的局部证据。新批次通过同值、同位置

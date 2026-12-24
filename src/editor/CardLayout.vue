@@ -29,7 +29,7 @@ const { events, dragClass } = useCardDrag(props, next => emit('change', next))
             aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             @keydown.alt.up.prevent="emit('change', moveCardField(fields, edits, row.field.id, 'up'))"
             @keydown.alt.down.prevent="emit('change', moveCardField(fields, edits, row.field.id, 'down'))"
-            @change="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full'))" />
+            @change="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full', fields))" />
         </label>
         <div class="card-row-body">
           <strong>{{ fieldLabel(row.field) }}</strong>

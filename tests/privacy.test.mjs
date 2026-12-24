@@ -413,6 +413,70 @@ test('手选价格区间被拦截后，同用途的自动推荐不能重新勾�
   assert.deepEqual(rows(ctx).map(row => row.text), [order.product, '约 600–700 元'])
 })
 
+for (const path of ['原图', '信息卡', '冲突尚未解除的卡片']) {
+  for (const limited of [false, true]) {
+    test(`单价全文被拦截后在${path}换用途，${limited ? '保留手选精细区间且' : ''}不自动展示单价`, async t => {
+      const price = fields.find(f => f.id === 'price')
+      const mask = { id: 'manual-1', ...price.occurrences[0].rect, width: 40 }
+      const session = createSession(source, 'public_post', {
+        rules: basicRules, renderAndVerify: services.renderAndVerify, recognizer: { recognize: async () => fields },
+      })
+      t.after(session.close)
+      const state = session.editorProps
+      function recommend() {
+        session.changePurpose('recommend')
+        if (state().edits.mode === 'card') session.update(applyCardPurpose(state(), new Set()))
+      }
+      await session.recognize()
+      if (limited) {
+        session.update(enterCard(state()))
+        session.update(setFieldVisibility(state(), 'price', 'price_band'))
+        session.update(changeMode(state(), 'original'))
+      }
+      session.update({ ...state().edits, masks: [mask] })
+      session.update(enterCard(state()))
+      session.update(setFieldVisibility(state(), 'price', 'full'))
+      assert.throws(() => rows(state()), /REVIEW_FIELD/)
+      if (limited) assert.equal(state().edits.cardLimits?.get('price')?.visibility, 'price_band')
+
+      if (path === '冲突尚未解除的卡片') recommend()
+      session.update(changeMode(state(), 'original'))
+      session.update({ ...state().edits, masks: [] })
+      if (path === '原图') recommend()
+      session.update(enterCard(state()))
+      if (path === '信息卡') recommend()
+      assert.deepEqual(rows(state()).map(row => row.text), [order.product])
+      if (limited) assert.equal(state().edits.cardLimits?.get('price')?.visibility, 'price_band')
+
+      session.update(setFieldVisibility(state(), 'price', 'full'))
+      assert.deepEqual(rows(state()).map(row => row.text), [order.product, order.price])
+      assert.ok(!state().edits.cardLimits?.has('price'))
+    })
+  }
+}
+
+test('整图重试清空原图草稿后，在冲突卡片切换用途也不能恢复被拦截的单价', async t => {
+  const price = fields.find(f => f.id === 'price')
+  const session = createSession(source, 'public_post', {
+    rules: basicRules, renderAndVerify: services.renderAndVerify, recognizer: { recognize: async () => fields },
+  })
+  t.after(session.close)
+  const state = session.editorProps
+  await session.recognize()
+  const mask = { id: 'manual-1', ...price.occurrences[0].rect, width: 40 }
+  session.update({ ...state().edits, masks: [mask] })
+  session.update(enterCard(state()))
+  await session.recognize()
+  session.update(setFieldVisibility(state(), 'price', 'full'))
+  assert.throws(() => rows(state()), /REVIEW_FIELD/)
+  session.changePurpose('recommend')
+  session.update(applyCardPurpose(state(), new Set()))
+  session.update(changeMode(state(), 'original'))
+  session.update({ ...state().edits, masks: [] })
+  session.update(enterCard(state()))
+  assert.deepEqual(rows(state()).map(row => row.text), [order.product])
+})
+
 test('自动遮价允许推荐区间，原图新作出的手动隐藏优先于卡片旧许可', () => {
   const ctx = context([{ ...select('price', 'hidden'), automatic: true }], { mode: 'original' })
   ctx.edits = enterCard(ctx)

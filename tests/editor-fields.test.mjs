@@ -108,6 +108,19 @@ test('原图模式仅提供 hidden 与 full，禁止写入部分脱敏；信息�
   })
 })
 
+test('商品全文夹带未授权姓名时保留原有隐藏限制，联合核对通过后才解除', () => {
+  const product = { ...phoneField, id: 'product', kind: 'product', value: '林晓然 同款耳机' }
+  const fields = [product, recipientField]
+  const hidden = setFieldVisibility({ ...baseEdits, mode: 'card' }, product, 'hidden', fields)
+  const blocked = setFieldVisibility(hidden, product, 'full', fields)
+  assert.throws(() => basicRules.resolve({ fields, edits: blocked }), /REVIEW_FIELD/)
+  assert.equal(blocked.cardLimits.get(product.id)?.visibility, 'hidden')
+  const allowed = setFieldVisibility(hidden, recipientField, 'full', fields)
+  const shown = setFieldVisibility(allowed, product, 'full', fields)
+  assert.ok(!shown.cardLimits.has(product.id))
+  assert.deepEqual(basicRules.resolve({ fields, edits: shown }).rows.map(row => row.text), [product.value, recipientField.value])
+})
+
 test('修正字段文本后必须撤回旧公开许可并重置为 hidden，恢复原值时移除可选键', () => {
   const allowed = setFieldVisibility(baseEdits, phoneField, 'full')
   assert.equal(getFieldChoice(allowed.choices, 'phone').visibility, 'full')
