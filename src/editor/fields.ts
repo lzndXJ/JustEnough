@@ -4,7 +4,6 @@ import type {
   FieldChoice,
   FieldKind,
   Mode,
-  Rect,
   Suggestion,
   Visibility,
 } from '../contracts/index.ts'
@@ -79,19 +78,7 @@ export function hasUnlocatedOccurrence(field: Field): boolean {
   return getFieldMasks(field) === null
 }
 
-/** 提取字段中目前已知的合法原图矩形（仅用于画布高亮或虚线核对提示，不代表完整覆盖）。 */
-export function knownFieldRects(field: Field): readonly Rect[] {
-  return field.occurrences.flatMap(item => (
-    item.rect
-    && [item.rect.x, item.rect.y, item.rect.width, item.rect.height].every(Number.isFinite)
-    && item.rect.x >= 0
-    && item.rect.y >= 0
-    && item.rect.width > 0
-    && item.rect.height > 0
-      ? [item.rect]
-      : []
-  ))
-}
+export { knownFieldRects } from '../rules/index.ts'
 
 /** 查找用户对指定字段已做出的明确选择。 */
 export function getFieldChoice(

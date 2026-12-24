@@ -33,6 +33,24 @@ function render(kind, value, visibility) {
   return rows(data)[0].text
 }
 
+test('原图重算对手选上限补回遮挡，不完整定位仍保护已有坐标，显式保留只影响当前用途', () => {
+  const ctx = context()
+  const price = fields.find(f => f.id === 'price')
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  ctx.edits = { ...changeMode(ctx, 'original'), choices: [] }
+  for (const purpose of ['recommend', 'customer_support', 'custom']) {
+    ctx.purpose = purpose
+    assert.equal(basicRules.suggest(ctx).find(s => s.fieldId === 'price')?.action, 'hide')
+  }
+  ctx.fields = [{ ...price, occurrences: [...price.occurrences, { id: 'missing', rect: null }] }]
+  assert.equal(basicRules.suggest(ctx)[0].action, 'review')
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [price.occurrences[0].rect])
+  ctx.fields = [price]
+  ctx.edits = setFieldVisibility(ctx, 'price', 'full')
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [])
+  assert.equal(ctx.edits.cardLimits.get('price').visibility, 'price_band')
+})
+
 test('手选上限只限制同一来源的推荐，修正、来源替换和新任务不沿用旧选择', () => {
   const data = context()
   data.edits = setFieldVisibility(data, 'price', 'price_band')

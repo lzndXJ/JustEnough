@@ -1,6 +1,6 @@
 import type { CustomPurposeTemplate, EditContext, Edits, FieldChoice, FieldKind, Purpose, Rect, Suggestion, Visibility } from '../contracts/index.ts'
 import type { RuleEngine } from './index.ts'
-import { getFieldMasks } from './positions.ts'
+import { getFieldMasks, knownFieldRects } from './positions.ts'
 import { cardRows, reviewCardFields } from './card.ts'
 
 /** keep 只表示用途通常需要此项，不是对外展示的授权。 */
@@ -78,7 +78,9 @@ export const basicRules: RuleEngine = {
       // 来源于手动遮挡框的局部 OCR 提取字段已处于遮挡态，不重复弹出原图遮挡建议。
       if (field.sourceMaskId && edits.mode === 'original') continue
       if (edits.rejectedSuggestionIds.includes(field.id)) continue
-      const advice = getPurposeAdvice(purpose, field.kind, customTemplate)
+      // 原图只能遮整项。每次按用途重算时补回保护，不把临时遮挡写成卡片的「不分享」。
+      const limited = edits.mode === 'original' && edits.cardLimits?.has(field.id)
+      const advice = limited ? 'hide' : getPurposeAdvice(purpose, field.kind, customTemplate)
       if (advice === 'custom') continue
       const id = field.id
       if (!getFieldMasks(field)) {
@@ -89,7 +91,8 @@ export const basicRules: RuleEngine = {
         const reason = '请核对这项内容是否适合分享'
         tips.push({ id, fieldId: id, action: 'review', reason })
       } else if (advice === 'hide') {
-        tips.push({ id, fieldId: id, action: 'hide', reason: '当前用途通常无需公开该字段' })
+        const reason = limited ? '信息卡已限制展示范围，原图需遮挡完整内容' : '当前用途通常无需公开该字段'
+        tips.push({ id, fieldId: id, action: 'hide', reason })
       }
     }
     return tips
@@ -103,6 +106,11 @@ export const basicRules: RuleEngine = {
     if (edits.mode === 'card') return { mode: 'card', rows: cardRows(context, choices) }
     if (edits.mode !== 'original') throw new Error('UNSUPPORTED_MODE')
     const extraMasks: Rect[] = []
+    // 定位不完整时编辑器无法整项勾选。没有明确保留决定时，导出仍须保护全部已知位置。
+    for (const id of edits.cardLimits?.keys() ?? []) {
+      const field = byId.get(id)
+      if (field && !choices.has(id)) extraMasks.push(...knownFieldRects(field))
+    }
     for (const choice of edits.choices) {
       if (choice.visibility === 'full') continue
       if (choice.visibility !== 'hidden') throw new Error('UNSUPPORTED_VISIBILITY')

@@ -766,6 +766,56 @@ test('编辑器浏览器交互', { skip: !executablePath && '请设置 CHROMIUM_
     assert.ok(await page.getByRole('checkbox', { name: /收件人/ }).evaluate(el => el === document.activeElement))
   })
 
+  await t.test('返回原图重算保护时区分推荐与手选上限，解除限制可撤销和重做', async t => {
+    const page = await open(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const choose = name => page.getByRole('radio', { name }).check()
+    const checked = id => page.locator(`[data-field="${id}"] [role=checkbox]`).isChecked()
+    async function enter() {
+      await button('信息卡').click()
+      await button('进入信息卡').click()
+    }
+    async function back() {
+      await button('原图遮挡').click()
+      await button('确认返回').click()
+    }
+    await enter()
+    await button('原图遮挡').click()
+    await choose('推荐朋友')
+    assert.equal(await checked('price'), false)
+    await choose('联系客服')
+    assert.equal(await checked('order_id'), false)
+
+    await choose('公开晒单')
+    await enter()
+    await button('编辑单价').click()
+    await button('精细区间').click()
+    await button('编辑订单编号').click()
+    await button('编号后四位').click()
+    await button('编辑单价').click()
+    await button('完整显示').click()
+    await button('撤销').click()
+    await back()
+    for (const purpose of ['推荐朋友', '自己选择', '联系客服']) {
+      await choose(purpose)
+      assert.equal(await checked('price'), true)
+      assert.equal(await checked('order_id'), true)
+    }
+    await enter()
+    const value = id => page.locator(`[data-card-field-id="${id}"] .card-row-value`).innerText()
+    assert.equal(await value('price'), '约 600–700 元')
+    assert.equal(await value('order_id'), '****1036')
+    await button('编辑单价').click()
+    await button('完整显示').click()
+    await button('撤销').click()
+    await button('重做').click()
+    await back()
+    await choose('推荐朋友')
+    await choose('联系客服')
+    assert.equal(await checked('price'), false)
+    assert.equal(await checked('order_id'), true)
+  })
+
   await t.test('手选精细区间跨用途保留，全文只在当前用途生效，显式重选推荐档位可撤销', async t => {
     const page = await open(t)
     const button = name => page.getByRole('button', { name, exact: true })

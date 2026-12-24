@@ -301,6 +301,67 @@ function outputTests(engine, browserPath) {
     assert.equal(hash('sha256', await readFile(await download.path())), digest)
   })
 
+  test('卡片限定金额和编号后，在原图连续换用途，预览和下载均遮住重复金额与完整编号', async t => {
+    const page = await openSampleEditor(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const choose = name => page.getByRole('radio', { name }).check()
+    const boxes = [rect(20, 20, 140, 32), rect(220, 20, 140, 32), rect(20, 100, 240, 36)]
+    await page.locator('.field-row').first().waitFor()
+    await page.evaluate(async boxes => {
+      const { localRecognizer } = await import('/src/ocr/index.ts')
+      const occurrences = boxes.map((rect, i) => ({ id: 'spot-' + i, rect }))
+      localRecognizer.recognize = async () => [
+        { id: 'repeat', kind: 'price', value: '¥649.00', labels: ['单价'], occurrences: occurrences.slice(0, 2) },
+        { id: 'number', kind: 'order_id', value: 'JE202612081036', occurrences: occurrences.slice(2) },
+      ]
+      const canvas = document.createElement('canvas')
+      canvas.width = 400
+      canvas.height = 180
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, 400, 180)
+      ctx.fillStyle = '#2864c8'
+      for (const box of boxes) ctx.fillRect(box.x, box.y, box.width, box.height)
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve))], 'repeat.png', { type: 'image/png' }))
+      const input = document.querySelector('input[type=file]')
+      input.files = transfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }, boxes)
+    await page.locator('[data-field="repeat"]').waitFor()
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    await button('编辑单价').click()
+    await button('精细区间').click()
+    await button('编辑订单编号').click()
+    await button('编号后四位').click()
+    await button('原图遮挡').click()
+    await button('确认返回').click()
+    for (const purpose of ['推荐朋友', '联系客服']) {
+      await choose(purpose)
+      assert.equal(await page.locator('.picture .mask').count(), 3)
+      await button('预览处理结果').click()
+      const image = page.getByAltText('即将交付的处理副本')
+      const black = await image.evaluate(async (img, boxes) => {
+        await img.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = img.naturalWidth
+        canvas.height = img.naturalHeight
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0)
+        return boxes.map(({ x, y, width, height }) => ctx.getImageData(x, y, width, height).data
+          .every((v, i) => v === (i % 4 === 3 ? 255 : 0)))
+      }, boxes)
+      assert.deepEqual(black, [true, true, true], purpose)
+      const digest = await imageHash(image)
+      const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+      assert.equal(hash('sha256', await readFile(await download.path())), digest)
+    }
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['约 600–700 元', '****1036'])
+  })
+
   test('隐藏手机和商品后往返原图，仅生成并下载已选价格区间', async t => {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })

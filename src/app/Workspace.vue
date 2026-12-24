@@ -154,7 +154,7 @@ function applyEdits(edits: Edits) {
         edits = { ...edits, cardPhoto: samplePhoto }
       }
     } else {
-      // 从信息卡返回时默认遮挡全部可定位项，下次切换用途仍可替换这些默认值。
+      // 部分展示在原图临时全遮，仍属于自动保护。换用途由规则补回，回卡片时保留原档位。
       automatic = new Set(edits.choices.filter(c =>
         edits.cardLimits?.get(c.fieldId)?.visibility !== 'hidden' && c.correctedValue === undefined))
     }
