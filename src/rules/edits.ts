@@ -1,5 +1,6 @@
 import type { CardDraftEntry, EditContext, Edits, Field, FieldChoice, Mode, SourceImage, Visibility } from '../contracts/index.ts'
 import { basicRules } from './basic.ts'
+import { reviewCardFields } from './card.ts'
 import { photoAllowed } from './photo.ts'
 import { cleanValue, displayText, visibilityOptions } from './visibility.ts'
 
@@ -91,9 +92,12 @@ export function resetForPurpose(edits: Edits): Edits {
     ...(cardDraft && { cardDraft: { entries, photo: undefined } }),
     ...(edits.cardPhoto && { cardPhoto: undefined }),
     rejectedSuggestionIds: [],
-    // 撤回原图旧用途的公开例外是系统保护，不能当成用户主动拒绝新模板的卡片推荐。
-    choices: edits.choices.map(choice => choice.visibility === 'hidden' ? choice
-      : { ...choice, visibility: 'hidden', ...(edits.mode === 'original' && { automatic: true }) }),
+    // 撤回旧用途的许可不应阻止新用途推荐。卡片修正仍是手动编辑，需保留并重新授权。
+    choices: edits.choices.map(choice => {
+      if (choice.visibility === 'hidden') return choice
+      if (edits.mode === 'card' && choice.correctedValue !== undefined) return { ...choice, visibility: 'hidden' }
+      return { ...choice, visibility: 'hidden', automatic: true }
+    }),
   }
 }
 
@@ -162,11 +166,16 @@ function enterOriginal(context: ModeContext): Edits {
   const byId = new Map(fields.map(field => [field.id, field]))
   const previous = new Set(originalDraft?.fields)
   const stale = new Set(originalDraft?.fields.filter(field => byId.get(field.id) !== field).map(field => field.id))
+  // 联合检查当前全部行，保留有效手选和修正文字。冲突解除后也要重新授权。
+  const reviews = reviewCardFields(fields, edits)
   const entries = new Map<string, CardDraftEntry>()
   for (const choice of choices) {
     const source = byId.get(choice.fieldId)
     if (!source || choice.automatic || stale.has(choice.fieldId)) continue
-    entries.set(source.id, { source, choice })
+    const review = reviews.get(source.id)
+    const saved: FieldChoice = choice.visibility === 'hidden' || (review && 'row' in review)
+      ? choice : { ...choice, visibility: 'hidden' }
+    entries.set(source.id, { source, choice: saved })
   }
   const next: Edits = {
     ...rest, mode: 'original', cardDraft: { entries, photo: cardPhoto },

@@ -5,7 +5,7 @@ import {
   applyCardPurpose, basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, reviewCardFields,
   setFieldVisibility, visibilityOptions,
 } from '../src/rules/index.ts'
-import { source } from './fixtures.ts'
+import { services, source } from './fixtures.ts'
 
 const order = {
   recipient: '张晓明', phone: '+86 138-0000-0268', address: '浙江省杭州市西湖区虚构路2号',
@@ -358,6 +358,61 @@ function enterCard(ctx) {
   return applyCardPurpose({ ...ctx, edits: changeMode(ctx, 'card') }, new Set())
 }
 
+test('公开晒单移除重叠框后，被拦截的手机号全文须重新授权，其他有效手选正常恢复', async () => {
+  const phone = fields.find(f => f.id === 'phone').occurrences[0].rect
+  const mask = { id: 'manual-1', ...phone, width: 40 }
+  for (const correction of [undefined, '13900003742']) {
+    const updated = Promise.withResolvers()
+    const session = createSession(source, 'public_post', {
+      rules: basicRules, renderAndVerify: services.renderAndVerify,
+      recognizer: { recognize: async () => fields, recognizeRegion: async () => [] },
+      onAsyncUpdate: updated.resolve,
+    })
+    await session.recognize()
+    session.update(setFieldVisibility(session.editorProps(), 'phone', 'hidden'))
+    session.update({ ...session.editorProps().edits, masks: [mask] })
+    await updated.promise
+    session.update(enterCard(session.editorProps()))
+    session.update(setFieldVisibility(session.editorProps(), 'recipient', 'masked_name'))
+    if (correction) session.update(correctField(session.editorProps(), 'phone', correction))
+    session.update(setFieldVisibility(session.editorProps(), 'phone', 'full'))
+    await assert.rejects(session.preview(), /REVIEW_FIELD/)
+
+    session.update(changeMode(session.editorProps(), 'original'))
+    session.update({ ...session.editorProps().edits, masks: [] })
+    assert.deepEqual(session.editorProps().edits.choices.find(c => c.fieldId === 'phone'), select('phone', 'hidden'))
+    session.update(enterCard(session.editorProps()))
+    const resumed = session.editorProps()
+    assert.deepEqual(rows(resumed).map(row => row.text), ['张**', order.product, '约 500–1000 元'])
+    assert.equal(resumed.edits.choices.find(c => c.fieldId === 'phone')?.correctedValue, correction)
+    session.update(setFieldVisibility(resumed, 'phone', 'full'))
+    assert.deepEqual(rows(session.editorProps()).find(row => row.label === '手机号'), {
+      label: '手机号', text: correction ?? order.phone, corrected: !!correction,
+    })
+    await session.preview()
+    session.close()
+  }
+})
+
+test('手选价格区间被拦截后，同用途的自动推荐不能重新勾选，解除冲突后可再次手选', () => {
+  const price = fields.find(f => f.id === 'price')
+  const mask = { id: 'manual-1', ...price.occurrences[0].rect, width: 40 }
+  const ctx = context([], { mode: 'original', masks: [mask] })
+  ctx.edits = enterCard(ctx)
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  assert.throws(() => rows(ctx), /REVIEW_FIELD/)
+  ctx.edits = { ...changeMode(ctx, 'original'), masks: [] }
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [price.occurrences[0].rect])
+  ctx.edits = enterCard(ctx)
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(rows(ctx).map(row => row.text), [order.product])
+    ctx.edits = changeMode(ctx, 'original')
+    ctx.edits = enterCard(ctx)
+  }
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  assert.deepEqual(rows(ctx).map(row => row.text), [order.product, '约 600–700 元'])
+})
+
 test('自动遮价允许推荐区间，原图新作出的手动隐藏优先于卡片旧许可', () => {
   const ctx = context([{ ...select('price', 'hidden'), automatic: true }], { mode: 'original' })
   ctx.edits = enterCard(ctx)
@@ -425,6 +480,9 @@ test('修正与明确授权只恢复到同一来源的卡片，原图始终使�
   assert.deepEqual(rows(ctx)[0], { label: '手机号', text: '*******3742', corrected: true })
   ctx.purpose = 'customer_support'
   ctx.edits = applyCardPurpose({ ...ctx, edits: resetForPurpose(ctx.edits) }, new Set())
+  assert.ok(!rows(ctx).some(r => r.label === '手机号'))
+  ctx.edits = changeMode(ctx, 'original')
+  ctx.edits = enterCard(ctx)
   assert.ok(!rows(ctx).some(r => r.label === '手机号'))
   assert.equal(ctx.edits.choices.find(c => c.fieldId === 'phone').correctedValue, '13900003742')
 })

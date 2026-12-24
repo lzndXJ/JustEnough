@@ -328,6 +328,28 @@ export function createSession(
     update(needsReset ? resetForPurpose(edits) : edits)
   }
 
+  // 整图重试时，先把有效的保护还原到仍在场的局部证据。新批次通过同值、同位置
+  // 匹配后再由 sanitizeStaleMaskRefs 扩展到全部位置，旧字段 ID 和展示许可不跨批次。
+  function localProtections(): Pick<Edits, 'cardLimits' | 'originalMaskIds'> {
+    if (!maskResults.size || (!edits.cardLimits?.size && !edits.originalMaskIds?.length)) return {}
+    const { fields, aliases } = currentResult()
+    const live = new Map(fields.map(field => [field.id, field]))
+    const cardLimits = new Map<string, { source: Field; visibility: 'hidden' }>()
+    const originalMaskIds: string[] = []
+    for (const result of maskResults.values()) {
+      for (const local of result.fields) {
+        const id = aliases.get(local.id) ?? local.id
+        const limit = edits.cardLimits?.get(id)
+        if (limit && limit.source === live.get(id)) cardLimits.set(local.id, { source: local, visibility: 'hidden' })
+        if (edits.originalMaskIds?.includes(id)) originalMaskIds.push(local.id)
+      }
+    }
+    return {
+      ...(cardLimits.size && { cardLimits }),
+      ...(originalMaskIds.length && { originalMaskIds }),
+    }
+  }
+
   async function recognize() {
     ensureOpen()
     if (edits.mode === 'card' && edits.cardPhoto) output.invalidate()
@@ -361,7 +383,10 @@ export function createSession(
             }
           }
         }
-        edits = { mode: edits.mode, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
+        edits = {
+          mode: edits.mode, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [],
+          ...localProtections(),
+        }
       }
       hasRecognized = true
       baseFields = result

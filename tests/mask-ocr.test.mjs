@@ -313,9 +313,9 @@ test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后�
 
 const area = { id: 'manual-a', x: 96, y: 116, width: 188, height: 40 }
 
-function regionSession(recognize, words, purpose = 'public_post') {
+function regionSession(recognize, words, purpose = 'public_post', renderAndVerify = services.renderAndVerify) {
   return createSession(source, purpose, {
-    ...services,
+    renderAndVerify,
     rules: basicRules,
     recognizer: {
       recognize,
@@ -365,11 +365,15 @@ test('只框选金额数字时合并到同位置的价格，撤销局部授权�
   }
 })
 
-test('局部金额并入整图重复价格时只继承保护，两处原价都遮挡，修正和展示许可不转移', async () => {
-  const [price] = extractFields([
-    [word('实付', 20, 120, 40), word('¥649.00', 100, 120)],
+function orderPrices(total = '¥649.00') {
+  return extractFields([
+    [word('实付', 20, 120, 40), word(total, 100, 120)],
     [word('单价', 20, 320, 40), word('¥649.00', 100, 320)],
   ], source)
+}
+
+test('局部金额并入整图重复价格时只继承保护，两处原价都遮挡，修正和展示许可不转移', async () => {
+  const [price] = orderPrices()
   assert.equal(price.occurrences.length, 2)
   const full = Promise.withResolvers()
   const session = regionSession(() => full.promise, () => [word('¥649.00', 4, 4)], 'recommend')
@@ -394,6 +398,92 @@ test('局部金额并入整图重复价格时只继承保护，两处原价都�
   enterCard(session)
   await assert.rejects(session.preview(), /EMPTY_CARD/)
   session.close()
+})
+
+test('整图重试合并局部价格时，原图预览保留手动框并遮挡两处原价', async () => {
+  const [price] = orderPrices()
+  assert.equal(price.occurrences.length, 2)
+  let fields = []
+  let rendered
+  const session = regionSession(async () => fields, () => [word('¥649.00', 4, 4)], 'recommend', input => {
+    rendered = input
+    return services.renderAndVerify(input)
+  })
+  await session.recognize()
+  await setMasks(session, [area])
+  const [local] = session.editorProps().fields
+  enterCard(session)
+  session.update(setFieldVisibility(session.editorProps(), local.id, 'price_band'))
+  const old = await session.preview()
+  fields = [price]
+  await session.recognize()
+  assert.throws(() => session.confirm(old), /STALE_PREVIEW/)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(changeMode(session.editorProps(), 'original'))
+  await session.preview()
+  assert.deepEqual(rendered.masks, [area, ...price.occurrences.map(o => o.rect)])
+  enterCard(session)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+
+  // 即使局部结果已合并，下一批次新增的第三个位置也应受到相同保护。
+  const third = { ...price.occurrences[1].rect, y: 516 }
+  fields = [{ ...price, id: 'new-price', occurrences: [...price.occurrences, { id: 'third', rect: third }] }]
+  await session.recognize()
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.ok(basicRules.resolve(session.editorProps()).extraMasks.includes(third))
+  await flush() // 旧位置保留为独立框，会触发局部识别并使正在生成的预览失效。
+  await session.preview()
+  assert.ok(rendered.masks.some(rect => rect.y === third.y))
+  session.close()
+})
+
+test('局部价格修正并授权全文后重试，只保留匹配的原图遮挡，不转移修正与卡片许可', async () => {
+  const [price] = orderPrices()
+  let fields = []
+  const session = regionSession(async () => fields, () => [word('¥649.00', 4, 4)], 'recommend')
+  await session.recognize()
+  await setMasks(session, [area])
+  const [local] = session.editorProps().fields
+  enterCard(session)
+  session.update(correctField(session.editorProps(), local.id, '¥629.00'))
+  session.update(setFieldVisibility(session.editorProps(), local.id, 'full'))
+  await session.preview()
+  fields = [price]
+  await session.recognize()
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.deepEqual(basicRules.resolve(session.editorProps()).extraMasks, price.occurrences.map(o => o.rect))
+  enterCard(session)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(setFieldVisibility(session.editorProps(), price.id, 'full'))
+  assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(row => [row.text, row.corrected]), [[price.value, false]])
+  session.close()
+})
+
+test('整图重试时，同位置异价和异位置同价都不继承局部限制，旧全文与修正均撤回', async () => {
+  for (const visibility of ['price_band', 'full']) {
+    let fields = []
+    const session = regionSession(async () => fields, () => [word('¥649.00', 4, 4)], 'recommend')
+    await session.recognize()
+    await setMasks(session, [area])
+    const [local] = session.editorProps().fields
+    enterCard(session)
+    session.update(correctField(session.editorProps(), local.id, '¥629.00'))
+    session.update(setFieldVisibility(session.editorProps(), local.id, visibility))
+    await session.preview()
+
+    // 仅修正值与框内的新实付金额相同，原识别值只与远处的单价相同。
+    fields = orderPrices('¥629.00')
+    await session.recognize()
+    const props = session.editorProps()
+    assert.equal(props.maskOcr.matchedExisting, 0)
+    assert.ok(fields.every(f => !props.edits.cardLimits?.has(f.id)))
+    assert.ok(props.edits.choices.every(c => c.visibility === 'hidden' && c.correctedValue === undefined))
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    session.update(changeMode(props, 'original'))
+    assert.ok(basicRules.resolve(session.editorProps()).extraMasks.every(rect => rect.y === area.y))
+    session.close()
+  }
 })
 
 test('整图标价与不含货币符号的普通文字只在同位置去重', async () => {

@@ -45,9 +45,9 @@ export function applyCardPurpose({ purpose, customTemplate, fields, edits }: Edi
   for (const choice of edits.originalDraft?.choices ?? []) {
     if (choice.visibility === 'hidden' && !choice.automatic) hidden.add(choice.fieldId)
   }
-  // 只有同用途且已经核对来源的卡片选择可恢复。原图的 full 不会进入这里。
+  // 同用途的卡片草稿也会保留冲突行的隐藏状态，避免推荐重新勾选。原图的 full 不会进入这里。
   const restored = new Map(edits.originalDraft ? edits.choices
-    .filter(c => !c.automatic && c.visibility !== 'hidden' && !manuallyHidden.has(c.fieldId))
+    .filter(c => !c.automatic && !manuallyHidden.has(c.fieldId))
     .map(c => [c.fieldId, c]) : [])
   const corrected = edits.choices.filter(c => c.correctedValue !== undefined)
   const excluded = new Set(corrected.map(c => c.fieldId))
@@ -80,7 +80,7 @@ export function applyCardPurpose({ purpose, customTemplate, fields, edits }: Edi
     choices: choices.flatMap((choice): FieldChoice[] => {
       const result = reviews.get(choice.fieldId)
       if (choice.visibility === 'hidden' || (result && 'row' in result)) return [choice]
-      return choice.correctedValue === undefined ? [] : [{ ...choice, visibility: 'hidden' }]
+      return choice.automatic ? [] : [{ ...choice, visibility: 'hidden' }]
     }),
   }
 }
