@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { extractFields, localRecognizer } from '../src/ocr/index.ts'
+import { preferTesseract } from '../src/ocr/local.ts'
 import { basicRules, getFieldMasks } from '../src/rules/index.ts'
 import { source } from './fixtures.ts'
 
@@ -13,6 +14,22 @@ function context(fields, purpose = 'public_post', choices = []) {
     fields, purpose, edits: { mode: 'original', choices, rejectedSuggestionIds: [], masks: [], cardOrder: [] },
   }
 }
+
+test('网页整图识别只为低内存桌面浏览器跳过 PaddleOCR', () => {
+  for (const [name, device, direct] of [
+    ['普通桌面', { userAgent: 'Windows NT', deviceMemory: 8 }, false],
+    ['未报告内存', { userAgent: 'Macintosh' }, false],
+    ['低内存桌面', { userAgent: 'Macintosh', maxTouchPoints: 0, deviceMemory: 4 }, true],
+    ['触屏电脑', { userAgent: 'Windows NT', maxTouchPoints: 10, deviceMemory: 2 }, true],
+    ['仅移动标记', { userAgentData: { mobile: true }, deviceMemory: 2 }, false],
+    ['Android', { userAgent: 'Linux; Android 14', userAgentData: { mobile: false }, deviceMemory: 4 }, false],
+    ['iPhone', { userAgent: 'iPhone', deviceMemory: 2 }, false],
+    ['iPad', { userAgent: 'iPad', deviceMemory: 4 }, false],
+    ['桌面模式 iPad', { userAgent: 'Macintosh', maxTouchPoints: 5, deviceMemory: 4 }, false],
+  ]) {
+    assert.equal(preferTesseract('https://example.com', device), direct, name)
+  }
+})
 
 test('真实识别入口在取消任务后不再启动 OCR', async () => {
   const controller = new AbortController()
