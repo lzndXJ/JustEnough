@@ -3,7 +3,7 @@ import test from 'node:test'
 import { cardGuidance, previewGuidance } from '../src/app/previewGuidance.ts'
 import { chooseFields, editArea, fieldRows, keepVisible } from '../src/editor/fieldState.ts'
 import { manualReviewNotice } from '../src/editor/fields.ts'
-import { basicRules } from '../src/rules/index.ts'
+import { applyCardPurpose, basicRules, changeMode, setFieldVisibility } from '../src/rules/index.ts'
 
 const rect = (x, width = 30) => ({ x, y: 10, width, height: 12 })
 const field = (kind, ...rects) => ({
@@ -120,6 +120,37 @@ const limited = {
   mode: 'original', choices: [], masks: [], cardOrder: [], rejectedSuggestionIds: [],
   cardLimits: new Map([['price', { source: price, visibility: 'price_band' }]]),
 }
+
+test('仅查看信息卡后，逐处保留的号码仍提示一处可见，不跳转到已遮住的位置', () => {
+  const fields = [field('phone', rect(10), rect(160))]
+  const initial = original(fields, { ...limited, cardLimits: undefined })
+  const partial = original(fields, editArea(initial.state, initial.rows, initial.rows[0].areas[0]))
+  const before = original(fields, keepVisible(partial.state.edits, partial.rows[0]))
+  assert.deepEqual(before.note.pending, [{ id: 'phone', label: '手机号码（1 处）', canLocate: false }])
+  const card = { ...before.state, edits: changeMode(before.state, 'card') }
+  const edits = applyCardPurpose(card, new Set())
+  const after = original(fields, changeMode({ ...card, edits }, 'original'))
+  assert.deepEqual(after.state.edits.masks, before.state.edits.masks)
+  assert.deepEqual(after.state.edits.rejectedSuggestionIds, before.state.edits.rejectedSuggestionIds)
+  assert.deepEqual(after.note, before.note)
+  assert.deepEqual(after.masks, [])
+})
+
+test('卡片精细区间覆盖旧的原图保留决定，两个金额位置不再提示可见', () => {
+  const repeated = { ...field('price', rect(10), rect(160)), value: '¥649.00' }
+  const fields = [repeated]
+  const initial = original(fields, { ...limited, cardLimits: undefined })
+  const before = original(fields, chooseFields(initial.state.edits, initial.rows, false))
+  assert.equal(before.note.pending[0].label, '金额（2 处）')
+  const card = { ...before.state, edits: changeMode(before.state, 'card') }
+  const edits = setFieldVisibility({ ...card, edits: applyCardPurpose(card, new Set()) }, 'price', 'price_band')
+  const after = original(fields, changeMode({ ...card, edits }, 'original'))
+  assert.deepEqual(after.masks, [rect(10), rect(160)])
+  assert.equal(after.rows[0].count, 2)
+  assert.deepEqual(after.note.pending, [])
+  assert.deepEqual(after.note.retained, [])
+  assert.deepEqual(after.note.review, [])
+})
 
 test('移开或缩小单价框，信息卡补遮原位，删除独立框也不会授权展示', () => {
   const before = original([price], { ...limited, choices: [{ fieldId: 'price', visibility: 'hidden' }] })

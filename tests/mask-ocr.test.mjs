@@ -257,8 +257,8 @@ test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后�
           if (call === 1) {
             return [{
               id: `mask-ocr-${maskId}-1`,
-              kind: 'other',
-              value: '临时文字内容',
+              kind: 'phone',
+              value: '13800000268',
               sourceMaskId: maskId,
               occurrences: [{ id: `mask-ocr-${maskId}-1-1`, rect, sourceMaskId: maskId }],
             }]
@@ -279,11 +279,16 @@ test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后�
     assert.deepEqual(events.at(-1), { invalidated: true })
     assert.equal(session.editorProps().fields.length, 1)
 
-    // 2. 切到信息卡再回原图，生成含 mask-ocr-manual-1-1 选择的历史快照
+    // 2. 主动选择仅留后四位，生成同时含原图保护和卡片许可的历史快照。
+    const id = session.editorProps().fields[0].id
     session.update(changeMode(session.editorProps(), 'card'))
+    session.update(setFieldVisibility(session.editorProps(), id, 'last_four'))
+    assert.equal(basicRules.resolve(session.editorProps()).rows[0].text, '*******0268')
     session.update(changeMode(session.editorProps(), 'original'))
     const snapshotBeforeDelete = session.editorProps().edits
-    assert.ok(snapshotBeforeDelete.choices.some(c => c.fieldId === 'mask-ocr-manual-1-1'))
+    assert.ok(snapshotBeforeDelete.choices.some(c => c.fieldId === id && c.visibility === 'hidden'))
+    assert.ok(snapshotBeforeDelete.cardLimits.has(id))
+    assert.equal(snapshotBeforeDelete.cardDraft.entries.get(id).choice.visibility, 'last_four')
 
     // 3. 删除手动框
     session.update({ ...snapshotBeforeDelete, masks: [], choices: [] })
@@ -299,6 +304,8 @@ test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后�
     const afterUndo = session.editorProps()
     assert.deepEqual(afterUndo.edits.masks, [mask], mode + ' 应保留手动遮挡框')
     assert.equal(afterUndo.edits.choices.some(c => c.fieldId.startsWith('mask-ocr-')), false, mode)
+    assert.ok(!afterUndo.edits.cardLimits?.has(id))
+    assert.ok(!afterUndo.edits.cardDraft?.entries.has(id))
     const preview = await session.preview()
     assert.ok(preview.file.size > 0, mode + ' 应可正常预览原图')
   }
@@ -306,8 +313,8 @@ test('回归 P2-3 & P2-4：异步失效信号准确区分，且撤销删框后�
 
 const area = { id: 'manual-a', x: 96, y: 116, width: 188, height: 40 }
 
-function regionSession(recognize, words) {
-  return createSession(source, 'public_post', {
+function regionSession(recognize, words, purpose = 'public_post') {
+  return createSession(source, purpose, {
     ...services,
     rules: basicRules,
     recognizer: {
@@ -322,6 +329,11 @@ function regionSession(recognize, words) {
 async function setMasks(session, masks) {
   session.update({ ...session.editorProps().edits, masks })
   await flush()
+}
+
+function enterCard(session) {
+  const props = session.editorProps()
+  session.update(applyCardPurpose({ ...props, edits: changeMode(props, 'card') }, new Set()))
 }
 
 test('只框选金额数字时合并到同位置的价格，撤销局部授权，保留区间展示', async () => {
@@ -351,6 +363,37 @@ test('只框选金额数字时合并到同位置的价格，撤销局部授权�
     assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(r => r.text), ['约 1000–5000 元'])
     session.close()
   }
+})
+
+test('局部金额并入整图重复价格时只继承保护，两处原价都遮挡，修正和展示许可不转移', async () => {
+  const [price] = extractFields([
+    [word('实付', 20, 120, 40), word('¥649.00', 100, 120)],
+    [word('单价', 20, 320, 40), word('¥649.00', 100, 320)],
+  ], source)
+  assert.equal(price.occurrences.length, 2)
+  const full = Promise.withResolvers()
+  const session = regionSession(() => full.promise, () => [word('¥649.00', 4, 4)], 'recommend')
+  const pending = session.recognize()
+  await setMasks(session, [area])
+  const [local] = session.editorProps().fields
+  enterCard(session)
+  session.update(correctField(session.editorProps(), local.id, '¥629.00'))
+  session.update(setFieldVisibility(session.editorProps(), local.id, 'price_band'))
+  const old = await session.preview()
+  full.resolve([price])
+  await pending
+  const merged = session.editorProps()
+  assert.deepEqual(merged.fields.map(f => f.id), [price.id])
+  assert.ok(merged.edits.choices.every(c => c.visibility === 'hidden' && c.correctedValue === undefined))
+  assert.throws(() => session.confirm(old), /STALE_PREVIEW/)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(changeMode(merged, 'original'))
+  const props = session.editorProps()
+  assert.deepEqual(props.edits.masks, [area])
+  assert.deepEqual(basicRules.resolve(props).extraMasks, price.occurrences.map(o => o.rect))
+  enterCard(session)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.close()
 })
 
 test('整图标价与不含货币符号的普通文字只在同位置去重', async () => {
@@ -467,6 +510,7 @@ test('重试整图识别时重新匹配已去重的局部字段，整图漏识�
   for (found of [true, false, true]) {
     await session.recognize()
     const props = session.editorProps()
+    assert.deepEqual(props.edits.masks, [area], '来源框已覆盖全部旧位置，不应重复添加阻止重新授权的遮挡框')
     assert.equal(props.fields.length, 1)
     assert.equal(props.fields[0].occurrences[0].sourceMaskId, area.id)
     assert.equal(props.maskOcr.matchedExisting, Number(found))
@@ -476,6 +520,57 @@ test('重试整图识别时重新匹配已去重的局部字段，整图漏识�
     session.update(setFieldVisibility(session.editorProps(), props.fields[0].id, 'last_four'))
     await session.preview()
   }
+  session.close()
+})
+
+test('同一来源的卡片选择不受远处无字框影响，移走来源框后必须重新授权', async () => {
+  const phone = '13800000268'
+  const base = extractFields([[word(phone, 100, 120)]], source)
+  const session = regionSession(async () => base, rect => rect.y > 200 ? [] : [word(phone, 4, 4)])
+  await session.recognize()
+  await setMasks(session, [area])
+  enterCard(session)
+  session.update(setFieldVisibility(session.editorProps(), base[0].id, 'last_four'))
+  session.update(changeMode(session.editorProps(), 'original'))
+  const unrelated = { ...area, id: 'manual-b', y: 300 }
+  await setMasks(session, [area, unrelated])
+  enterCard(session)
+  assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(r => r.text), ['*******0268'])
+  const previous = await session.preview()
+  session.update(changeMode(session.editorProps(), 'original'))
+  await setMasks(session, [{ ...area, y: 420 }, unrelated])
+  enterCard(session)
+  assert.throws(() => session.confirm(previous), /STALE_PREVIEW/)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.close()
+})
+
+test('卡片全文被手动框拦截时，迟到的局部识别不能自动将冲突转为有效授权', async () => {
+  const phone = '13800000268'
+  const [base] = extractFields([[word(phone, 100, 120)]], source)
+  const local = Promise.withResolvers()
+  const updated = Promise.withResolvers()
+  const session = createSession(source, 'recommend', {
+    ...services, rules: basicRules,
+    recognizer: { recognize: async () => [base], recognizeRegion: () => local.promise },
+    onAsyncUpdate: updated.resolve,
+  })
+  await session.recognize()
+  session.update({ ...session.editorProps().edits, masks: [area] })
+  enterCard(session)
+  session.update(setFieldVisibility(session.editorProps(), base.id, 'full'))
+  await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  local.resolve(extractRegionFields([[word(phone, 4, 4)]], area, area, source, area.id))
+  await updated.promise
+  const props = session.editorProps()
+  assert.equal(props.fields[0].occurrences[0].sourceMaskId, area.id)
+  assert.ok(!props.edits.choices.some(c => c.fieldId === base.id && c.visibility !== 'hidden'))
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(changeMode(props, 'original'))
+  enterCard(session)
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(setFieldVisibility(session.editorProps(), base.id, 'last_four'))
+  assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(r => r.text), ['*******0268'])
   session.close()
 })
 

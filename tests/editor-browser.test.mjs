@@ -570,6 +570,60 @@ describe('浏览器编辑器交互回归', {
     assert.deepEqual(await side(), ['price', 'product'])
   })
 
+  test('连续五次往返保留原图手动框、信息卡排序、手选区间和自选照片，每次重新生成预览', async t => {
+    const page = await openPage(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const enter = async () => {
+      await button('信息卡').click()
+      assert.match(await page.locator('#mode-description').innerText(), /预计展示 2 项/)
+      await button('进入信息卡').click()
+    }
+    await page.getByRole('radio', { name: '推荐朋友' }).check()
+    const box = await page.locator('.picture:not(.unmeasured)').boundingBox()
+    await page.mouse.move(box.x + box.width * .75, box.y + box.height * .17)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * .93, box.y + box.height * .30, { steps: 4 })
+    await page.mouse.up()
+    const manual = page.locator('[data-area-id="manual-1"]')
+    const rect = await manual.getAttribute('style')
+    await enter()
+    await button('编辑单价').click()
+    await button('精细区间').click()
+    const product = page.getByRole('checkbox', { name: '展示商品名称' })
+    await product.press('Alt+ArrowUp')
+    await product.press('Alt+ArrowUp')
+    await button('更换照片').click()
+    const crop = await cropBounds(page)
+    await page.mouse.move(crop.x + crop.width * .08, crop.y + crop.height * .20)
+    await page.mouse.down()
+    await page.mouse.move(crop.x + crop.width * .22, crop.y + crop.height * .34)
+    await page.mouse.up()
+    const selection = page.locator('.crop-source .selection')
+    const saved = await selection.getAttribute('style')
+    await button('使用选区').click()
+    const preview = page.getByAltText('即将交付的处理副本')
+    const urls = new Set()
+    for (let i = 0; i < 5; i++) {
+      await button('调整商品照片').waitFor()
+      urls.add(await preview.getAttribute('src'))
+      await button('原图遮挡').click()
+      if (!i) await button('确认返回').click()
+      assert.equal(await page.locator('.picture .mask').count(), 7)
+      assert.equal(await manual.getAttribute('style'), rect)
+      assert.equal(await page.getByRole('checkbox', { name: /商品名称/ }).isChecked(), false)
+      assert.ok(await page.getByRole('checkbox', { name: /单价/ }).isChecked())
+      await enter()
+      assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['H7 无线降噪耳机', '约 600–700 元'])
+      assert.ok(await button('撤销').isDisabled())
+      await button('更换照片').click()
+      assert.equal(await selection.getAttribute('style'), saved)
+      await button('取消').click()
+    }
+    await button('调整商品照片').waitFor()
+    urls.add(await preview.getAttribute('src'))
+    assert.equal(urls.size, 6)
+  })
+
   async function delayRecognition(page) {
     await page.evaluate(async () => {
       const { localRecognizer } = await import('/src/ocr/index.ts')
@@ -930,7 +984,7 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await page.locator('#preview-result').innerText(), 'OK')
   })
 
-  test('信息卡中的展示授权切回原图后自动撤回并清空历史，预览 PNG 手机号区域保持全黑；卡片工作台按脱敏文本与明确授权计数', async t => {
+  test('信息卡单独授权显示手机全文不解除原图手动保护，返回清空历史，预览 PNG 手机号区域保持全黑', async t => {
     const page = await openPage(t)
     await page.locator('.picture img').waitFor({ state: 'visible' })
     const button = (name) => page.getByRole('button', { name, exact: true })
@@ -957,7 +1011,11 @@ describe('浏览器编辑器交互回归', {
       assert.equal(allBlack, true, '原图预览 PNG 中手机号矩形区域必须逐像素全黑')
     }
 
-    // 1. 首次预览确认示例订单手机号区域已全黑
+    // 1. 重新勾选手机号，把自动建议改为明确的手动保护。
+    const phone = page.getByRole('checkbox', { name: /手机号码/ })
+    await phone.click()
+    await phone.click()
+    assert.ok(await phone.isChecked())
     await button('预览处理结果').click()
     await assertPhoneRegionAllBlack()
     await button('返回修改').click()
@@ -991,9 +1049,11 @@ describe('浏览器编辑器交互回归', {
     await button('原图遮挡').click()
     await button('确认返回').click()
 
-    // 跨模式撤销历史已清空，撤销按钮不可用，按 Ctrl+Z 也不能恢复信息卡里的公开许可
+    // 紧随卡片用途切换，原图只保留显式手动保护。不能跨模式撤销。
     assert.equal(await button('撤销').isDisabled(), true)
     await page.keyboard.press('Control+z')
+    assert.ok(await phone.isChecked())
+    assert.equal(await page.locator('.picture .mask').count(), 1)
 
     // 5. 切回原图后再次预览：手机号区域必须依然逐像素全黑
     await button('预览处理结果').click()

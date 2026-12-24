@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
-import { basicRules } from '../src/rules/index.ts'
+import { basicRules, setFieldVisibility } from '../src/rules/index.ts'
 import {
   buildCardLayoutItems,
   formatCardDisplayText,
@@ -32,32 +32,47 @@ const baseEdits = {
   rejectedSuggestionIds: ['recipient'],
 }
 
-test('切换原图与信息卡模式保留手动画框与修正值，但撤回跨模式展示许可并重置全体原图字段遮挡', () => {
+test('原图保留与卡片全文许可各自生效，往返保留手动框、修正值和当前用途决定', () => {
   const cardMode = setEditorMode({ fields: sampleFields, edits: baseEdits }, 'card')
   assert.equal(cardMode.mode, 'card')
   assert.deepEqual(cardMode.masks, baseEdits.masks)
   assert.deepEqual(cardMode.rejectedSuggestionIds, [])
   // 原图的 full 许可不得带入信息卡，修正值仍保留
-  assert.deepEqual(cardMode.choices, [
-    { fieldId: 'phone', visibility: 'hidden', correctedValue: '139 0000 1234' },
-    { fieldId: 'order_id', visibility: 'hidden' },
-  ])
+  assert.deepEqual(cardMode.choices, [baseEdits.choices[0]])
+  assert.throws(() => resolve(sampleFields, cardMode), /EMPTY_CARD/)
   assert.equal(setEditorMode({ fields: sampleFields, edits: cardMode }, 'card'), cardMode)
 
-  // 在信息卡中授权手机号允许展示后，切回原图必须撤回该许可，并将全部已识别字段设为 hidden
-  const cardAuthorized = {
-    ...cardMode,
-    choices: [{ fieldId: 'phone', visibility: 'full', correctedValue: '139 0000 1234' }],
-  }
+  const cardAuthorized = setFieldVisibility({ fields: sampleFields, edits: cardMode }, 'phone', 'full')
+  const expected = [{ label: '手机号', text: '139 0000 1234', corrected: true }]
+  assert.deepEqual(resolve(sampleFields, cardAuthorized), expected)
   const backToOriginal = setEditorMode({ fields: sampleFields, edits: cardAuthorized }, 'original')
   assert.equal(backToOriginal.mode, 'original')
   assert.deepEqual(backToOriginal.masks, baseEdits.masks)
-  assert.deepEqual(backToOriginal.choices, [
-    { fieldId: 'recipient', visibility: 'hidden' },
-    { fieldId: 'phone', visibility: 'hidden', correctedValue: '139 0000 1234' },
-    { fieldId: 'address', visibility: 'hidden' },
-    { fieldId: 'order_id', visibility: 'hidden' },
-  ])
+  assert.deepEqual(backToOriginal.choices, baseEdits.choices)
+  assert.deepEqual(backToOriginal.rejectedSuggestionIds, baseEdits.rejectedSuggestionIds)
+  const original = { fields: sampleFields, edits: backToOriginal }
+  assert.deepEqual(basicRules.resolve(original).extraMasks, [sampleFields[1].occurrences[0].rect])
+  assert.deepEqual(resolve(sampleFields, setEditorMode(original, 'card')), expected)
+  // 原图像素虽然没有变化，再次主动选择遮挡仍应撤回较早的卡片授权。
+  const hidden = setFieldVisibility(original, 'phone', 'hidden')
+  const cardAfterHide = setEditorMode({ ...original, edits: hidden }, 'card')
+  assert.throws(() => resolve(sampleFields, cardAfterHide), /EMPTY_CARD/)
+  assert.equal(cardAfterHide.choices[0].correctedValue, '139 0000 1234')
+})
+
+test('恢复照片时重新核对识别状态、最新字段和手动框，不能沿用失效的选区', () => {
+  const context = { fields: sampleFields, image: source, recognition: 'ready', edits: baseEdits }
+  const cardPhoto = { x: 300, y: 300, width: 100, height: 100 }
+  const edited = { ...setEditorMode(context, 'card'), cardPhoto }
+  const original = setEditorMode({ ...context, edits: edited }, 'original')
+  const resume = overrides => setEditorMode({ ...context, edits: original, ...overrides }, 'card')
+  assert.equal(original.cardPhoto, undefined)
+  assert.deepEqual(resume({}).cardPhoto, cardPhoto)
+  for (const recognition of ['loading', 'unavailable']) assert.equal(resume({ recognition }).cardPhoto, undefined)
+  const field = { ...sampleFields[0], occurrences: [{ id: 'new', rect: cardPhoto }] }
+  assert.equal(resume({ fields: [field, ...sampleFields.slice(1)] }).cardPhoto, undefined)
+  const overlap = { id: 'manual-2', ...cardPhoto }
+  assert.equal(resume({ edits: { ...original, masks: [...original.masks, overlap] } }).cardPhoto, undefined)
 })
 
 test('卡片字段顺序归一化自动过滤过期 ID、去重并追加新识别字段', () => {

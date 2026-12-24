@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
 import { applySuggestions, canvasAreas, chooseFields, editArea, fieldRows, keepVisible } from '../src/editor/fieldState.ts'
-import { basicRules } from '../src/rules/index.ts'
+import { applyCardPurpose, basicRules, changeMode, setFieldVisibility } from '../src/rules/index.ts'
 import { address, mask, services, source } from './fixtures.ts'
 
 const phone = {
@@ -35,6 +35,11 @@ async function start(...recognitionResults) {
   const rows = () => fieldRows(session.editorProps())
   const edits = () => session.editorProps().edits
   return { session, rows, edits, rendered: () => rects(output.masks) }
+}
+
+function enterCard(session) {
+  const ctx = session.editorProps()
+  session.update(applyCardPurpose({ ...ctx, edits: changeMode(ctx, 'card') }, new Set()))
 }
 
 test('批量采纳跳过明确保留项，撤销和重做快照同时恢复建议、遮挡与保留状态', async () => {
@@ -236,6 +241,80 @@ test('保留其余后切换用途，保留单处遮挡，其他位置需重新�
   assert.equal(rows()[0].kept, false)
   assert.deepEqual(rows()[0].pending.map(a => a.rect), [phone.occurrences[1].rect])
   session.update(applySuggestions(edits(), rows()))
+  await session.preview()
+  assert.deepEqual(rendered(), phone.occurrences.map(o => o.rect))
+})
+
+test('往返保留逐处决定和移动后的独立框，卡片新增隐藏只撤销对应字段的保留', async () => {
+  const { session, rows, edits, rendered } = await start([phone, order, address])
+  session.update(editArea(session.editorProps(), rows(), rows()[0].pending[0]))
+  session.update(keepVisible(edits(), rows()[0]))
+  session.update(chooseFields(edits(), [rows()[2]], false))
+  session.update(chooseFields(edits(), [rows()[1]], true))
+  session.update(editArea(session.editorProps(), rows(), rows()[1].areas[0], manual))
+  const before = edits()
+  assert.equal(rows()[0].keptCount, 1)
+  assert.equal(rows()[1].pending.length, 1)
+  const preview = await session.preview()
+  const originalRects = rendered()
+  enterCard(session)
+  assert.throws(() => session.confirm(preview), /STALE_PREVIEW/)
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.deepEqual(edits().masks, before.masks)
+  assert.deepEqual(edits().rejectedSuggestionIds, before.rejectedSuggestionIds)
+  assert.equal(rows()[0].keptCount, 1)
+  assert.equal(rows()[1].pending.length, 1)
+  await session.preview()
+  assert.deepEqual(rendered(), originalRects)
+  enterCard(session)
+  session.update(setFieldVisibility(session.editorProps(), phone.id, 'hidden'))
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.deepEqual(edits().rejectedSuggestionIds, [address.id])
+  assert.equal(rows()[0].count, 2)
+  assert.equal(rows()[2].kept, true)
+  assert.deepEqual(rects(edits().masks.filter(m => !m.id.startsWith('spot:'))), rects([manual]))
+})
+
+test('移走价格框后，卡片改为全文也不能解除原位置的自动保护', async () => {
+  const price = { id: 'price', kind: 'price', value: '¥649.00', occurrences: order.occurrences }
+  const { session, rows, rendered } = await start([price])
+  session.changePurpose('recommend')
+  enterCard(session)
+  session.update(setFieldVisibility(session.editorProps(), price.id, 'price_band'))
+  session.update(changeMode(session.editorProps(), 'original'))
+  session.update(editArea(session.editorProps(), rows(), rows()[0].areas[0], manual))
+  assert.equal(rows()[0].protectedByCard, true)
+  const expected = rects([manual, price.occurrences[0].rect])
+  await session.preview()
+  assert.deepEqual(rendered(), expected)
+
+  enterCard(session)
+  assert.equal(basicRules.resolve(session.editorProps()).rows[0].text, '约 600–700 元')
+  session.update(setFieldVisibility(session.editorProps(), price.id, 'full'))
+  assert.equal(basicRules.resolve(session.editorProps()).rows[0].text, price.value)
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.equal(rows()[0].hidden, true)
+  await session.preview()
+  assert.deepEqual(rendered(), expected)
+})
+
+test('卡片内改用自定义模板后，按新模板补遮挡，自己选择仍保留手动保护', async () => {
+  const { session, rows, edits, rendered } = await start([phone, order, address])
+  session.update(chooseFields(edits(), [rows()[0]], true))
+  session.update(chooseFields(edits(), [rows()[1]], false))
+  enterCard(session)
+  session.update(setFieldVisibility(session.editorProps(), order.id, 'full'))
+  session.changePurpose('custom', { id: 'order-only', name: '遮编号', hideKinds: ['order_id'] })
+  session.update(applyCardPurpose(session.editorProps(), new Set()))
+  await assert.rejects(session.preview(), /EMPTY_CARD/)
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.deepEqual(rows().map(row => row.count), [2, 1, 0])
+  assert.deepEqual(edits().rejectedSuggestionIds, [])
+  enterCard(session)
+  session.changePurpose('custom')
+  session.update(applyCardPurpose(session.editorProps(), new Set()))
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.deepEqual(rows().map(row => row.count), [2, 0, 0])
   await session.preview()
   assert.deepEqual(rendered(), phone.occurrences.map(o => o.rect))
 })

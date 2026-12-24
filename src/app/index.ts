@@ -1,7 +1,7 @@
 import type { CustomPurposeTemplate, Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
-import { photoAllowed, getFieldMasks, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
+import { changeMode, photoAllowed, implicitMaskIds, knownFieldRects, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
 import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
 import { priceValue } from '../priceLabels.ts'
 
@@ -47,9 +47,10 @@ function sameValue(candidate: Field, base: Field): boolean {
 }
 
 /** 始终从原始证据重新关联。一个位置只豁免一个来源框，其余重叠框仍由卡片规则拦截。 */
-function mergeMaskFields(baseFields: readonly Field[], results: ReadonlyMap<string, RegionResult>) {
+function mergeMaskFields(baseFields: readonly Field[], results: ReadonlyMap<string, RegionResult>, previous?: readonly Field[]) {
   const base = [...baseFields]
   const unique: Field[] = []
+  const aliases = new Map<string, string>()
   let matchedExisting = 0
   let ignoredImages = 0
   for (const [maskId, { region, fields }] of results) {
@@ -66,6 +67,7 @@ function mergeMaskFields(baseFields: readonly Field[], results: ReadonlyMap<stri
       }
       matched = true
       const field = base[index]!
+      aliases.set(candidate.id, field.id)
       base[index] = {
         ...field,
         ...(candidate.needsTextReview ? { needsTextReview: true } : {}),
@@ -76,7 +78,17 @@ function mergeMaskFields(baseFields: readonly Field[], results: ReadonlyMap<stri
     }
     if (matched) matchedExisting++
   }
-  return { fields: [...base, ...unique], status: { extracted: unique.length, matchedExisting, ignoredImages } }
+  // 仅同一整图批次复用。无关框的识别结果不能让未变的来源、文字核对状态和档位失效。
+  base.forEach((field, index) => {
+    const old = previous?.[index]
+    if (old && old !== field && field !== baseFields[index]
+      && old.needsTextReview === field.needsTextReview
+      && old.labels?.join('\0') === field.labels?.join('\0')
+      && field.occurrences.every((occ, i) => occ.sourceMaskId === old.occurrences[i]?.sourceMaskId)) {
+      base[index] = old
+    }
+  })
+  return { fields: [...base, ...unique], aliases, status: { extracted: unique.length, matchedExisting, ignoredImages } }
 }
 
 function sameCustomTemplate(a?: CustomPurposeTemplate, b?: CustomPurposeTemplate): boolean {
@@ -121,6 +133,7 @@ export function createSession(
     return file
   })
   let baseFields: readonly Field[] = []
+  let hasRecognized = false
   const maskResults = new Map<string, RegionResult>()
   const maskSignatures = new Map<string, string>()
   const maskTasks = new Map<string, AbortController>()
@@ -143,18 +156,56 @@ export function createSession(
     return merged ??= mergeMaskFields(baseFields, maskResults)
   }
 
-  /** 清理 edits 中已不存在于当前字段集合的局部 OCR 字段引用，保留所有手动遮挡框与其他字段选择。 */
-  function sanitizeStaleMaskRefs(target: Edits): Edits {
-    const liveIds = new Set(currentResult().fields.map(f => f.id))
-    const isStaleMaskField = (id: string) => id.startsWith('mask-ocr-') && !liveIds.has(id)
-    const nextChoices = target.choices.filter(c => !isStaleMaskField(c.fieldId))
+  /** 只允许同一来源继续使用许可。局部字段并入整图时，仅将保护决定传给合并后的全部位置。 */
+  function sanitizeStaleMaskRefs(target: Edits, before?: readonly Field[]): Edits {
+    const { fields, aliases } = currentResult()
+    const live = new Map(fields.map(field => [field.id, field]))
+    let dirty = false
+    function isStaleMaskField(id: string) {
+      const stale = id.startsWith('mask-ocr-') && !live.has(id)
+      if (stale) dirty = true
+      return stale
+    }
+    const changed = new Set(before?.filter(f => live.has(f.id) && live.get(f.id) !== f).map(f => f.id))
+    const cardLimits = new Map(target.cardLimits)
+    const protect = (id: string) => {
+      dirty = true
+      const source = live.get(aliases.get(id) ?? id)
+      if (source) cardLimits.set(source.id, { source, visibility: 'hidden' })
+    }
+    const nextChoices = target.choices.filter(c => {
+      if (isStaleMaskField(c.fieldId)) return false
+      if (target.mode !== 'card' || !changed.has(c.fieldId)) return true
+      protect(c.fieldId)
+      return false
+    })
     const nextOrder = target.cardOrder.filter(id => !isStaleMaskField(id))
     const nextRejected = target.rejectedSuggestionIds.filter(id => !isStaleMaskField(id))
-    if (nextChoices.length === target.choices.length
-      && nextOrder.length === target.cardOrder.length
-      && nextRejected.length === target.rejectedSuggestionIds.length) return target
+    const entries = new Map(target.cardDraft?.entries)
+    for (const [id, entry] of entries) {
+      if (live.get(id) === entry.source) continue
+      if (live.has(id)) protect(id)
+      dirty = true
+      entries.delete(id)
+    }
+    for (const [id, limit] of target.cardLimits ?? []) {
+      if (live.get(id) === limit.source) continue
+      if (isStaleMaskField(id)) cardLimits.delete(id)
+      protect(id)
+    }
+    const originalMaskIds = target.originalMaskIds?.map(id => {
+      if (aliases.has(id)) dirty = true
+      return aliases.get(id) ?? id
+    }).filter(id => !isStaleMaskField(id))
+    const draft = target.originalDraft
+    const originalChoices = draft?.choices.filter(c => !isStaleMaskField(c.fieldId))
+    if (!dirty) return target
     return {
       ...target,
+      ...(target.cardDraft && { cardDraft: { ...target.cardDraft, entries } }),
+      cardLimits,
+      ...(originalMaskIds && { originalMaskIds }),
+      ...(draft && originalChoices && { originalDraft: { ...draft, choices: originalChoices } }),
       choices: nextChoices,
       cardOrder: nextOrder,
       rejectedSuggestionIds: nextRejected,
@@ -165,7 +216,7 @@ export function createSession(
     maskTasks.get(maskId)?.abort()
     maskTasks.delete(maskId)
     maskSignatures.delete(maskId)
-    if (maskResults.delete(maskId)) merged = undefined
+    if (maskResults.delete(maskId)) merged = mergeMaskFields(baseFields, maskResults, merged?.fields)
   }
 
   /** 对新增或尺寸/位置发生变化的手动遮挡框异步触发本地 OCR 识别。 */
@@ -195,8 +246,10 @@ export function createSession(
         .then(extracted => {
           if (closed || controller.signal.aborted || maskSignatures.get(mask.id) !== signature) return
           maskTasks.delete(mask.id)
+          const before = currentResult().fields
           maskResults.set(mask.id, { region: maskRect, fields: extracted })
-          merged = undefined
+          merged = mergeMaskFields(baseFields, maskResults, before)
+          edits = sanitizeStaleMaskRefs(edits, before)
           const invalidated = extracted.length > 0
           if (invalidated) output.invalidate()
           services.onAsyncUpdate?.({ invalidated })
@@ -237,7 +290,8 @@ export function createSession(
     purpose = next
     customTemplate = resolvedTemplate
     // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
-    const needsReset = !!edits.cardPhoto || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
+    const needsReset = edits.originalDraft || edits.cardDraft || edits.cardPhoto || edits.originalMaskIds?.length
+      || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
     update(needsReset ? resetForPurpose(edits) : edits)
   }
 
@@ -255,17 +309,20 @@ export function createSession(
     try {
       const result = await services.recognizer.recognize(image, controller.signal)
       if (controller.signal.aborted) return
-      if (baseFields.length) {
+      if (hasRecognized) {
         // 字段 ID 只在当前批次内有效。保留已遮住的原图像素，旧许可不能转移给新内容。
         const masks = [...edits.masks]
-        if (edits.mode === 'original') {
-          const hidden = new Set(edits.choices.filter(c => c.visibility === 'hidden').map(c => c.fieldId))
+        if (edits.mode === 'original' || edits.originalDraft || edits.cardLimits?.size || edits.originalMaskIds?.length) {
+          const original = changeMode(editorProps(), 'original')
+          const hidden = implicitMaskIds(original)
+          for (const c of original.choices) if (c.visibility === 'hidden') hidden.add(c.fieldId)
           const ids = new Set(masks.map(mask => mask.id))
           let serial = 0
           for (const field of baseFields) {
             if (!hidden.has(field.id)) continue
-            for (const rect of getFieldMasks(field) ?? []) {
-              if (masks.some(m => m.x === rect.x && m.y === rect.y && m.width === rect.width && m.height === rect.height)) continue
+            for (const rect of knownFieldRects(field)) {
+              if (masks.some(m => m.x <= rect.x && m.y <= rect.y
+                && m.x + m.width >= rect.x + rect.width && m.y + m.height >= rect.y + rect.height)) continue
               while (ids.has('prior-' + serial)) serial++
               masks.push({ ...rect, id: 'prior-' + serial++ })
             }
@@ -273,6 +330,7 @@ export function createSession(
         }
         edits = { mode: edits.mode, masks, choices: [], cardOrder: [], rejectedSuggestionIds: [] }
       }
+      hasRecognized = true
       baseFields = result
       merged = undefined
       edits = sanitizeStaleMaskRefs(edits)

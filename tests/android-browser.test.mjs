@@ -171,7 +171,7 @@ test('Android 离线资源与手机界面（模拟原生消息）', { skip }, as
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   })
 
-  await t.test('相册传入真实文件，读取失败和拒绝换图保留编辑', async t => {
+  await t.test('相册导入后查看信息卡不改变原图，读取失败和拒绝换图保留编辑', async t => {
     const page = await open(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await page.evaluate(async () => {
@@ -195,6 +195,14 @@ test('Android 离线资源与手机界面（模拟原生消息）', { skip }, as
     await button('预览处理结果').tap()
     assert.equal(await black(page, 280, 190, 25, 12), false)
     assert.equal(await black(page, 280, 410, 25, 12), false)
+    const before = await previewDigest(page)
+    await button('返回修改').tap()
+    await button('信息卡').tap()
+    await button('进入信息卡').tap()
+    await button('原图遮挡').tap()
+    await button('预览处理结果').tap()
+    assert.equal(await previewDigest(page), before)
+    assert.deepEqual(await page.evaluate(() => window.copies), [])
     await button('返回修改').tap()
     await page.getByLabel('分享用途', { exact: true }).filter({ visible: true }).selectOption('public_post')
     await button('预览处理结果').tap()

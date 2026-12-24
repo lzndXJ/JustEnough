@@ -21,12 +21,7 @@ export interface CardLayoutItem {
   readonly blockedReason?: string
 }
 
-/**
- * 切换编辑器模式（原图遮挡 / 信息卡）：
- * - 保留手动遮挡框（masks）、字段修正文本（correctedValue）与卡片排序（cardOrder）；
- * - 撤回所有跨模式的展示许可（重置为 hidden）并清空已忽略建议；
- * - 切回原图模式时，所有已识别字段均保守设为 hidden，防止因缺少选择而恢复原图像素。
- */
+/** 切换时恢复各模式的有效编辑。卡片的展示许可不授予原图。 */
 export { changeMode as setEditorMode } from '../rules/index.ts'
 
 /** 保留编辑器的可选返回值接口，解析失败时不回退到原文。 */

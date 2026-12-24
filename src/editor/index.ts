@@ -28,6 +28,6 @@ export type EditorEmits = {
   preview: []
 }
 
-export { acceptSuggestions, manualReviewNotice } from './fields.ts'
+export { acceptSuggestions, clearInvalidOriginalChoices, manualReviewNotice } from './fields.ts'
 export { fieldRows } from './fieldState.ts'
 export { editsEqual } from './history.ts'

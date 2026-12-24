@@ -1,4 +1,6 @@
-import type { EditContext, Edits, Field, FieldChoice, Mode, Visibility } from '../contracts/index.ts'
+import type { CardDraftEntry, EditContext, Edits, Field, FieldChoice, Mode, SourceImage, Visibility } from '../contracts/index.ts'
+import { basicRules } from './basic.ts'
+import { photoAllowed } from './photo.ts'
 import { cleanValue, displayText, visibilityOptions } from './visibility.ts'
 
 function replaceChoice(edits: Edits, next: FieldChoice): Edits {
@@ -15,13 +17,42 @@ function findField(context: EditContext, fieldId: string) {
   return matches[0]!
 }
 
-/** 主动选全文解除限制，但全文许可只在当前用途内有效。 */
+function belongsTo(id: string, fieldId: string) {
+  return id === fieldId || id.startsWith('spot:' + encodeURIComponent(fieldId) + ':')
+}
+
+/** 在原图重新选择遮挡，即使原图像素没变，也要撤回较早的卡片许可。 */
+export function hideCardEntries(edits: Edits, ids: Iterable<string>): Edits {
+  if (!edits.cardDraft) return edits
+  const entries = new Map(edits.cardDraft.entries)
+  for (const id of ids) {
+    const entry = entries.get(id)
+    if (!entry || entry.choice.visibility === 'hidden') continue
+    entries.set(id, { ...entry, choice: { ...entry.choice, visibility: 'hidden' } })
+  }
+  return { ...edits, cardDraft: { ...edits.cardDraft, entries } }
+}
+
+/** 只有新的主动限制才覆盖原图旧的保留决定。卡片全文许可永远不解除原图遮挡。 */
 export function withCardLimit(edits: Edits, field: Field, visibility: Visibility): Edits {
-  if (edits.mode !== 'card') return edits
+  if (edits.mode !== 'card') return visibility === 'hidden' ? hideCardEntries(edits, [field.id]) : edits
   const cardLimits = new Map(edits.cardLimits)
-  if (visibility === 'full') cardLimits.delete(field.id)
-  else cardLimits.set(field.id, { source: field, visibility })
-  return { ...edits, cardLimits }
+  if (visibility === 'full') {
+    if (!cardLimits.delete(field.id)) return edits
+    // 原图框移走或定位不全时，旧上限可能是原位置唯一的保护依据。
+    const originalMaskIds = new Set(edits.originalMaskIds)
+    originalMaskIds.add(field.id)
+    return { ...edits, cardLimits, originalMaskIds: [...originalMaskIds] }
+  }
+  cardLimits.set(field.id, { source: field, visibility })
+  const draft = edits.originalDraft
+  if (!draft || draft.choices.some(c => c.fieldId === field.id && c.visibility === 'hidden')) {
+    return { ...edits, cardLimits }
+  }
+  const choices = draft.choices.filter(c => c.fieldId !== field.id)
+  choices.push({ fieldId: field.id, visibility: 'hidden', automatic: true })
+  const rejectedSuggestionIds = draft.rejectedSuggestionIds.filter(id => !belongsTo(id, field.id))
+  return { ...edits, cardLimits, originalDraft: { ...draft, choices, rejectedSuggestionIds } }
 }
 
 /** 不改写 OCR 证据。传 undefined 恢复识别值，两种操作均撤销旧许可。 */
@@ -40,27 +71,98 @@ export function setFieldVisibility(context: EditContext, fieldId: string, visibi
   if (edits.mode === 'card' && visibility !== 'hidden') {
     displayText(field.kind, old?.correctedValue ?? field.value, visibility)
   }
-  return replaceChoice(withCardLimit(edits, field, visibility), { ...old, fieldId, visibility })
+  const corrected = old?.correctedValue === undefined ? {} : { correctedValue: old.correctedValue }
+  return replaceChoice(withCardLimit(edits, field, visibility), { fieldId, visibility, ...corrected })
 }
 
 /** 换用途时保留已有遮挡。之前允许公开的字段须按新用途重新核对。 */
 export function resetForPurpose(edits: Edits): Edits {
+  const { originalDraft, cardDraft, originalMaskIds, ...rest } = edits
+  // 清掉两边旧用途的许可。空的来源列表让返回时按新用途重新计算原图推荐。
+  const manual = originalDraft?.choices.filter(c => c.visibility === 'hidden' && !c.automatic)
+  const entries = new Map(cardDraft?.entries)
+  for (const [id, entry] of entries) {
+    if (entry.choice.correctedValue === undefined) entries.delete(id)
+    else entries.set(id, { ...entry, choice: { ...entry.choice, visibility: 'hidden' } })
+  }
   return {
-    ...edits,
+    ...rest,
+    ...(manual && { originalDraft: { fields: [], choices: manual, rejectedSuggestionIds: [] } }),
+    ...(cardDraft && { cardDraft: { entries, photo: undefined } }),
     ...(edits.cardPhoto && { cardPhoto: undefined }),
     rejectedSuggestionIds: [],
-    choices: edits.choices.map(choice => ({ ...choice, visibility: 'hidden' })),
+    // 撤回原图旧用途的公开例外是系统保护，不能当成用户主动拒绝新模板的卡片推荐。
+    choices: edits.choices.map(choice => choice.visibility === 'hidden' ? choice
+      : { ...choice, visibility: 'hidden', ...(edits.mode === 'original' && { automatic: true }) }),
   }
 }
 
-export function changeMode({ fields, edits }: Pick<EditContext, 'fields' | 'edits'>, mode: Mode): Edits {
-  if (mode === edits.mode) return edits
-  const reset = resetForPurpose(edits)
-  if (mode === 'card') return { ...reset, mode }
-  // 卡片中没选的字段默认不可见。回到原图时，不能因缺少选择而恢复这些像素。
-  const known = new Map(reset.choices.map(choice => [choice.fieldId, choice]))
-  return {
-    ...reset, mode,
-    choices: fields.map(field => known.get(field.id) ?? { fieldId: field.id, visibility: 'hidden' }),
+type ModeContext = Pick<EditContext, 'fields' | 'edits'> & {
+  readonly purpose?: EditContext['purpose']
+  readonly customTemplate?: EditContext['customTemplate']
+  readonly image?: SourceImage
+  readonly recognition?: 'idle' | 'loading' | 'ready' | 'unavailable'
+}
+
+function enterCard({ fields, edits, image, recognition }: ModeContext): Edits {
+  const { cardDraft, choices, rejectedSuggestionIds, ...rest } = edits
+  const originalDraft = { fields, choices, rejectedSuggestionIds }
+  const original = new Map(choices.map(c => [c.fieldId, c]))
+  const cardLimits = new Map(edits.cardLimits)
+  const selected: FieldChoice[] = []
+  for (const field of fields) {
+    const previous = cardDraft?.entries.get(field.id)
+    const current = original.get(field.id)
+    if (previous && previous.source !== field) {
+      cardLimits.set(field.id, { source: field, visibility: 'hidden' })
+    } else if (previous) {
+      selected.push(previous.choice)
+    } else if (current?.correctedValue !== undefined) {
+      selected.push({ fieldId: field.id, visibility: 'hidden', correctedValue: current.correctedValue })
+    }
   }
+  const photo = cardDraft?.photo
+  const cardPhoto = photo && image && recognition === 'ready' && photoAllowed(photo, image, fields, edits)
+    ? photo : undefined
+  // 手选行可能依赖自动推荐行的授权。由 applyCardPurpose 合并后联合审核，输出时仍会再次验证。
+  return { ...rest, mode: 'card', originalDraft, choices: selected, rejectedSuggestionIds: [], cardPhoto, cardLimits }
+}
+
+function enterOriginal({ fields, edits, purpose, customTemplate }: ModeContext): Edits {
+  const { originalDraft, choices, cardPhoto, ...rest } = edits
+  const byId = new Map(fields.map(field => [field.id, field]))
+  const previous = new Set(originalDraft?.fields)
+  const original = new Map<string, FieldChoice>()
+  for (const choice of originalDraft?.choices ?? []) {
+    const field = byId.get(choice.fieldId)
+    if (field && (choice.visibility === 'hidden' || previous.has(field))) original.set(field.id, choice)
+  }
+  const stale = originalDraft?.fields.filter(field => byId.get(field.id) !== field) ?? []
+  const rejectedSuggestionIds = originalDraft?.rejectedSuggestionIds.filter(id =>
+    !stale.some(field => belongsTo(id, field.id))) ?? []
+  const next: Edits = { ...rest, mode: 'original', choices: [...original.values()], rejectedSuggestionIds }
+  // 同一用途不重放自动勾选，保留移走的框、逐处保留等决定。只补新识别或换用途后的字段。
+  if (purpose) {
+    const suggestions = basicRules.suggest({ purpose, ...(customTemplate && { customTemplate }), fields, edits: next })
+    for (const { fieldId, action } of suggestions) {
+      const field = byId.get(fieldId)
+      if (field && action === 'hide' && !previous.has(field) && !original.has(fieldId)) {
+        original.set(fieldId, { fieldId, visibility: 'hidden', automatic: true })
+      }
+    }
+  }
+  const entries = new Map<string, CardDraftEntry>()
+  for (const choice of choices) {
+    const source = byId.get(choice.fieldId)
+    if (!source || choice.automatic) continue
+    entries.set(source.id, { source, choice })
+  }
+  return {
+    ...next, choices: [...original.values()], cardDraft: { entries, photo: cardPhoto },
+  }
+}
+
+export function changeMode(context: ModeContext, mode: Mode): Edits {
+  if (mode === context.edits.mode) return context.edits
+  return mode === 'card' ? enterCard(context) : enterOriginal(context)
 }
