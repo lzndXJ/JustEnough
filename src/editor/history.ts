@@ -44,6 +44,8 @@ function choicesEqual(a: readonly FieldChoice[], b: readonly FieldChoice[]): boo
     if (
       left.fieldId !== right.fieldId
       || left.visibility !== right.visibility
+      || left.automatic !== right.automatic
+      || left.blockedFull !== right.blockedFull
       || left.correctedValue !== right.correctedValue
     ) return false
   }
@@ -69,15 +71,36 @@ function limitsEqual(a: Edits['cardLimits'], b: Edits['cardLimits']) {
   return true
 }
 
+function photosEqual(a: Edits['cardPhoto'], b: Edits['cardPhoto']) {
+  return a === b || (a?.x === b?.x && a?.y === b?.y && a?.width === b?.width && a?.height === b?.height)
+}
+
+function originalDraftsEqual(a: Edits['originalDraft'], b: Edits['originalDraft']) {
+  return a === b || (!!a && !!b && a.fields.length === b.fields.length
+    && a.fields.every((field, index) => field === b.fields[index])
+    && choicesEqual(a.choices, b.choices)
+    && stringsEqual(a.rejectedSuggestionIds, b.rejectedSuggestionIds))
+}
+
+function cardDraftsEqual(a: Edits['cardDraft'], b: Edits['cardDraft']) {
+  if (a === b) return true
+  if (!photosEqual(a?.photo, b?.photo) || (a?.entries.size ?? 0) !== (b?.entries.size ?? 0)) return false
+  for (const [id, entry] of a?.entries ?? []) {
+    const other = b?.entries.get(id)
+    if (!other || entry.source !== other.source || !choicesEqual([entry.choice], [other.choice])) return false
+  }
+  return true
+}
+
 /** 深度比较两份 Edits 快照在业务语义上是否完全等价。 */
 export function editsEqual(a: Edits, b: Edits): boolean {
   if (a === b) return true
   return (
     a.mode === b.mode
-    && a.cardPhoto?.x === b.cardPhoto?.x
-    && a.cardPhoto?.y === b.cardPhoto?.y
-    && a.cardPhoto?.width === b.cardPhoto?.width
-    && a.cardPhoto?.height === b.cardPhoto?.height
+    && originalDraftsEqual(a.originalDraft, b.originalDraft)
+    && cardDraftsEqual(a.cardDraft, b.cardDraft)
+    && stringsEqual(a.originalMaskIds ?? [], b.originalMaskIds ?? [])
+    && photosEqual(a.cardPhoto, b.cardPhoto)
     && masksEqual(a.masks, b.masks)
     && choicesEqual(a.choices, b.choices)
     && limitsEqual(a.cardLimits, b.cardLimits)

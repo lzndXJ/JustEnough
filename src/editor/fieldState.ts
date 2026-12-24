@@ -1,7 +1,7 @@
 import type { Edits, Rect } from '../contracts/index.ts'
 import type { Area } from './canvas.ts'
 import type { EditorProps } from './index.ts'
-import { implicitMaskIds } from '../rules/index.ts'
+import { hideCardEntries, implicitMaskIds } from '../rules/index.ts'
 import { addMask, removeMask, updateMask, rectsEqual } from './masks.ts'
 import { buildFieldChoice, fieldLabel, getFieldMasks, knownFieldRects } from './fields.ts'
 
@@ -97,7 +97,8 @@ export function chooseFields(edits: Edits, rows: readonly FieldRow[], hide: bool
     else rejected.add(fieldId)
   }
   return {
-    ...edits, choices: [...choices.values()], rejectedSuggestionIds: [...rejected],
+    ...(hide ? hideCardEntries(edits, ids) : edits),
+    choices: [...choices.values()], rejectedSuggestionIds: [...rejected],
     masks: edits.masks.filter(m => !spots.has(m.id)),
   }
 }

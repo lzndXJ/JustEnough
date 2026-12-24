@@ -50,7 +50,7 @@ test('自定义模板切到信息卡仅自动勾选未遮挡的安全字段，�
     { purpose: 'custom', customTemplate: tpl, fields: [address, phone, price, product], edits: cardEdits },
     new Set(),
   )
-  assert.deepEqual(next.choices, [{ fieldId: 'product', visibility: 'full' }])
+  assert.deepEqual(next.choices, [{ fieldId: 'product', visibility: 'full', automatic: true }])
 })
 
 test('会话切换不同自定义模板会撤回旧公开许可、使旧预览失效并刷新遮挡建议', async () => {
@@ -70,11 +70,15 @@ test('会话切换不同自定义模板会撤回旧公开许可、使旧预览�
 
   session.changePurpose('custom', tplB)
   assert.throws(() => session.confirm(shown), /STALE_PREVIEW/)
-  assert.equal(session.editorProps().edits.choices[0].visibility, 'hidden')
+  assert.deepEqual(session.editorProps().edits.choices, [{ fieldId: 'product', visibility: 'hidden', automatic: true }])
   assert.deepEqual(session.editorProps().suggestions.map(s => s.fieldId), ['price'])
 
   // 切换到信息卡后仍按当前自定义模板过滤
   session.update(changeMode(session.editorProps(), 'card'))
   const cardNext = applyCardPurpose(session.editorProps(), new Set())
-  assert.deepEqual(cardNext.choices, [{ fieldId: 'product', visibility: 'full' }])
+  assert.deepEqual(cardNext.choices, [{ fieldId: 'product', visibility: 'full', automatic: true }])
+  session.update(cardNext)
+  session.update(changeMode(session.editorProps(), 'original'))
+  assert.deepEqual(basicRules.resolve(session.editorProps()).extraMasks, [product.occurrences[0].rect])
+  session.close()
 })

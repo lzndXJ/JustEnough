@@ -105,6 +105,29 @@ async function imageHash(image) {
   return Buffer.from(bytes).toString('hex')
 }
 
+// 直接解码预览文件，将指定位置与未经编辑的原图逐像素比较，防止整页误遮也通过检查。
+async function checkOriginalPixels(page, hidden, visible = []) {
+  const results = await page.getByAltText('即将交付的处理副本').evaluate(async (img, boxes) => {
+    async function readRegions(url) {
+      const bitmap = await createImageBitmap(await (await fetch(url)).blob())
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      ctx.drawImage(bitmap, 0, 0)
+      bitmap.close()
+      return boxes.map(({ x, y, width, height }) => ctx.getImageData(x, y, width, height).data)
+    }
+    const source = await readRegions(document.querySelector('.picture img').src)
+    const copy = await readRegions(img.src)
+    return copy.map((pixels, index) => {
+      if (pixels.every((v, i) => v === (i % 4 === 3 ? 255 : 0))) return 'black'
+      return pixels.every((v, i) => v === source[index][i]) ? 'original' : 'changed'
+    })
+  }, [...hidden, ...visible])
+  assert.deepEqual(results, [...hidden.map(() => 'black'), ...visible.map(() => 'original')])
+}
+
 for (const engine of [chromium, firefox, webkit]) {
   const path = engine === chromium ? executablePath : engine.executablePath()
   const skip = (!path || !existsSync(path)) && '请运行 npx playwright-core install ' + engine.name()
@@ -340,17 +363,9 @@ function outputTests(engine, browserPath) {
 
     const image = page.getByAltText('即将交付的处理副本')
     const note = page.locator('#preview-guidance')
-    const allBlack = () => image.evaluate(async img => {
-      await img.decode()
-      const canvas = document.createElement('canvas')
-      canvas.width = img.naturalWidth
-      canvas.height = img.naturalHeight
-      const ctx = canvas.getContext('2d')
-      ctx.drawImage(img, 0, 0)
-      return ctx.getImageData(306, 312, 228, 76).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0))
-    })
+    const price = rect(306, 312, 228, 76)
     await button('预览处理结果').click()
-    assert.equal(await allBlack(), true)
+    await checkOriginalPixels(page, [price])
     assert.doesNotMatch(await note.innerText(), /单价/)
     const digest = await imageHash(image)
     const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
@@ -358,14 +373,12 @@ function outputTests(engine, browserPath) {
 
     await button('保留单价').click()
     await button('预览处理结果').click()
-    assert.equal(await allBlack(), false)
+    await checkOriginalPixels(page, [], [price])
     assert.match(await note.innerText(), /已保留[^。]*单价/)
   })
 
-  test('卡片限定金额和编号后，在原图连续换用途，预览和下载均遮住重复金额与完整编号', async t => {
+  async function openRepeatedOrder(t) {
     const page = await openSampleEditor(t)
-    const button = name => page.getByRole('button', { name, exact: true })
-    const choose = name => page.getByRole('radio', { name }).check()
     const boxes = [rect(20, 20, 140, 32), rect(220, 20, 140, 32), rect(20, 100, 240, 36)]
     await page.locator('.field-row').first().waitFor()
     await page.evaluate(async boxes => {
@@ -390,6 +403,54 @@ function outputTests(engine, browserPath) {
       input.dispatchEvent(new Event('change', { bubbles: true }))
     }, boxes)
     await page.locator('[data-field="repeat"]').waitFor()
+    return { page, boxes }
+  }
+
+  test('推荐朋友查看信息卡后原图不变，卡片主动隐藏单价后两处价格都遮挡', async t => {
+    const { page, boxes } = await openRepeatedOrder(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const image = page.getByAltText('即将交付的处理副本')
+    const prices = boxes.slice(0, 2)
+    const number = boxes.slice(2)
+    const priceChoice = page.locator('[data-field="repeat"] [role="checkbox"]')
+    await page.getByRole('radio', { name: '推荐朋友' }).check()
+    await button('预览处理结果').click()
+    const before = await imageHash(image)
+    await button('返回修改').click()
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['¥649.00'])
+    await button('原图遮挡').click()
+    assert.equal(await priceChoice.isChecked(), false)
+    await button('预览处理结果').click()
+    assert.equal(await imageHash(image), before)
+    await checkOriginalPixels(page, number, prices)
+    await button('返回修改').click()
+
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    await page.getByRole('checkbox', { name: '展示单价' }).uncheck()
+    await button('原图遮挡').click()
+    await button('确认返回').click()
+    assert.equal(await priceChoice.isChecked(), true)
+    await button('预览处理结果').click()
+    await checkOriginalPixels(page, boxes)
+    await button('返回修改').click()
+
+    // 编号是原图的自动推荐，单价是卡片的手动决定，换用途后两者应有不同结果。
+    await page.getByRole('radio', { name: '联系客服' }).check()
+    await button('预览处理结果').click()
+    await checkOriginalPixels(page, prices, number)
+    assert.doesNotMatch(await page.locator('#preview-guidance').innerText(), /单价[^。]*仍可见|已保留[^。]*单价/)
+    const digest = await imageHash(image)
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await download.path())), digest)
+  })
+
+  test('卡片限定金额和编号后，在原图连续换用途，预览和下载均遮住重复金额与完整编号', async t => {
+    const { page, boxes } = await openRepeatedOrder(t)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const choose = name => page.getByRole('radio', { name }).check()
     await button('信息卡').click()
     await button('进入信息卡').click()
     await button('编辑单价').click()
@@ -403,17 +464,8 @@ function outputTests(engine, browserPath) {
       assert.equal(await page.locator('.picture .mask').count(), 3)
       await button('预览处理结果').click()
       const image = page.getByAltText('即将交付的处理副本')
-      const black = await image.evaluate(async (img, boxes) => {
-        await img.decode()
-        const canvas = document.createElement('canvas')
-        canvas.width = img.naturalWidth
-        canvas.height = img.naturalHeight
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(img, 0, 0)
-        return boxes.map(({ x, y, width, height }) => ctx.getImageData(x, y, width, height).data
-          .every((v, i) => v === (i % 4 === 3 ? 255 : 0)))
-      }, boxes)
-      assert.deepEqual(black, [true, true, true], purpose)
+      await checkOriginalPixels(page, boxes)
+      assert.doesNotMatch(await page.locator('#preview-guidance').innerText(), /仍可见|已保留|订单编号/)
       const digest = await imageHash(image)
       const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
       assert.equal(hash('sha256', await readFile(await download.path())), digest)
@@ -471,6 +523,13 @@ function outputTests(engine, browserPath) {
     await page.locator('.quick-bar').getByText('移除照片').click()
     await button('调整单价展示粒度').waitFor()
     const plain = await imageHash(image)
+    await button('原图遮挡').click()
+    await button('确认返回').click()
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    await button('调整单价展示粒度').waitFor()
+    assert.equal(await button('调整商品照片').count(), 0)
+    assert.equal(await imageHash(image), plain)
     await button('添加照片').click()
     const box = await cropBounds(page)
     async function drag(x, y, w, h) {
@@ -515,6 +574,54 @@ function outputTests(engine, browserPath) {
     assert.equal(actual, Buffer.from(expected).toString('hex'))
     return actual
   }
+
+  test('勾选收件人不能恢复被拦截的地址全文，往返和下载后仍需单独授权', async t => {
+    const page = await openSampleEditor(t)
+    const click = name => page.getByRole('button', { name, exact: true }).click()
+    const address = page.locator('[data-card-field-id="address"]')
+    const corrected = '上海市嘉定区示例路28号306室（林晓然收）'
+    await click('信息卡')
+    await click('进入信息卡')
+    await click('移除照片')
+    await click('编辑收货地址')
+    await page.getByLabel('修正识别内容').fill(corrected)
+    await click('保存修正')
+    await click('编辑收货地址')
+    await click('仅到区县')
+    assert.equal(await address.locator('.card-row-value').innerText(), '上海市嘉定区')
+    await click('编辑收货地址')
+    await click('完整显示')
+    await address.getByText('含受保护内容，未展示').waitFor()
+    await page.getByRole('checkbox', { name: '展示收件人' }).check()
+
+    // 单独生成不含地址的参考卡，同时核对两次预览与实际下载。
+    const expected = Buffer.from(await page.evaluate(async () => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const file = await renderAndVerify({ mode: 'card', rows: [
+        { label: '收件人', text: '林晓然', corrected: false },
+        { label: '单价', text: '约 500–1000 元', corrected: false },
+        { label: '商品名称', text: 'H7 无线降噪耳机', corrected: false },
+      ] })
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    })).toString('hex')
+    const preview = page.getByAltText('即将交付的处理副本')
+    async function checkWithoutAddress() {
+      assert.equal(await address.getByRole('checkbox').isChecked(), false)
+      assert.equal(await imageHash(preview), expected)
+    }
+    await checkWithoutAddress()
+    await click('原图遮挡')
+    await click('确认返回')
+    await click('信息卡')
+    assert.match(await page.locator('#mode-description').innerText(), /预计展示 3 项/)
+    await click('进入信息卡')
+    await checkWithoutAddress()
+    const [download] = await Promise.all([page.waitForEvent('download'), click('确认并下载')])
+    assert.equal(hash('sha256', await readFile(await download.path())), expected)
+    await address.getByRole('checkbox').check()
+    assert.equal(await address.locator('.card-row-value').innerText(), corrected)
+    assert.notEqual(await imageHash(preview), expected)
+  })
 
   test('同时存在可展示行和冲突项时，核对并隐藏冲突项后才开放预览', async t => {
     const page = await openSampleEditor(t)
@@ -563,10 +670,12 @@ function outputTests(engine, browserPath) {
     await delayPhoneCard(page)
     await button('原图遮挡').click()
     await button('确认返回').click()
-    assert.equal(await page.locator('.mask').count(), 7)
+    assert.equal(await page.locator('.picture .mask').count(), 1)
+    assert.ok(await page.getByRole('checkbox', { name: /手机号码/ }).isChecked())
     await button('预览处理结果').click()
     const image = page.getByAltText('即将交付的处理副本')
     const digest = await imageHash(image)
+    await checkOriginalPixels(page, [rect(316, 586, 250, 60)], [rect(306, 312, 228, 76), rect(306, 178, 370, 58)])
     await page.evaluate(() => window.releaseFirst())
     const [file] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
     assert.equal(file.suggestedFilename(), 'JustEnough.png')

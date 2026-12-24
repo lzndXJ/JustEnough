@@ -49,6 +49,37 @@ test('等价快照去重：无实质变化的提交不压栈也不清空重做�
   assert.ok(editsEqual(baseEdits, { ...baseEdits, masks: [] }))
 })
 
+test('自动与手动选择、另一模式的许可和来源影响历史，等价的草稿与照片不重复压栈', () => {
+  const field = { id: 'phone', kind: 'phone', value: '13800000268', occurrences: [] }
+  const choice = { fieldId: field.id, visibility: 'hidden' }
+  const automatic = { ...choice, automatic: true }
+  const draft = { fields: [field], choices: [automatic], rejectedSuggestionIds: [] }
+  const card = { ...baseEdits, mode: 'card', originalDraft: draft }
+  assert.ok(editsEqual(card, { ...card, originalDraft: { ...draft, choices: [{ ...automatic }] } }))
+  assert.ok(!editsEqual(card, { ...card, originalDraft: { ...draft, choices: [choice] } }))
+  assert.ok(!editsEqual(card, { ...card, originalDraft: { ...draft, fields: [{ ...field }] } }))
+  const photo = { x: 10, y: 20, width: 90, height: 70 }
+  const original = (visibility, rect = photo) => ({
+    ...baseEdits, choices: [choice],
+    cardDraft: { entries: new Map([[field.id, { source: field, choice: { ...choice, visibility } }]]), photo: rect },
+  })
+  assert.ok(editsEqual(original('full'), original('full', { ...photo })))
+  assert.ok(!editsEqual(original('full'), original('full', { ...photo, x: 11 })))
+  assert.ok(pushHistory(createHistory(), original('full'), original('hidden')).changed)
+})
+
+test('隐藏字段的全文请求被拒后，撤销和重做只切换提示，不恢复全文授权', () => {
+  const choice = { fieldId: 'address', visibility: 'hidden' }
+  const hidden = { ...baseEdits, mode: 'card', choices: [choice] }
+  const blocked = { ...hidden, choices: [{ ...choice, blockedFull: 'PROTECTED_VALUE' }] }
+  const pushed = pushHistory(createHistory(), hidden, blocked)
+  assert.ok(pushed.changed)
+  const undone = undoHistory(pushed.state, blocked)
+  assert.deepEqual(undone.target, hidden)
+  const redone = redoHistory(undone.state, undone.target)
+  assert.deepEqual(redone.target, blocked)
+})
+
 test('撤销与重做往返一致，新提交清空重做分支，且遵守 50 步容量上限', () => {
   let history = createHistory()
   let current = baseEdits

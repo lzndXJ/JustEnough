@@ -264,6 +264,7 @@ export function setFieldVisibility(
   edits: Edits,
   field: Field,
   visibility: Visibility,
+  fields?: readonly Field[],
 ): Edits {
   if (!allowedVisibilities(field.kind, edits.mode).includes(visibility)) return edits
   if (edits.mode === 'original' && visibility === 'hidden' && getFieldMasks(field) === null) {
@@ -271,11 +272,12 @@ export function setFieldVisibility(
   }
   const prev = getFieldChoice(edits.choices, field.id)
   const nextChoice = buildFieldChoice(field.id, visibility, prev?.correctedValue)
-  return {
-    ...withCardLimit(edits, field, visibility),
+  const next = {
+    ...edits,
     choices: upsertChoices(edits.choices, [nextChoice]),
     rejectedSuggestionIds: edits.rejectedSuggestionIds.filter(id => id !== field.id),
   }
+  return withCardLimit(next, field, visibility, fields)
 }
 
 /**
@@ -289,6 +291,7 @@ export function correctFieldValue(
   edits: Edits,
   field: Field,
   nextRawValue: string,
+  fields?: readonly Field[],
 ): Edits {
   if (edits.mode === 'original' && getFieldMasks(field) === null) {
     return edits
@@ -307,11 +310,11 @@ export function correctFieldValue(
     ? buildFieldChoice(field.id, 'hidden')
     : buildFieldChoice(field.id, 'hidden', normalized)
 
-  return {
-    ...withCardLimit(edits, field, 'hidden'),
+  return withCardLimit({
+    ...edits,
     choices: upsertChoices(edits.choices, [nextChoice]),
     rejectedSuggestionIds: edits.rejectedSuggestionIds.filter(id => id !== field.id),
-  }
+  }, field, 'hidden', fields)
 }
 
 /** 识别状态对应的提示文案与视觉状态分类。 */

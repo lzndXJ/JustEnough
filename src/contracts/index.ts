@@ -61,20 +61,43 @@ export type Visibility = 'hidden' | 'full' | 'last_two' | 'last_four' | 'city' |
   | 'masked_name' | 'name_edges' | 'price_range' | 'price_band' | 'month_only' | 'date_only'
   | 'order_two' | 'order_four'
 
-/** 仅记录用户的明确决定。修正值后应重新选择可见范围，旧许可不沿用。 */
+export type CardFieldIssue = 'INVALID_FIELD_VALUE' | 'UNSUPPORTED_VISIBILITY' | 'MISSING_POSITION'
+  | 'TEXT_REVIEW' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
+
+/** 自动推荐随用途重算。用户改选会去掉 automatic，修正值后应重新授权。 */
 export interface FieldChoice {
   readonly fieldId: string
   readonly visibility: Visibility
+  readonly automatic?: true
+  /** 全文请求被拒时实际范围为 hidden。原因只供当前卡片提示，不随草稿恢复。 */
+  readonly blockedFull?: CardFieldIssue
   /** 明确修正或核对的文本。确认原文无误时可与 field.value 相同。 */
   readonly correctedValue?: string
+}
+
+export interface CardDraftEntry {
+  readonly source: Field
+  readonly choice: FieldChoice
 }
 
 export interface Edits {
   readonly mode: Mode
   readonly masks: readonly MaskRegion[]
   readonly choices: readonly FieldChoice[]
+  /** 仅保留非活动模式的编辑数据，两个草稿都不嵌套 Edits 或持有预览文件。 */
+  readonly originalDraft?: {
+    readonly fields: readonly Field[]
+    readonly choices: readonly FieldChoice[]
+    readonly rejectedSuggestionIds: readonly string[]
+  }
+  readonly cardDraft?: {
+    readonly entries: ReadonlyMap<string, CardDraftEntry>
+    readonly photo: Rect | undefined
+  }
   /** 手选上限约束卡片推荐和原图遮挡，不授予展示许可。绑定本任务内的识别证据，随快照撤销。 */
   readonly cardLimits?: ReadonlyMap<string, { readonly source: Field; readonly visibility: Exclude<Visibility, 'full'> }>
+  /** 卡片改为全文后，当前用途原图上仍生效的自动补遮。 */
+  readonly originalMaskIds?: readonly string[]
   /** 本次信息卡获准使用的独立照片选区，使用原图像素坐标。 */
   readonly cardPhoto?: Rect | undefined
   /** 仅控制卡片布局，字段能否展示仍由规则模块判断。 */

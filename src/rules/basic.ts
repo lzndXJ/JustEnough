@@ -41,32 +41,46 @@ function cardVisibilityFor(purpose: Purpose, kind: FieldKind, customTemplate?: C
 /** 仅在进入信息卡或更换用途时重建选项。普通编辑、撤销和异步局部识别不重新勾选。 */
 export function applyCardPurpose({ purpose, customTemplate, fields, edits }: EditContext, manuallyHidden: ReadonlySet<string>): Edits {
   if (edits.mode !== 'card') return edits
+  const hidden = new Set(manuallyHidden)
+  for (const choice of edits.originalDraft?.choices ?? []) {
+    if (choice.visibility === 'hidden' && !choice.automatic) hidden.add(choice.fieldId)
+  }
+  // 同用途的卡片草稿也会保留冲突行的隐藏状态，避免推荐重新勾选。原图的 full 不会进入这里。
+  const restored = new Map(edits.originalDraft ? edits.choices
+    .filter(c => !c.automatic && !manuallyHidden.has(c.fieldId))
+    .map(c => [c.fieldId, c]) : [])
   const corrected = edits.choices.filter(c => c.correctedValue !== undefined)
   const excluded = new Set(corrected.map(c => c.fieldId))
   const cardLimits = new Map(edits.cardLimits)
-  const choices: FieldChoice[] = corrected.map(c => ({ ...c, visibility: 'hidden' }))
+  const choices: FieldChoice[] = corrected.filter(c => !restored.has(c.fieldId)).map(c => ({ ...c, visibility: 'hidden' }))
   for (const field of fields) {
-    // 原图手动遮挡、改值或来源变动后，均需在卡片内重新选择展示范围。
     const limit = cardLimits.get(field.id)
-    if (manuallyHidden.has(field.id) || excluded.has(field.id) || (limit && limit.source !== field)) {
+    if (limit && limit.source !== field) {
       cardLimits.set(field.id, { source: field, visibility: 'hidden' })
       continue
     }
+    const prior = restored.get(field.id)
+    if (prior) {
+      choices.push(prior)
+      continue
+    }
+    if (hidden.has(field.id) || excluded.has(field.id)) continue
     const recommended = cardVisibilityFor(purpose, field.kind, customTemplate)
     if (!recommended || limit?.visibility === 'hidden') continue
     // 晒单允许两种价格区间，但不沿用旧用途主动选择的精确价。
     const visibility = limit?.visibility ?? recommended
     if (field.needsTextReview || field.positionOnly
       || field.sourceMaskId || field.occurrences.some(o => o.sourceMaskId) || !getFieldMasks(field)) continue
-    choices.push({ fieldId: field.id, visibility })
+    choices.push({ fieldId: field.id, visibility, automatic: true })
   }
   // 按实际成图的规则联合检查，避免某行夹带其他受保护内容，或与手动框冲突。
   const reviews = reviewCardFields(fields, { ...edits, choices })
   return {
     ...edits, cardLimits,
-    choices: choices.filter(choice => {
+    choices: choices.flatMap((choice): FieldChoice[] => {
       const result = reviews.get(choice.fieldId)
-      return choice.visibility === 'hidden' || (result && 'row' in result)
+      if (choice.visibility === 'hidden' || (result && 'row' in result)) return [choice]
+      return choice.automatic ? [] : [{ ...choice, visibility: 'hidden' }]
     }),
   }
 }
@@ -74,9 +88,9 @@ export function applyCardPurpose({ purpose, customTemplate, fields, edits }: Edi
 /** 原图缺少整项决定时，信息卡限制仍保护所有已知位置。 */
 export function implicitMaskIds(edits: Edits) {
   const ids = new Set<string>()
-  if (edits.mode !== 'original' || !edits.cardLimits?.size) return ids
+  if (edits.mode !== 'original') return ids
   const decided = new Set(edits.choices.map(choice => choice.fieldId))
-  for (const id of edits.cardLimits.keys()) {
+  for (const id of [...(edits.cardLimits?.keys() ?? []), ...(edits.originalMaskIds ?? [])]) {
     if (!decided.has(id)) ids.add(id)
   }
   return ids

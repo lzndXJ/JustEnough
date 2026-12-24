@@ -27,7 +27,7 @@ const options = computed(() => {
   if (!row) return []
   const choices = visibilityOptionsFor(row.field.kind, 'card')
   return choices.map(({ value, label }, index) => {
-    const next = setFieldVisibility(props.edits, row.field, value)
+    const next = setFieldVisibility(props.edits, row.field, value, props.fields)
     const result = buildCardLayoutItems(props.fields, next).find(item => item.field.id === row.field.id)
     return {
       next, label: choices.length === 4 ? ['隐藏', '33%', '66%', '100%'][index] : label,

@@ -5,7 +5,7 @@ import {
   applyCardPurpose, basicRules, changeMode, correctField, getPurposeAdvice, resetForPurpose, reviewCardFields,
   setFieldVisibility, visibilityOptions,
 } from '../src/rules/index.ts'
-import { source } from './fixtures.ts'
+import { services, source } from './fixtures.ts'
 
 const order = {
   recipient: '张晓明', phone: '+86 138-0000-0268', address: '浙江省杭州市西湖区虚构路2号',
@@ -74,7 +74,7 @@ test('用途推荐跳过手动隐藏、手动框、局部识别、未核对、�
     { ...price, id: 'missing', value: '¥100', occurrences: [{ id: 'none', rect: null }] },
   ]
   const edits = applyCardPurpose(data, new Set(['order_id']))
-  assert.deepEqual(edits.choices, [...data.edits.choices, select('price', 'full')])
+  assert.deepEqual(edits.choices, [...data.edits.choices, { ...select('price', 'full'), automatic: true }])
   assert.deepEqual(rows({ ...data, edits }).map(row => row.text), [order.price])
 })
 
@@ -83,7 +83,7 @@ test('公开晒单不自动勾选夹带手机号或原价的商品名，仍可�
     const data = context([select('phone', 'full')])
     data.fields = fields.map(f => f.kind === 'product' ? { ...f, value } : f)
     const edits = applyCardPurpose(data, new Set())
-    assert.deepEqual(edits.choices, [select('price', 'price_range')])
+    assert.deepEqual(edits.choices, [{ ...select('price', 'price_range'), automatic: true }])
     assert.deepEqual(rows({ ...data, edits }).map(row => row.text), ['约 500–1000 元'])
   }
 })
@@ -182,8 +182,10 @@ test('手动画框只要碰到一个重复位置就禁止卡片还原，边缘�
 })
 
 test('位置未知须复核。无手动框时可单独授权人工修正值，原图禁止猜测遮挡范围', () => {
-  const ctx = context([select('recipient', 'full')])
+  const ctx = context([], { mode: 'original' })
   ctx.fields = [{ ...fields[0], occurrences: [{ id: 'bad', rect: null }] }]
+  ctx.edits = changeMode(ctx, 'card')
+  ctx.edits = setFieldVisibility(ctx, 'recipient', 'full')
   assert.throws(() => rows(ctx), /REVIEW_FIELD/)
   ctx.edits = correctField(ctx, 'recipient', '小林')
   ctx.edits = setFieldVisibility(ctx, 'recipient', 'masked_name')
@@ -238,15 +240,18 @@ test('没有独立价格或电话字段时，识别原文和手动修正都不�
 
 test('金额须由匹配且有效的价格全文单独授权，型号、尺寸和门牌保持原样', () => {
   const product = '无线耳机 单价（元）：649.00'
-  const data = context([select('product', 'full')])
+  const data = context()
   data.fields = fields.map(f => f.kind === 'product' ? { ...f, value: product } : f)
   for (const visibility of ['hidden', 'price_range', 'price_band', 'full']) {
     data.edits = setFieldVisibility(data, 'price', visibility)
-    if (visibility === 'full') assert.equal(rows(data)[0].text, product)
+    data.edits = setFieldVisibility(data, 'product', 'full')
+    if (visibility === 'full') assert.ok(rows(data).some(row => row.text === product))
     else assert.throws(() => rows(data), /REVIEW_FIELD/)
   }
   data.edits = correctField(data, 'price', '799元')
   data.edits = setFieldVisibility(data, 'price', 'full')
+  assert.deepEqual(rows(data).map(row => row.text), ['799元'])
+  data.edits = setFieldVisibility(data, 'product', 'full')
   assert.throws(() => rows(data), /REVIEW_FIELD/)
   for (const value of ['无线耳机 Pro6490 特价版', '3.5mm 耳机', 'iPhone 16']) {
     assert.equal(render('product', value, 'full'), value)
@@ -331,9 +336,11 @@ test('原金额和修正金额都不能通过其他行绕过仅显示区间的�
   }
 })
 
-test('跨模式、换用途保留手动画框并撤销全文与局部授权，切回原图也保护未选项', () => {
+test('卡片手选尾号收紧原图全文例外，保留无关决定和手动画框，换用途撤回授权', () => {
   const mask = { id: 'a', x: 5, y: 0, width: 10, height: 10 }
-  const ctx = context([select('phone', 'full')], { mode: 'original', masks: [mask], rejectedSuggestionIds: ['price'] })
+  const ctx = context([select('phone', 'full'), select('price', 'full')], {
+    mode: 'original', masks: [mask], rejectedSuggestionIds: ['phone', 'price'],
+  })
   assert.deepEqual(visibilityOptions('phone', 'original'), ['hidden', 'full'])
   assert.deepEqual(visibilityOptions('phone', 'card'), ['hidden', 'last_two', 'last_four', 'full'])
   assert.throws(() => setFieldVisibility(ctx, 'phone', 'last_four'), /UNSUPPORTED_VISIBILITY/)
@@ -346,7 +353,262 @@ test('跨模式、换用途保留手动画框并撤销全文与局部授权，�
   assert.throws(() => rows({ ...ctx, edits: resetForPurpose(ctx.edits) }), /EMPTY_CARD/)
   ctx.edits = changeMode(ctx, 'original')
   assert.deepEqual(ctx.edits.masks, [mask])
-  assert.deepEqual(basicRules.resolve(ctx).extraMasks, fields.map(f => f.occurrences[0].rect))
+  assert.deepEqual(ctx.edits.rejectedSuggestionIds, ['price'])
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [fields.find(f => f.id === 'phone').occurrences[0].rect])
+})
+
+function enterCard(ctx) {
+  return applyCardPurpose({ ...ctx, edits: changeMode(ctx, 'card') }, new Set())
+}
+
+test('地址全文被拦截后，仅授权收件人不能让门牌号进入渲染器，往返后仍须重新授权地址', async t => {
+  const recipient = '林晓然'
+  const address = '上海市嘉定区示例路28号306室（林晓然收）'
+  const inputs = []
+  const session = createSession(source, 'public_post', {
+    rules: basicRules,
+    recognizer: { recognize: async () => fields.map(f => f.id === 'recipient' ? { ...f, value: recipient } : f) },
+    renderAndVerify(input) {
+      inputs.push(input)
+      return services.renderAndVerify(input)
+    },
+  })
+  t.after(session.close)
+  const state = session.editorProps
+  async function checkCard(expected) {
+    await session.preview()
+    assert.deepEqual(inputs.at(-1).rows.map(row => row.text), [...expected, order.product, '约 500–1000 元'])
+  }
+  await session.recognize()
+  session.update(enterCard(state()))
+  session.update(correctField(state(), 'address', address))
+  session.update(setFieldVisibility(state(), 'address', 'district'))
+  await checkCard(['上海市嘉定区'])
+  session.update(setFieldVisibility(state(), 'address', 'full'))
+  assert.equal(state().edits.choices.find(c => c.fieldId === 'address')?.visibility, 'hidden')
+  assert.equal(state().edits.cardLimits.get('address')?.visibility, 'district')
+  await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  assert.equal(inputs.length, 1)
+  session.update(setFieldVisibility(state(), 'recipient', 'full'))
+  await checkCard([recipient])
+  assert.equal(state().edits.cardLimits.get('address')?.visibility, 'district')
+  session.update(changeMode(state(), 'original'))
+  session.update(enterCard(state()))
+  await checkCard([recipient])
+  assert.equal(state().edits.cardLimits.get('address')?.visibility, 'district')
+  session.update(setFieldVisibility(state(), 'address', 'full'))
+  await checkCard([recipient, address])
+  assert.ok(!state().edits.cardLimits.has('address'))
+
+  // 已经授权的地址也会因撤回姓名而失效。两条路径都必须重新授权。
+  for (const roundTrip of [false, true]) {
+    session.update(setFieldVisibility(state(), 'recipient', 'hidden'))
+    const blocked = state().edits.choices.find(c => c.fieldId === 'address')
+    assert.equal(blocked.visibility, 'hidden')
+    assert.equal(blocked.blockedFull, 'PROTECTED_VALUE')
+    await assert.rejects(session.preview(), /REVIEW_FIELD/)
+    if (roundTrip) {
+      session.update(changeMode(state(), 'original'))
+      session.update(enterCard(state()))
+    }
+    session.update(setFieldVisibility(state(), 'recipient', 'full'))
+    await checkCard([recipient])
+    session.update(setFieldVisibility(state(), 'address', 'full'))
+    await checkCard([recipient, address])
+  }
+})
+
+test('公开晒单移除重叠框后，被拦截的手机号全文须重新授权，其他有效手选正常恢复', async () => {
+  const phone = fields.find(f => f.id === 'phone').occurrences[0].rect
+  const mask = { id: 'manual-1', ...phone, width: 40 }
+  for (const correction of [undefined, '13900003742']) {
+    const updated = Promise.withResolvers()
+    const session = createSession(source, 'public_post', {
+      rules: basicRules, renderAndVerify: services.renderAndVerify,
+      recognizer: { recognize: async () => fields, recognizeRegion: async () => [] },
+      onAsyncUpdate: updated.resolve,
+    })
+    await session.recognize()
+    session.update(setFieldVisibility(session.editorProps(), 'phone', 'hidden'))
+    session.update({ ...session.editorProps().edits, masks: [mask] })
+    await updated.promise
+    session.update(enterCard(session.editorProps()))
+    session.update(setFieldVisibility(session.editorProps(), 'recipient', 'masked_name'))
+    if (correction) session.update(correctField(session.editorProps(), 'phone', correction))
+    session.update(setFieldVisibility(session.editorProps(), 'phone', 'full'))
+    await assert.rejects(session.preview(), /REVIEW_FIELD/)
+
+    session.update(changeMode(session.editorProps(), 'original'))
+    session.update({ ...session.editorProps().edits, masks: [] })
+    assert.deepEqual(session.editorProps().edits.choices.find(c => c.fieldId === 'phone'), select('phone', 'hidden'))
+    session.update(enterCard(session.editorProps()))
+    const resumed = session.editorProps()
+    assert.deepEqual(rows(resumed).map(row => row.text), ['张**', order.product, '约 500–1000 元'])
+    assert.equal(resumed.edits.choices.find(c => c.fieldId === 'phone')?.correctedValue, correction)
+    session.update(setFieldVisibility(resumed, 'phone', 'full'))
+    assert.deepEqual(rows(session.editorProps()).find(row => row.label === '手机号'), {
+      label: '手机号', text: correction ?? order.phone, corrected: !!correction,
+    })
+    await session.preview()
+    session.close()
+  }
+})
+
+test('手选价格区间被拦截后，同用途的自动推荐不能重新勾选，解除冲突后可再次手选', () => {
+  const price = fields.find(f => f.id === 'price')
+  const mask = { id: 'manual-1', ...price.occurrences[0].rect, width: 40 }
+  const ctx = context([], { mode: 'original', masks: [mask] })
+  ctx.edits = enterCard(ctx)
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  assert.throws(() => rows(ctx), /REVIEW_FIELD/)
+  ctx.edits = { ...changeMode(ctx, 'original'), masks: [] }
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [price.occurrences[0].rect])
+  ctx.edits = enterCard(ctx)
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(rows(ctx).map(row => row.text), [order.product])
+    ctx.edits = changeMode(ctx, 'original')
+    ctx.edits = enterCard(ctx)
+  }
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  assert.deepEqual(rows(ctx).map(row => row.text), [order.product, '约 600–700 元'])
+})
+
+for (const path of ['原图', '信息卡', '冲突尚未解除的卡片']) {
+  for (const limited of [false, true]) {
+    test(`单价全文被拦截后在${path}换用途，${limited ? '保留手选精细区间且' : ''}不自动展示单价`, async t => {
+      const price = fields.find(f => f.id === 'price')
+      const mask = { id: 'manual-1', ...price.occurrences[0].rect, width: 40 }
+      const session = createSession(source, 'public_post', {
+        rules: basicRules, renderAndVerify: services.renderAndVerify, recognizer: { recognize: async () => fields },
+      })
+      t.after(session.close)
+      const state = session.editorProps
+      function recommend() {
+        session.changePurpose('recommend')
+        if (state().edits.mode === 'card') session.update(applyCardPurpose(state(), new Set()))
+      }
+      await session.recognize()
+      if (limited) {
+        session.update(enterCard(state()))
+        session.update(setFieldVisibility(state(), 'price', 'price_band'))
+        session.update(changeMode(state(), 'original'))
+      }
+      session.update({ ...state().edits, masks: [mask] })
+      session.update(enterCard(state()))
+      session.update(setFieldVisibility(state(), 'price', 'full'))
+      assert.throws(() => rows(state()), /REVIEW_FIELD/)
+      if (limited) assert.equal(state().edits.cardLimits?.get('price')?.visibility, 'price_band')
+
+      if (path === '冲突尚未解除的卡片') recommend()
+      session.update(changeMode(state(), 'original'))
+      session.update({ ...state().edits, masks: [] })
+      if (path === '原图') recommend()
+      session.update(enterCard(state()))
+      if (path === '信息卡') recommend()
+      assert.deepEqual(rows(state()).map(row => row.text), [order.product])
+      if (limited) assert.equal(state().edits.cardLimits?.get('price')?.visibility, 'price_band')
+
+      session.update(setFieldVisibility(state(), 'price', 'full'))
+      assert.deepEqual(rows(state()).map(row => row.text), [order.product, order.price])
+      assert.ok(!state().edits.cardLimits?.has('price'))
+    })
+  }
+}
+
+test('整图重试清空原图草稿后，在冲突卡片切换用途也不能恢复被拦截的单价', async t => {
+  const price = fields.find(f => f.id === 'price')
+  const session = createSession(source, 'public_post', {
+    rules: basicRules, renderAndVerify: services.renderAndVerify, recognizer: { recognize: async () => fields },
+  })
+  t.after(session.close)
+  const state = session.editorProps
+  await session.recognize()
+  const mask = { id: 'manual-1', ...price.occurrences[0].rect, width: 40 }
+  session.update({ ...state().edits, masks: [mask] })
+  session.update(enterCard(state()))
+  await session.recognize()
+  session.update(setFieldVisibility(state(), 'price', 'full'))
+  assert.throws(() => rows(state()), /REVIEW_FIELD/)
+  session.changePurpose('recommend')
+  session.update(applyCardPurpose(state(), new Set()))
+  session.update(changeMode(state(), 'original'))
+  session.update({ ...state().edits, masks: [] })
+  session.update(enterCard(state()))
+  assert.deepEqual(rows(state()).map(row => row.text), [order.product])
+})
+
+test('自动遮价允许推荐区间，原图新作出的手动隐藏优先于卡片旧许可', () => {
+  const ctx = context([{ ...select('price', 'hidden'), automatic: true }], { mode: 'original' })
+  ctx.edits = enterCard(ctx)
+  assert.deepEqual(rows(ctx).map(r => r.text), [order.product, '约 500–1000 元'])
+  ctx.edits = setFieldVisibility(ctx, 'price', 'full')
+  ctx.edits = changeMode(ctx, 'original')
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [fields.find(f => f.id === 'price').occurrences[0].rect])
+  assert.deepEqual(rows({ ...ctx, edits: enterCard(ctx) }).map(r => r.text), [order.product, order.price])
+  ctx.edits = setFieldVisibility(ctx, 'price', 'full')
+  ctx.edits = setFieldVisibility(ctx, 'price', 'hidden')
+  ctx.edits = enterCard(ctx)
+  assert.deepEqual(rows(ctx).map(r => r.text), [order.product])
+})
+
+test('卡片修正的商品行与自动推荐的价格联合复核，原图新增遮价后禁止夹带原价', () => {
+  const ctx = { ...context([], { mode: 'original' }), purpose: 'recommend' }
+  const corrected = '蓝牙耳机 单价 649元'
+  ctx.edits = enterCard(ctx)
+  ctx.edits = correctField(ctx, 'product', corrected)
+  ctx.edits = setFieldVisibility(ctx, 'product', 'full')
+  const before = rows(ctx)
+  assert.deepEqual(before.map(r => r.text), [corrected, order.price])
+  ctx.edits = changeMode(ctx, 'original')
+  assert.deepEqual(rows({ ...ctx, edits: enterCard(ctx) }), before)
+  ctx.edits = setFieldVisibility(ctx, 'price', 'hidden')
+  ctx.edits = enterCard(ctx)
+  assert.throws(() => rows(ctx), /EMPTY_CARD/)
+  assert.equal(ctx.edits.choices.find(c => c.fieldId === 'product').correctedValue, corrected)
+})
+
+test('原图保留精确金额后仅查看卡片不重设遮挡，再次手选同一档位覆盖较早的保留决定', () => {
+  const ctx = { ...context([], { mode: 'original' }), purpose: 'recommend' }
+  ctx.edits = enterCard(ctx)
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  ctx.edits = changeMode(ctx, 'original')
+  const priceRect = fields.find(f => f.id === 'price').occurrences[0].rect
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [priceRect])
+  ctx.edits = setFieldVisibility(ctx, 'price', 'full')
+  ctx.edits = enterCard(ctx)
+  assert.deepEqual(rows(ctx).map(r => r.text), [order.product, '约 600–700 元'])
+  ctx.edits = changeMode(ctx, 'original')
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [])
+  ctx.edits = enterCard(ctx)
+  ctx.edits = setFieldVisibility(ctx, 'price', 'price_band')
+  ctx.edits = changeMode(ctx, 'original')
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [priceRect])
+})
+
+test('修正与明确授权只恢复到同一来源的卡片，原图始终使用原位置，换用途不恢复旧许可', () => {
+  const ctx = context([select('phone', 'hidden')], { mode: 'original' })
+  ctx.edits = enterCard(ctx)
+  ctx.edits = setFieldVisibility(ctx, 'phone', 'full')
+  ctx.edits = correctField(ctx, 'phone', '13900003742')
+  assert.ok(!rows(ctx).some(r => r.label === '手机号'))
+  ctx.edits = setFieldVisibility(ctx, 'phone', 'last_four')
+  ctx.edits = changeMode(ctx, 'original')
+  const phone = fields.find(f => f.id === 'phone')
+  assert.deepEqual(basicRules.resolve(ctx).extraMasks, [phone.occurrences[0].rect])
+  assert.equal(phone.value, order.phone)
+  const changed = { ...ctx, fields: fields.map(f => f === phone ? { ...f, value: '13800003579' } : f) }
+  changed.edits = enterCard(changed)
+  assert.ok(!rows(changed).some(r => r.label === '手机号'))
+  assert.equal(changed.edits.choices.find(c => c.fieldId === 'phone')?.correctedValue, undefined)
+  ctx.edits = enterCard(ctx)
+  assert.deepEqual(rows(ctx)[0], { label: '手机号', text: '*******3742', corrected: true })
+  ctx.purpose = 'customer_support'
+  ctx.edits = applyCardPurpose({ ...ctx, edits: resetForPurpose(ctx.edits) }, new Set())
+  assert.ok(!rows(ctx).some(r => r.label === '手机号'))
+  ctx.edits = changeMode(ctx, 'original')
+  ctx.edits = enterCard(ctx)
+  assert.ok(!rows(ctx).some(r => r.label === '手机号'))
+  assert.equal(ctx.edits.choices.find(c => c.fieldId === 'phone').correctedValue, '13900003742')
 })
 
 test('接入现有会话后仅向渲染器交付授权文本，修正或换用途立即作废预览', async () => {

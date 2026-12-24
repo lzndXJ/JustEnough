@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Check, ChevronDown, Download, LoaderCircle, Pencil, Plus, Trash2 } from '@lucide/vue'
 import type { ConfirmedFile, CustomPurposeTemplate, Edits, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
-import { Editor, acceptSuggestions, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
+import { Editor, acceptSuggestions, clearInvalidOriginalChoices, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
 import { applyCardPurpose, basicRules, changeMode } from '../rules/index.ts'
 import { CardActions } from '../editor/index.ts'
@@ -87,14 +87,12 @@ watch(preview, (shown, _, cleanup) => {
 
 const editor = ref<InstanceType<typeof Editor>>()
 const switchDialog = ref<HTMLDialogElement>()
-const modeChange = shallowRef<Edits>()
+const modeChange = ref<Edits['mode']>()
 // 原图自动保护与手动遮挡分开处理。确认前后共用经过冲突检查的同一份推荐。
 const cardEntry = computed(() => {
-  if (modeChange.value?.mode !== 'card') return
+  if (modeChange.value !== 'card') return
   const context = state.value
-  const hidden = new Set(context.edits.choices
-    .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
-  const next = applyCardPurpose({ ...context, edits: changeMode(context, 'card') }, hidden)
+  const next = applyCardPurpose({ ...context, edits: changeMode(context, 'card') }, new Set())
   return { next, count: next.choices.filter(c => c.visibility !== 'hidden').length }
 })
 const purposeButton = ref<HTMLButtonElement>()
@@ -147,17 +145,10 @@ function changed() {
 function applyEdits(edits: Edits) {
   // 撤销到起点仍有重做记录，下载后也可能有历史，不能只比较 saved。
   editedInMode = edits.mode === state.value.edits.mode
-  if (edits.mode !== state.value.edits.mode) {
-    if (edits.mode === 'card') {
-      if (props.sample && edits.choices.some(c => c.fieldId === 'product' && c.visibility === 'full')
-        && photoAllowed(samplePhoto, props.image, state.value.fields, edits)) {
-        edits = { ...edits, cardPhoto: samplePhoto }
-      }
-    } else {
-      // 部分展示在原图临时全遮，仍属于自动保护。换用途由规则补回，回卡片时保留原档位。
-      automatic = new Set(edits.choices.filter(c =>
-        edits.cardLimits?.get(c.fieldId)?.visibility !== 'hidden' && c.correctedValue === undefined))
-    }
+  if (!editedInMode && edits.mode === 'card' && props.sample && !state.value.edits.cardDraft
+    && edits.choices.some(c => c.fieldId === 'product' && c.visibility === 'full')
+    && photoAllowed(samplePhoto, props.image, state.value.fields, edits)) {
+    edits = { ...edits, cardPhoto: samplePhoto }
   }
   session.update(edits)
   changed()
@@ -166,7 +157,7 @@ function applyEdits(edits: Edits) {
 async function update(edits: Edits) {
   if (modeChange.value) return
   if (edits.mode !== state.value.edits.mode && (edits.mode === 'card' || editedInMode)) {
-    modeChange.value = edits
+    modeChange.value = edits.mode
     await nextTick()
     switchDialog.value?.showModal()
     return
@@ -175,10 +166,13 @@ async function update(edits: Edits) {
 }
 
 async function decideMode(confirmed: boolean) {
-  const next = cardEntry.value?.next ?? modeChange.value
+  // 弹窗停留期间识别结果可能已更新，不能提交打开时的旧快照。
+  const next = confirmed && (cardEntry.value?.next ?? clearInvalidOriginalChoices(
+    changeMode(state.value, 'original'), state.value.fields,
+  ))
   switchDialog.value?.close()
   modeChange.value = undefined
-  if (!confirmed || !next) return
+  if (!next) return
   applyEdits(next)
   await nextTick()
   if (next.mode === 'original') editor.value?.focusPreview()
@@ -197,15 +191,14 @@ async function expandPurpose() {
   focusPurpose()
 }
 
-// 编辑器使用不可变快照。手动重新勾选会生成新对象，撤销则恢复原来的来源。
-let automatic = new Set<Edits['choices'][number]>()
 function applyOriginalSuggestions() {
   const { edits, fields, suggestions } = session.editorProps()
   if (edits.mode !== 'original') return
   const selected = new Set(edits.choices.map(choice => choice.fieldId))
   const next = acceptSuggestions(edits, suggestions.filter(item => !selected.has(item.fieldId)), fields)
-  automatic = new Set(next.choices.filter(choice => !selected.has(choice.fieldId)))
-  if (next !== edits) session.update(next)
+  if (next !== edits) session.update({
+    ...next, choices: next.choices.map(c => selected.has(c.fieldId) ? c : { ...c, automatic: true }),
+  })
 }
 
 function sameTemplate(a?: CustomPurposeTemplate, b?: CustomPurposeTemplate) {
@@ -221,7 +214,7 @@ function changePurpose(purpose: Purpose, customTemplate?: CustomPurposeTemplate)
   const edits = state.value.edits
   if (edits.mode === 'original') {
     // 只撤掉上个用途的自动勾选。手动隐藏、修正值和独立画框继续保留。
-    const choices = edits.choices.filter(choice => !automatic.has(choice) &&
+    const choices = edits.choices.filter(choice => !choice.automatic &&
       (choice.visibility === 'hidden' || choice.correctedValue !== undefined))
     session.update({ ...edits, choices })
   }
@@ -514,18 +507,18 @@ onBeforeUnmount(() => {
   <dialog v-if="modeChange" ref="switchDialog" class="dialog replace-dialog" aria-labelledby="mode-title"
     aria-describedby="mode-description" @cancel.prevent="decideMode(false)">
     <div class="dialog-head">
-      <h2 id="mode-title">{{ modeChange.mode === 'card' ? '切换到信息卡？' : '返回原图？' }}</h2>
+      <h2 id="mode-title">{{ modeChange === 'card' ? '切换到信息卡？' : '返回原图？' }}</h2>
     </div>
     <p id="mode-description">
       切换会清空撤销和重做记录，保留手动框。
       <template v-if="cardEntry">
         将按当前用途和你的展示限制生成信息卡，预计展示 {{ cardEntry.count }} 项。进入后可以继续调整。
       </template>
-      <template v-else>信息卡的展示授权将撤回，已定位的字段会重新遮挡。</template>
+      <template v-else>将保留原图编辑，并按当前用途和你在卡片中设置的限制调整遮挡。卡片全文展示不会解除原图遮挡。</template>
     </p>
     <div class="dialog-actions">
       <button type="button" class="btn primary" autofocus @click="decideMode(false)">继续编辑</button>
-      <button type="button" class="btn secondary" @click="decideMode(true)">{{ modeChange.mode === 'card' ? '进入信息卡' : '确认返回' }}</button>
+      <button type="button" class="btn secondary" @click="decideMode(true)">{{ modeChange === 'card' ? '进入信息卡' : '确认返回' }}</button>
     </div>
   </dialog>
 </template>

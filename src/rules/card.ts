@@ -1,4 +1,4 @@
-import type { CardRow, EditContext, Edits, Field, FieldChoice, FieldKind, Visibility } from '../contracts/index.ts'
+import type { CardFieldIssue, CardRow, EditContext, Edits, Field, FieldChoice, FieldKind, Visibility } from '../contracts/index.ts'
 import { currency, priceHeading, priceValue } from '../priceLabels.ts'
 import { landline, mobileNumber } from '../phone.ts'
 import { fieldTitle } from '../fieldLabels.ts'
@@ -105,9 +105,7 @@ export function checkCardText(kind: FieldKind, raw: string, visibility: Visibili
   }
 }
 
-type CardReview = { row: CardRow } | {
-  issue: FormatError | 'MISSING_POSITION' | 'TEXT_REVIEW' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
-}
+type CardReview = { row: CardRow } | { issue: CardFieldIssue }
 
 function checkRow(field: Field, choice: FieldChoice, edits: Edits): CardReview {
   const checked = choice.correctedValue !== undefined
@@ -167,7 +165,8 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
   const publishedPrices = new Set<number>()
   for (const field of fields) {
     const choice = choices.get(field.id)
-    const review = choice && choice.visibility !== 'hidden' ? checkRow(field, choice, edits) : undefined
+    const review = choice?.blockedFull ? { issue: choice.blockedFull }
+      : choice && choice.visibility !== 'hidden' ? checkRow(field, choice, edits) : undefined
     if (review) reviews.set(field.id, review)
     const allowed = !!review && 'row' in review
     restricted.push({ field, keys: protectedValues(field, choice, allowed) })
@@ -215,7 +214,7 @@ function reviewRows(fields: readonly Field[], edits: Edits, choices: ReadonlyMap
   return reviews
 }
 
-/** 只返回明确选择展示的行。冲突行只返回原因，编辑器仍可独立展示其他安全行。 */
+/** 只为有效授权生成展示行。被拒的请求只返回提示原因，不参与其他行的授权。 */
 export function reviewCardFields(fields: readonly Field[], edits: Edits): ReadonlyMap<string, CardReview> {
   if (edits.mode !== 'card') return new Map()
   const ids = new Set(fields.map(field => field.id))

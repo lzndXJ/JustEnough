@@ -214,7 +214,7 @@ function keydown(event: KeyboardEvent) {
 
 async function switchMode() {
   if (props.busy && !card.value) return
-  // 切换模式撤回展示许可，不允许通过撤销找回另一模式中的授权。
+  // 确认切换后清空跨模式历史，各自的有效选择由规则恢复。
   const next = setEditorMode(props, card.value ? 'original' : 'card')
   emit('update:edits', card.value ? clearInvalidOriginalChoices(next, props.fields) : next)
   await nextTick()
@@ -224,7 +224,7 @@ async function switchMode() {
 function setVisibility(visibility: Visibility) {
   const field = currentField.value
   if (!field) return
-  if (card.value) commit(setFieldVisibility(props.edits, field, visibility))
+  if (card.value) commit(setFieldVisibility(props.edits, field, visibility, props.fields))
   else {
     const row = rows.value.find(item => item.id === field.id)
     if (row && (visibility === 'hidden' || visibility === 'full')) {
@@ -319,9 +319,9 @@ function fieldStatus(row: FieldRow) {
   return ''
 }
 
-watch([() => props.edits, () => props.recognition], ([edits, status], [before, prevStatus]) => {
-  // 整图结果可能清理已去重的局部字段引用。此时等用户核对，不能自动重建预览。
-  if (status === 'ready' && prevStatus !== 'ready') return
+watch([() => props.edits, () => props.recognition, () => props.fields], ([edits, status, fields], [before, prevStatus, prevFields]) => {
+  // 新证据可能清理已去重的局部字段引用。此时等用户核对，不能自动重建预览。
+  if ((status === 'ready' && prevStatus !== 'ready') || (fields !== prevFields && edits.mode === before.mode)) return
   if (edits !== before && card.value && included.value && !blocked.value) emit('preview')
 })
 // 模板名称、ID 或字段类型任一变化均视为用途变更，统一清空跨用途撤销与重做历史。
@@ -332,16 +332,18 @@ const purposeSignature = computed(() => [
   props.customTemplate?.hideKinds.join(',') ?? '',
 ].join('\0'))
 
-watch([purposeSignature, baseFieldIds, () => props.edits, () => props.image, () => props.recognition],
-  ([purpose, baseIds, edits, image, status], [prevPurpose, prevBaseIds, prevEdits, prevImage, prevStatus]) => {
+watch([purposeSignature, baseFieldIds, () => props.edits, () => props.image, () => props.recognition, () => props.fields],
+  ([purpose, baseIds, edits, image, status, fields], [prevPurpose, prevBaseIds, prevEdits, prevImage, prevStatus, prevFields]) => {
     // 首次识别期间保留原图画框历史。信息卡的旧快照则不能恢复到新证据上。
     if (!prevBaseIds.length && baseIds.length && edits.mode === 'original') {
       // 识别期间的历史只包含手动画框。撤销画框时不要同时撤销新识别的自动勾选。
       const withDefaults = (step: Edits) => ({ ...step, choices: edits.choices })
       history.value = { past: history.value.past.map(withDefaults), future: history.value.future.map(withDefaults) }
     }
-    const changedSource = (baseIds !== prevBaseIds && prevBaseIds.length > 0) || image !== prevImage
-      || (edits.mode === 'card' && status === 'ready' && prevStatus !== 'ready')
+    const recognized = status === 'ready' && prevStatus !== 'ready'
+    const replaced = edits.mode === 'card' && fields !== prevFields && prevFields.some(f => !fields.includes(f))
+    const changedSource = image !== prevImage || replaced || (baseIds !== prevBaseIds && prevBaseIds.length > 0)
+      || (recognized && (edits.mode === 'card' || prevBaseIds.length > 0))
     if (!changedSource && purpose === prevPurpose && edits.mode === prevEdits.mode) return
     board.value?.reset()
     editing.value = undefined
