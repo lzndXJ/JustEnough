@@ -4,7 +4,7 @@ import { Check, ChevronDown, Download, LoaderCircle, Pencil, Plus, Trash2 } from
 import type { ConfirmedFile, CustomPurposeTemplate, Edits, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
 import { Editor, acceptSuggestions, editsEqual, fieldRows, manualReviewNotice } from '../editor/index.ts'
 import { localRecognizer, sampleRecognizer } from '../ocr/index.ts'
-import { applyCardPurpose, basicRules } from '../rules/index.ts'
+import { applyCardPurpose, basicRules, changeMode } from '../rules/index.ts'
 import { CardActions } from '../editor/index.ts'
 import { photoAllowed, samplePhoto } from '../rules/index.ts'
 import { cardRegions, download, renderAndVerify, type Preview } from '../output/index.ts'
@@ -88,6 +88,15 @@ watch(preview, (shown, _, cleanup) => {
 const editor = ref<InstanceType<typeof Editor>>()
 const switchDialog = ref<HTMLDialogElement>()
 const modeChange = shallowRef<Edits>()
+// 原图自动保护与手动遮挡分开处理。确认前后共用经过冲突检查的同一份推荐。
+const cardEntry = computed(() => {
+  if (modeChange.value?.mode !== 'card') return
+  const context = state.value
+  const hidden = new Set(context.edits.choices
+    .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
+  const next = applyCardPurpose({ ...context, edits: changeMode(context, 'card') }, hidden)
+  return { next, count: next.choices.filter(c => c.visibility !== 'hidden').length }
+})
 const purposeButton = ref<HTMLButtonElement>()
 let editedInMode = false
 const expanded = ref(!props.embedded)
@@ -135,32 +144,19 @@ function changed() {
   emit('change', !editsEqual(state.value.edits, saved))
 }
 
-let manuallyHidden = new Set<string>()
-
-// 切换前读取最终快照，以便尊重撤销。未出现在当前推荐中的字段保留原有隐藏决定。
-function rememberCardChoices(edits: Edits) {
-  for (const choice of edits.choices) {
-    if (choice.visibility === 'hidden') manuallyHidden.add(choice.fieldId)
-    else manuallyHidden.delete(choice.fieldId)
-  }
-}
-
 function applyEdits(edits: Edits) {
   // 撤销到起点仍有重做记录，下载后也可能有历史，不能只比较 saved。
   editedInMode = edits.mode === state.value.edits.mode
   if (edits.mode !== state.value.edits.mode) {
     if (edits.mode === 'card') {
-      manuallyHidden = new Set(state.value.edits.choices
-        .filter(c => c.visibility === 'hidden' && !automatic.has(c)).map(c => c.fieldId))
-      edits = applyCardPurpose({ ...session.editorProps(), edits }, manuallyHidden)
       if (props.sample && edits.choices.some(c => c.fieldId === 'product' && c.visibility === 'full')
         && photoAllowed(samplePhoto, props.image, state.value.fields, edits)) {
         edits = { ...edits, cardPhoto: samplePhoto }
       }
     } else {
-      rememberCardChoices(state.value.edits)
-      // 从信息卡返回时默认遮挡全部可定位项，下次切换用途仍可替换这些默认值。
-      automatic = new Set(edits.choices.filter(c => !manuallyHidden.has(c.fieldId) && c.correctedValue === undefined))
+      // 部分展示在原图临时全遮，仍属于自动保护。换用途由规则补回，回卡片时保留原档位。
+      automatic = new Set(edits.choices.filter(c =>
+        edits.cardLimits?.get(c.fieldId)?.visibility !== 'hidden' && c.correctedValue === undefined))
     }
   }
   session.update(edits)
@@ -169,7 +165,7 @@ function applyEdits(edits: Edits) {
 
 async function update(edits: Edits) {
   if (modeChange.value) return
-  if (edits.mode !== state.value.edits.mode && editedInMode) {
+  if (edits.mode !== state.value.edits.mode && (edits.mode === 'card' || editedInMode)) {
     modeChange.value = edits
     await nextTick()
     switchDialog.value?.showModal()
@@ -179,7 +175,7 @@ async function update(edits: Edits) {
 }
 
 async function decideMode(confirmed: boolean) {
-  const next = modeChange.value
+  const next = cardEntry.value?.next ?? modeChange.value
   switchDialog.value?.close()
   modeChange.value = undefined
   if (!confirmed || !next) return
@@ -228,9 +224,9 @@ function changePurpose(purpose: Purpose, customTemplate?: CustomPurposeTemplate)
     const choices = edits.choices.filter(choice => !automatic.has(choice) &&
       (choice.visibility === 'hidden' || choice.correctedValue !== undefined))
     session.update({ ...edits, choices })
-  } else rememberCardChoices(edits)
+  }
   session.changePurpose(purpose, nextTemplate)
-  if (edits.mode === 'card') session.update(applyCardPurpose(session.editorProps(), manuallyHidden))
+  if (edits.mode === 'card') session.update(applyCardPurpose(session.editorProps(), new Set()))
   else applyOriginalSuggestions()
   editedInMode = false
   changed()
@@ -522,7 +518,9 @@ onBeforeUnmount(() => {
     </div>
     <p id="mode-description">
       切换会清空撤销和重做记录，保留手动框。
-      <template v-if="modeChange.mode === 'card'">信息卡将按当前用途勾选展示项，你可以继续调整。</template>
+      <template v-if="cardEntry">
+        将按当前用途和你的展示限制生成信息卡，预计展示 {{ cardEntry.count }} 项。进入后可以继续调整。
+      </template>
       <template v-else>信息卡的展示授权将撤回，已定位的字段会重新遮挡。</template>
     </p>
     <div class="dialog-actions">

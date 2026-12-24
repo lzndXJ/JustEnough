@@ -1,6 +1,6 @@
 import type { CustomPurposeTemplate, EditContext, Edits, FieldChoice, FieldKind, Purpose, Rect, Suggestion, Visibility } from '../contracts/index.ts'
 import type { RuleEngine } from './index.ts'
-import { getFieldMasks } from './positions.ts'
+import { getFieldMasks, knownFieldRects } from './positions.ts'
 import { cardRows, reviewCardFields } from './card.ts'
 
 /** keep 只表示用途通常需要此项，不是对外展示的授权。 */
@@ -42,18 +42,28 @@ function cardVisibilityFor(purpose: Purpose, kind: FieldKind, customTemplate?: C
 export function applyCardPurpose({ purpose, customTemplate, fields, edits }: EditContext, manuallyHidden: ReadonlySet<string>): Edits {
   if (edits.mode !== 'card') return edits
   const corrected = edits.choices.filter(c => c.correctedValue !== undefined)
-  const excluded = new Set([...manuallyHidden, ...corrected.map(c => c.fieldId)])
+  const excluded = new Set(corrected.map(c => c.fieldId))
+  const cardLimits = new Map(edits.cardLimits)
   const choices: FieldChoice[] = corrected.map(c => ({ ...c, visibility: 'hidden' }))
   for (const field of fields) {
-    const visibility = cardVisibilityFor(purpose, field.kind, customTemplate)
-    if (!visibility || excluded.has(field.id) || field.needsTextReview || field.positionOnly
+    // 原图手动遮挡、改值或来源变动后，均需在卡片内重新选择展示范围。
+    const limit = cardLimits.get(field.id)
+    if (manuallyHidden.has(field.id) || excluded.has(field.id) || (limit && limit.source !== field)) {
+      cardLimits.set(field.id, { source: field, visibility: 'hidden' })
+      continue
+    }
+    const recommended = cardVisibilityFor(purpose, field.kind, customTemplate)
+    if (!recommended || limit?.visibility === 'hidden') continue
+    // 晒单允许两种价格区间，但不沿用旧用途主动选择的精确价。
+    const visibility = limit?.visibility ?? recommended
+    if (field.needsTextReview || field.positionOnly
       || field.sourceMaskId || field.occurrences.some(o => o.sourceMaskId) || !getFieldMasks(field)) continue
     choices.push({ fieldId: field.id, visibility })
   }
   // 按实际成图的规则联合检查，避免某行夹带其他受保护内容，或与手动框冲突。
   const reviews = reviewCardFields(fields, { ...edits, choices })
   return {
-    ...edits,
+    ...edits, cardLimits,
     choices: choices.filter(choice => {
       const result = reviews.get(choice.fieldId)
       return choice.visibility === 'hidden' || (result && 'row' in result)
@@ -68,7 +78,9 @@ export const basicRules: RuleEngine = {
       // 来源于手动遮挡框的局部 OCR 提取字段已处于遮挡态，不重复弹出原图遮挡建议。
       if (field.sourceMaskId && edits.mode === 'original') continue
       if (edits.rejectedSuggestionIds.includes(field.id)) continue
-      const advice = getPurposeAdvice(purpose, field.kind, customTemplate)
+      // 原图只能遮整项。每次按用途重算时补回保护，不把临时遮挡写成卡片的「不分享」。
+      const limited = edits.mode === 'original' && edits.cardLimits?.has(field.id)
+      const advice = limited ? 'hide' : getPurposeAdvice(purpose, field.kind, customTemplate)
       if (advice === 'custom') continue
       const id = field.id
       if (!getFieldMasks(field)) {
@@ -79,7 +91,8 @@ export const basicRules: RuleEngine = {
         const reason = '请核对这项内容是否适合分享'
         tips.push({ id, fieldId: id, action: 'review', reason })
       } else if (advice === 'hide') {
-        tips.push({ id, fieldId: id, action: 'hide', reason: '当前用途通常无需公开该字段' })
+        const reason = limited ? '信息卡已限制展示范围，原图需遮挡完整内容' : '当前用途通常无需公开该字段'
+        tips.push({ id, fieldId: id, action: 'hide', reason })
       }
     }
     return tips
@@ -93,6 +106,11 @@ export const basicRules: RuleEngine = {
     if (edits.mode === 'card') return { mode: 'card', rows: cardRows(context, choices) }
     if (edits.mode !== 'original') throw new Error('UNSUPPORTED_MODE')
     const extraMasks: Rect[] = []
+    // 定位不完整时编辑器无法整项勾选。没有明确保留决定时，导出仍须保护全部已知位置。
+    for (const id of edits.cardLimits?.keys() ?? []) {
+      const field = byId.get(id)
+      if (field && !choices.has(id)) extraMasks.push(...knownFieldRects(field))
+    }
     for (const choice of edits.choices) {
       if (choice.visibility === 'full') continue
       if (choice.visibility !== 'hidden') throw new Error('UNSUPPORTED_VISIBILITY')

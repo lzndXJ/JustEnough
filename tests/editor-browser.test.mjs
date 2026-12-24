@@ -326,6 +326,7 @@ describe('浏览器编辑器交互回归', {
     const page = await openPage(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
+    await button('进入信息卡').click()
     const price = button('调整单价展示粒度')
     const product = button('调整商品名称展示粒度')
     await price.waitFor()
@@ -421,6 +422,7 @@ describe('浏览器编辑器交互回归', {
     const page = await openPage(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
+    await button('进入信息卡').click()
     await button('移除照片').click()
     await button('添加照片').click()
     const area = page.locator('.crop-source')
@@ -535,6 +537,7 @@ describe('浏览器编辑器交互回归', {
     assert.deepEqual(masked, { price: true, phone: true, product: false })
     await button('返回修改').click()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     assert.deepEqual(await page.locator('.card-row-value').allInnerTexts(), ['无线耳机', '约 500–1000 元'])
     await page.getByRole('radio', { name: '自己选择' }).check()
     for (const label of ['商品名称', '收货地址']) {
@@ -573,6 +576,7 @@ describe('浏览器编辑器交互回归', {
     await page.locator('#preview-guidance').getByText(notice).waitFor()
     await button('返回修改').click()
     await button('信息卡').click()
+    await button('进入信息卡').click()
     const address = page.locator('[data-card-field-id]').filter({ hasText: '收货地址' })
     const allow = address.getByRole('checkbox', { name: '展示收货地址' })
     await allow.click()
@@ -743,6 +747,7 @@ describe('浏览器编辑器交互回归', {
 
     // 2. 公开晒单自动展示价格区间和商品，自己选择清空推荐。
     await button('信息卡').click()
+    await button('进入信息卡').click()
     const cardHeadBadge = page.locator('.info-card-head .badge')
     assert.equal(await cardHeadBadge.innerText(), '展示 2 / 7 项')
     await page.getByRole('radio', { name: '自己选择' }).check()
