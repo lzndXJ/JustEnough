@@ -102,3 +102,65 @@ test('识别状态分别提示，已识别的外部图片仍需复核漏项', ()
   assert.match(check([phone]).hint, /仅识别到 1 处手机号.*备用电话/)
   assert.match(check([phone, address, field('product', rect(300))]).hint, /重复号码、跨行门牌、商品旁的单价/)
 })
+
+function original(fields, edits) {
+  const context = { purpose: 'recommend', fields, edits }
+  const state = {
+    ...context, recognition: 'ready', image: { width: 1080, height: 1200 }, suggestions: basicRules.suggest(context),
+  }
+  const rows = fieldRows(state)
+  return {
+    state, rows, masks: basicRules.resolve(state).extraMasks,
+    note: previewGuidance(state, rows, true, manualReviewNotice(fields)),
+  }
+}
+
+const price = field('price', { x: 306, y: 312, width: 228, height: 76 })
+const limited = {
+  mode: 'original', choices: [], masks: [], cardOrder: [], rejectedSuggestionIds: [],
+  cardLimits: new Map([['price', { source: price, visibility: 'price_band' }]]),
+}
+
+test('移开或缩小单价框，信息卡补遮原位，删除独立框也不会授权展示', () => {
+  const before = original([price], { ...limited, choices: [{ fieldId: 'price', visibility: 'hidden' }] })
+  for (const change of [{ x: 700 }, { width: 60 }]) {
+    const area = before.rows[0].areas[0]
+    const moved = editArea(before.state, before.rows, area, { ...area.rect, ...change })
+    assert.deepEqual(moved.choices, [])
+    assert.equal(moved.masks.length, 1)
+    const after = original([price], moved)
+    const removed = editArea(after.state, after.rows, { id: moved.masks[0].id, kind: 'mask', rect: moved.masks[0] })
+    assert.equal(removed.masks.length, 0)
+    for (const view of [after, original([price], removed)]) {
+      assert.equal(view.rows[0].protectedByCard, true)
+      assert.equal(view.rows[0].count, 1)
+      assert.deepEqual(view.masks, [area.rect])
+      assert.deepEqual(view.note.pending, [])
+      assert.deepEqual(view.note.review, [])
+    }
+  }
+})
+
+test('明确保留解除本次原图补遮，卡片上限不变，普通流程不会获得保护', () => {
+  const before = original([price], limited)
+  const kept = keepVisible(limited, before.rows[0])
+  const after = original([price], kept)
+  assert.equal(kept.cardLimits, limited.cardLimits)
+  assert.deepEqual(after.masks, [])
+  assert.equal(after.note.retained[0].id, 'price')
+  const ordinary = original([price], { ...limited, cardLimits: undefined })
+  assert.equal(ordinary.rows[0].count, 0)
+  assert.deepEqual(ordinary.masks, [])
+})
+
+test('重复金额补遮也覆盖其他字段，缺少位置时仍要求人工检查', () => {
+  for (const last of [rect(210), null]) {
+    const repeated = field('price', rect(10, 120), rect(160), last)
+    const edits = { ...limited, cardLimits: new Map([['price', { source: repeated, visibility: 'price_band' }]]) }
+    const view = original([repeated, phone], edits)
+    assert.deepEqual(view.masks, repeated.occurrences.map(o => o.rect).filter(Boolean))
+    assert.deepEqual(view.note.pending, [])
+    assert.deepEqual(view.note.review, [])
+    if (!last) assert.match(view.note.manualNotice, /未能完整定位/)
+  }
+})

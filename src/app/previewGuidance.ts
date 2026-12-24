@@ -1,6 +1,6 @@
 import type { EditContext, Field, Rect } from '../contracts/index.ts'
 import type { EditorProps, fieldRows } from '../editor/index.ts'
-import { getPurposeAdvice, rectsOverlap } from '../rules/index.ts'
+import { basicRules, getPurposeAdvice, rectsOverlap } from '../rules/index.ts'
 
 interface PreviewField {
   id: string
@@ -67,11 +67,10 @@ export function previewGuidance(
   else if (!rows.length) result.hint = '未识别到字段，请逐处核对手动遮挡。'
   if (!rows.length) return result
 
-  // 单独画框和整项隐藏分别保存在 masks 和 choices 中，两者都会进入 PNG。
-  const masks = state.edits.masks.map(pixels)
-  for (const row of rows) {
-    if (row.hidden) masks.push(...row.areas.map(area => pixels(area.rect)))
-  }
+  // 与会话生成原图副本时一致，包含定位不完整字段的已知位置。
+  const content = basicRules.resolve(state)
+  if (content.mode !== 'original') throw new Error('MODE_MISMATCH')
+  const masks = [...state.edits.masks, ...content.extraMasks].map(pixels)
   const kinds = new Map(state.fields.map(field => [field.id, field.kind]))
   for (const row of rows) {
     // 未能完整定位的字段已由编辑器的 manualReviewNotice 统一提醒，不提供跳转。

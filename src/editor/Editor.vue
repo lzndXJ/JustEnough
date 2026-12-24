@@ -310,6 +310,7 @@ function focusVisible(event: FocusEvent) {
 
 function fieldStatus(row: FieldRow) {
   if (!row.available) return ''
+  if (row.protectedByCard) return '信息卡自动遮挡'
   if (row.review) return '可选'
   if (row.partial) return '将遮挡 ' + (row.count + row.handCovered) + '/' + row.total + ' 处' + (row.kept ? '，其余已保留' : '')
   if (row.handCovered && !row.pending.length && !row.kept) return '含手动遮挡'
@@ -484,7 +485,7 @@ onUnmounted(() => {
                 </button>
                 <button type="button" class="icon edit-row" :aria-label="'编辑' + row.label" :title="'编辑' + row.label"
                   @click="editing = row.id"><Pencil /></button>
-                <button v-if="row.pending.length" type="button" class="keep" :aria-label="'保留' + row.label + (row.partial ? '的其余位置' : '')"
+                <button v-if="row.protectedByCard || row.pending.length" type="button" class="keep" :aria-label="'保留' + row.label + (row.partial ? '的其余位置' : '')"
                   @click="keep(row)">{{ row.partial ? '保留其余' : '保留' }}</button>
               </div>
             </div>

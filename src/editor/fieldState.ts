@@ -1,6 +1,7 @@
 import type { Edits, Rect } from '../contracts/index.ts'
 import type { Area } from './canvas.ts'
 import type { EditorProps } from './index.ts'
+import { implicitMaskIds } from '../rules/index.ts'
 import { addMask, removeMask, updateMask, rectsEqual } from './masks.ts'
 import { buildFieldChoice, fieldLabel, getFieldMasks, knownFieldRects } from './fields.ts'
 
@@ -17,6 +18,7 @@ function spotId(field: string, occurrence: string, rect: Rect) {
 
 export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fields' | 'edits' | 'suggestions'>) {
   const choices = new Map(edits.choices.map(c => [c.fieldId, c.visibility]))
+  const implicit = implicitMaskIds(edits)
   const suggested = new Map(suggestions.map(s => [s.fieldId, s]))
   const masks = new Set(edits.masks.map(m => m.id))
   const rejected = new Set(edits.rejectedSuggestionIds)
@@ -34,7 +36,8 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
     const complete = getFieldMasks(field)
     const available = complete !== null
     const positions = new Set(complete ?? knownFieldRects(field))
-    const hidden = choice === 'hidden' && available
+    const protectedByCard = available && implicit.has(id)
+    const hidden = protectedByCard || (choice === 'hidden' && available)
     const suggestedHide = suggestion?.action === 'hide' && available
     let keptCount = 0
     const areas: Area[] = []
@@ -51,7 +54,7 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
       areas.push({
         id: key, fieldId: id, rect, label,
         kind: masked ? 'mask' : suggestedHide && !covered && !retained ? 'guide' : 'clear',
-        locked: hidden && total > 1,
+        locked: protectedByCard || (hidden && total > 1),
       })
     }
     const handCovered = coveringMasks.length
@@ -60,7 +63,7 @@ export function fieldRows({ fields, edits, suggestions }: Pick<EditorProps, 'fie
     // 仍有其他位置待核对时，不能将整行标记为已保留。
     const kept = keptCount > 0 && !pending.length
     return {
-      id, label, detail, available, kept, keptCount, hidden, total, count, handCovered, coveringMasks, areas, pending,
+      id, label, detail, available, kept, keptCount, hidden, protectedByCard, total, count, handCovered, coveringMasks, areas, pending,
       partial: count + handCovered > 0 && count + handCovered < total,
       reviewReason: suggestion?.action === 'review' ? suggestion.reason : undefined,
       review: !kept && !hidden && !!suggestion && (!available || suggestion.action === 'review'),
@@ -101,6 +104,7 @@ export function chooseFields(edits: Edits, rows: readonly FieldRow[], hide: bool
 
 /** “保留其余”只拒绝未处理的建议，不撤销已选择的单个位置。 */
 export function keepVisible(edits: Edits, row: FieldRow): Edits {
+  if (row.protectedByCard) return chooseFields(edits, [row], false)
   if (!row.pending.length) return edits
   if (row.pending.length === row.total) return chooseFields(edits, [row], false)
   // 用位置建议的 ID 而非字段 ID，移开其他框时，新露出的位置仍能收到建议。

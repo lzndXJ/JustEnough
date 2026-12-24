@@ -301,6 +301,67 @@ function outputTests(engine, browserPath) {
     assert.equal(hash('sha256', await readFile(await download.path())), digest)
   })
 
+  test('H7 跨用途移动单价框后，自动补遮、预览提示和下载像素一致，明确保留可恢复原价', async t => {
+    const page = await openSampleEditor(t)
+    await page.setViewportSize({ width: 1380, height: 928 })
+    const button = name => page.getByRole('button', { name, exact: true })
+    const choose = name => page.getByRole('radio', { name }).check()
+    const row = page.locator('[data-field="price"]')
+    await row.waitFor()
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    await choose('推荐朋友')
+    await choose('公开晒单')
+    await button('编辑单价').click()
+    await button('精细区间').click()
+    assert.equal(await page.locator('[data-card-field-id="price"] .card-row-value').innerText(), '约 600–700 元')
+    await button('原图遮挡').click()
+    await button('确认返回').click()
+    await choose('推荐朋友')
+
+    const mask = page.locator('.picture [data-area-id^="spot:price:"]')
+    await mask.click()
+    const box = await mask.boundingBox()
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + Math.max(190, box.width + 10), y, { steps: 12 })
+    await page.mouse.up()
+    const manual = page.locator('.picture [data-area-id^="manual-"]')
+    await manual.waitFor()
+    assert.ok((await manual.boundingBox()).x >= box.x + box.width)
+    await button('撤销').click()
+    assert.equal(await manual.count(), 0)
+    await button('重做').click()
+    await manual.waitFor()
+    assert.equal(await row.getByRole('checkbox').isChecked(), true)
+    assert.match(await row.innerText(), /信息卡自动遮挡/)
+
+    const image = page.getByAltText('即将交付的处理副本')
+    const note = page.locator('#preview-guidance')
+    const allBlack = () => image.evaluate(async img => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      return ctx.getImageData(306, 312, 228, 76).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0))
+    })
+    await button('预览处理结果').click()
+    assert.equal(await allBlack(), true)
+    assert.doesNotMatch(await note.innerText(), /单价/)
+    const digest = await imageHash(image)
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await download.path())), digest)
+
+    await button('保留单价').click()
+    await button('预览处理结果').click()
+    assert.equal(await allBlack(), false)
+    assert.match(await note.innerText(), /已保留[^。]*单价/)
+  })
+
   test('卡片限定金额和编号后，在原图连续换用途，预览和下载均遮住重复金额与完整编号', async t => {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
