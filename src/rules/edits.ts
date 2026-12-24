@@ -45,17 +45,18 @@ export function withCardLimit(
   edits: Edits, field: Field, visibility: Visibility, fields = edits.originalDraft?.fields ?? [field],
 ): Edits {
   if (edits.mode !== 'card') return visibility === 'hidden' ? hideCardEntries(edits, [field.id]) : edits
-  // 下一次编辑只消除上次的提示。即使冲突已解除，也不能重试被拒的全文请求。
-  if (edits.choices.some(c => c.blockedFull)) edits = { ...edits, choices: edits.choices.map(clearConflict) }
+  // 修改一行也可能让其他行失去全文许可。一次联合检查后立刻撤权，避免依赖恢复时自动公开。
+  const reviews = reviewCardFields(fields, edits)
+  const checked = edits.choices.map((choice): FieldChoice => {
+    if (choice.visibility !== 'full') return clearConflict(choice)
+    const review = reviews.get(choice.fieldId)
+    if (review && 'row' in review) return choice
+    return { ...choice, visibility: 'hidden', blockedFull: review?.issue ?? 'REVIEW_FIELD' }
+  })
+  edits = { ...edits, choices: checked }
   if (visibility === 'full') {
-    const requested = edits.choices.find(c => c.fieldId === field.id)
+    const requested = checked.find(c => c.fieldId === field.id)
     if (requested?.visibility !== 'full' || requested.automatic) return edits
-    const review = reviewCardFields(fields, edits).get(field.id)
-    if (!review || 'issue' in review) {
-      const choices = edits.choices.map((c): FieldChoice => c === requested
-        ? { ...c, visibility: 'hidden', blockedFull: review?.issue ?? 'REVIEW_FIELD' } : c)
-      return { ...edits, choices }
-    }
     if (!edits.cardLimits?.has(field.id)) return edits
     const cardLimits = new Map(edits.cardLimits)
     cardLimits.delete(field.id)
@@ -81,7 +82,7 @@ export function correctField(context: EditContext, fieldId: string, value?: stri
   const field = findField(context, fieldId)
   const correction = value === undefined ? {} : { correctedValue: cleanValue(value) }
   const next = replaceChoice(context.edits, { fieldId, visibility: 'hidden', ...correction })
-  return withCardLimit(next, field, 'hidden')
+  return withCardLimit(next, field, 'hidden', context.fields)
 }
 
 /** 对当前值单独授权。修正与授权分两次提交，以便撤销和预览失效。 */

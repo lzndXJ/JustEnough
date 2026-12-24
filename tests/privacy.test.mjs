@@ -240,15 +240,18 @@ test('没有独立价格或电话字段时，识别原文和手动修正都不�
 
 test('金额须由匹配且有效的价格全文单独授权，型号、尺寸和门牌保持原样', () => {
   const product = '无线耳机 单价（元）：649.00'
-  const data = context([select('product', 'full')])
+  const data = context()
   data.fields = fields.map(f => f.kind === 'product' ? { ...f, value: product } : f)
   for (const visibility of ['hidden', 'price_range', 'price_band', 'full']) {
     data.edits = setFieldVisibility(data, 'price', visibility)
-    if (visibility === 'full') assert.equal(rows(data)[0].text, product)
+    data.edits = setFieldVisibility(data, 'product', 'full')
+    if (visibility === 'full') assert.ok(rows(data).some(row => row.text === product))
     else assert.throws(() => rows(data), /REVIEW_FIELD/)
   }
   data.edits = correctField(data, 'price', '799元')
   data.edits = setFieldVisibility(data, 'price', 'full')
+  assert.deepEqual(rows(data).map(row => row.text), ['799元'])
+  data.edits = setFieldVisibility(data, 'product', 'full')
   assert.throws(() => rows(data), /REVIEW_FIELD/)
   for (const value of ['无线耳机 Pro6490 特价版', '3.5mm 耳机', 'iPhone 16']) {
     assert.equal(render('product', value, 'full'), value)
@@ -396,6 +399,23 @@ test('地址全文被拦截后，仅授权收件人不能让门牌号进入渲�
   session.update(setFieldVisibility(state(), 'address', 'full'))
   await checkCard([recipient, address])
   assert.ok(!state().edits.cardLimits.has('address'))
+
+  // 已经授权的地址也会因撤回姓名而失效。两条路径都必须重新授权。
+  for (const roundTrip of [false, true]) {
+    session.update(setFieldVisibility(state(), 'recipient', 'hidden'))
+    const blocked = state().edits.choices.find(c => c.fieldId === 'address')
+    assert.equal(blocked.visibility, 'hidden')
+    assert.equal(blocked.blockedFull, 'PROTECTED_VALUE')
+    await assert.rejects(session.preview(), /REVIEW_FIELD/)
+    if (roundTrip) {
+      session.update(changeMode(state(), 'original'))
+      session.update(enterCard(state()))
+    }
+    session.update(setFieldVisibility(state(), 'recipient', 'full'))
+    await checkCard([recipient])
+    session.update(setFieldVisibility(state(), 'address', 'full'))
+    await checkCard([recipient, address])
+  }
 })
 
 test('公开晒单移除重叠框后，被拦截的手机号全文须重新授权，其他有效手选正常恢复', async () => {

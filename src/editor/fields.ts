@@ -291,6 +291,7 @@ export function correctFieldValue(
   edits: Edits,
   field: Field,
   nextRawValue: string,
+  fields?: readonly Field[],
 ): Edits {
   if (edits.mode === 'original' && getFieldMasks(field) === null) {
     return edits
@@ -313,7 +314,7 @@ export function correctFieldValue(
     ...edits,
     choices: upsertChoices(edits.choices, [nextChoice]),
     rejectedSuggestionIds: edits.rejectedSuggestionIds.filter(id => id !== field.id),
-  }, field, 'hidden')
+  }, field, 'hidden', fields)
 }
 
 /** 识别状态对应的提示文案与视觉状态分类。 */

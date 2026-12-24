@@ -37,7 +37,7 @@ watch(value, current => {
 }, { immediate: true })
 
 function correct(text: string) {
-  const next = correctFieldValue(props.edits, props.field, text)
+  const next = correctFieldValue(props.edits, props.field, text, props.fields)
   if (next === props.edits) {
     invalid.value = true
     return
