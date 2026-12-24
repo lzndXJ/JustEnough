@@ -1,10 +1,10 @@
 import type { CardRow, EditContext, Rect, Suggestion } from '../contracts/index.ts'
 
 export { photoAllowed, samplePhoto } from './photo.ts'
-export { applyCardPurpose, basicRules, getPurposeAdvice, syncCardSelection } from './basic.ts'
+export { applyCardPurpose, basicRules, getPurposeAdvice } from './basic.ts'
 export { getFieldMasks, overlaps as rectsOverlap } from './positions.ts'
 export { checkCardText, reviewCardFields } from './card.ts'
-export { changeMode, correctField, resetForPurpose, setFieldVisibility } from './edits.ts'
+export { changeMode, correctField, resetForPurpose, setFieldVisibility, withCardLimit } from './edits.ts'
 export { visibilityOptions } from './visibility.ts'
 
 /** 原图分支只补充规则要求的遮挡。手动画框由 A 保留并合并，不允许被建议覆盖。 */

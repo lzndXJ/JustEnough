@@ -8,7 +8,7 @@ import type {
   Suggestion,
   Visibility,
 } from '../contracts/index.ts'
-import { getFieldMasks, visibilityOptions } from '../rules/index.ts'
+import { getFieldMasks, visibilityOptions, withCardLimit } from '../rules/index.ts'
 import { fieldTitle } from '../fieldLabels.ts'
 import type { EditorProps } from './index.ts'
 
@@ -285,7 +285,7 @@ export function setFieldVisibility(
   const prev = getFieldChoice(edits.choices, field.id)
   const nextChoice = buildFieldChoice(field.id, visibility, prev?.correctedValue)
   return {
-    ...edits,
+    ...withCardLimit(edits, field, visibility),
     choices: upsertChoices(edits.choices, [nextChoice]),
     rejectedSuggestionIds: edits.rejectedSuggestionIds.filter(id => id !== field.id),
   }
@@ -321,7 +321,7 @@ export function correctFieldValue(
     : buildFieldChoice(field.id, 'hidden', normalized)
 
   return {
-    ...edits,
+    ...withCardLimit(edits, field, 'hidden'),
     choices: upsertChoices(edits.choices, [nextChoice]),
     rejectedSuggestionIds: edits.rejectedSuggestionIds.filter(id => id !== field.id),
   }

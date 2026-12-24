@@ -58,6 +58,17 @@ function stringsEqual(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+// 主动选择与推荐相同的档位，也会影响下次换用途，必须可以单独撤销。
+function limitsEqual(a: Edits['cardLimits'], b: Edits['cardLimits']) {
+  if (a === b) return true
+  if ((a?.size ?? 0) !== (b?.size ?? 0)) return false
+  for (const [id, limit] of a ?? []) {
+    const other = b?.get(id)
+    if (limit.source !== other?.source || limit.visibility !== other.visibility) return false
+  }
+  return true
+}
+
 /** 深度比较两份 Edits 快照在业务语义上是否完全等价。 */
 export function editsEqual(a: Edits, b: Edits): boolean {
   if (a === b) return true
@@ -69,6 +80,7 @@ export function editsEqual(a: Edits, b: Edits): boolean {
     && a.cardPhoto?.height === b.cardPhoto?.height
     && masksEqual(a.masks, b.masks)
     && choicesEqual(a.choices, b.choices)
+    && limitsEqual(a.cardLimits, b.cardLimits)
     && stringsEqual(a.cardOrder, b.cardOrder)
     && stringsEqual(a.rejectedSuggestionIds, b.rejectedSuggestionIds)
   )

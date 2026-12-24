@@ -73,6 +73,8 @@ export interface Edits {
   readonly mode: Mode
   readonly masks: readonly MaskRegion[]
   readonly choices: readonly FieldChoice[]
+  /** 只约束卡片推荐，不授予展示许可。绑定本任务内的识别证据，随快照撤销。 */
+  readonly cardLimits?: ReadonlyMap<string, { readonly source: Field; readonly visibility: Exclude<Visibility, 'full'> }>
   /** 本次信息卡获准使用的独立照片选区，使用原图像素坐标。 */
   readonly cardPhoto?: Rect | undefined
   /** 仅控制卡片布局，字段能否展示仍由规则模块判断。 */

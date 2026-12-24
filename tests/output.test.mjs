@@ -301,10 +301,40 @@ function outputTests(engine, browserPath) {
     assert.equal(hash('sha256', await readFile(await download.path())), digest)
   })
 
-  test('直接点卡片切换粒度，照片可移除和重选，禁止覆盖隐私字段', async t => {
+  test('隐藏手机和商品后往返原图，仅生成并下载已选价格区间', async t => {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })
     await page.getByRole('checkbox', { name: /商品名称/ }).click()
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    const phone = page.getByRole('checkbox', { name: '展示手机号码' })
+    await phone.check()
+    await phone.uncheck()
+    await button('编辑单价').click()
+    await button('精细区间').click()
+    await button('原图遮挡').click()
+    await button('确认返回').click()
+    await button('信息卡').click()
+    assert.match(await page.locator('#mode-description').innerText(), /预计展示 1 项/)
+    await button('进入信息卡').click()
+    assert.equal(await phone.isChecked(), false)
+    assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['约 600–700 元'])
+    const expected = await page.evaluate(async () => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const file = await renderAndVerify({ mode: 'card', rows: [
+        { label: '单价', text: '约 600–700 元', corrected: false },
+      ] })
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    })
+    const digest = await imageHash(page.getByAltText('即将交付的处理副本'))
+    assert.equal(digest, Buffer.from(expected).toString('hex'))
+    const [download] = await Promise.all([page.waitForEvent('download'), button('确认并下载').click()])
+    assert.equal(hash('sha256', await readFile(await download.path())), digest)
+  })
+
+  test('直接点卡片切换粒度，照片可移除和重选，禁止覆盖隐私字段', async t => {
+    const page = await openSampleEditor(t)
+    const button = name => page.getByRole('button', { name, exact: true })
     await button('信息卡').click()
     await button('进入信息卡').click()
     await button('调整商品照片').waitFor()

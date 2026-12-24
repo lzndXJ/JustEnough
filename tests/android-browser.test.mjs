@@ -156,7 +156,7 @@ test('Android 离线资源与手机界面（模拟原生消息）', { skip }, as
     assert.deepEqual(await page.evaluate(() => window.copies), [{ action: 'save', digest }])
     await button('信息卡').tap()
     await button('进入信息卡').tap()
-    assert.equal(await page.locator('.card-fields input:checked').count(), 6)
+    assert.deepEqual(await page.locator('.card-row-value').allTextContents(), ['约 500–1000 元', 'H7 无线降噪耳机'])
     const card = await previewDigest(page)
     assert.notEqual(card, digest)
     await page.evaluate(() => { window.rejectNext = true })

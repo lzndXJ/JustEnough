@@ -1,4 +1,4 @@
-import type { EditContext, Edits, FieldChoice, Mode, Visibility } from '../contracts/index.ts'
+import type { EditContext, Edits, Field, FieldChoice, Mode, Visibility } from '../contracts/index.ts'
 import { cleanValue, displayText, visibilityOptions } from './visibility.ts'
 
 function replaceChoice(edits: Edits, next: FieldChoice): Edits {
@@ -15,11 +15,20 @@ function findField(context: EditContext, fieldId: string) {
   return matches[0]!
 }
 
+/** 主动选全文解除限制，但全文许可只在当前用途内有效。 */
+export function withCardLimit(edits: Edits, field: Field, visibility: Visibility): Edits {
+  if (edits.mode !== 'card') return edits
+  const cardLimits = new Map(edits.cardLimits)
+  if (visibility === 'full') cardLimits.delete(field.id)
+  else cardLimits.set(field.id, { source: field, visibility })
+  return { ...edits, cardLimits }
+}
+
 /** 不改写 OCR 证据。传 undefined 恢复识别值，两种操作均撤销旧许可。 */
 export function correctField(context: EditContext, fieldId: string, value?: string): Edits {
-  findField(context, fieldId)
+  const field = findField(context, fieldId)
   const correction = value === undefined ? {} : { correctedValue: cleanValue(value) }
-  return replaceChoice(context.edits, { fieldId, visibility: 'hidden', ...correction })
+  return replaceChoice(withCardLimit(context.edits, field, 'hidden'), { fieldId, visibility: 'hidden', ...correction })
 }
 
 /** 对当前值单独授权。修正与授权分两次提交，以便撤销和预览失效。 */
@@ -31,7 +40,7 @@ export function setFieldVisibility(context: EditContext, fieldId: string, visibi
   if (edits.mode === 'card' && visibility !== 'hidden') {
     displayText(field.kind, old?.correctedValue ?? field.value, visibility)
   }
-  return replaceChoice(edits, { ...old, fieldId, visibility })
+  return replaceChoice(withCardLimit(edits, field, visibility), { ...old, fieldId, visibility })
 }
 
 /** 换用途时保留已有遮挡。之前允许公开的字段须按新用途重新核对。 */

@@ -21,39 +21,49 @@ export function getPurposeAdvice(
   return kind === 'other' ? 'optional' : 'keep'
 }
 
-/** 卡片内更换用途时，与原图的智能推荐保持一致，并尊重卡片中主动取消的项。 */
-export function applyCardPurpose(context: EditContext, manuallyHidden: ReadonlySet<string>): Edits {
-  const { fields, purpose, customTemplate } = context
-  const selected = new Set(fields.filter(field => !manuallyHidden.has(field.id)
-    && getPurposeAdvice(purpose, field.kind, customTemplate) === 'hide').map(field => field.id))
-  return syncCardSelection(context, selected)
+const cardDefaults: Record<Purpose, Partial<Record<FieldKind, Visibility>>> = {
+  public_post: { product: 'full', price: 'price_range' },
+  recommend: { product: 'full', price: 'full' },
+  customer_support: { product: 'full', order_id: 'full', price: 'full', date: 'full' },
+  custom: {},
 }
 
-// 没有可靠脱敏档位的未知字段不带入卡片。
-const syncVisibility: Partial<Record<FieldKind, Visibility>> = {
-  recipient: 'masked_name', phone: 'last_two', address: 'city', order_id: 'order_two',
-  price: 'price_range', date: 'month_only', product: 'full',
+const customCardSafeKinds: ReadonlySet<FieldKind> = new Set(['product', 'price', 'order_id', 'date'])
+
+function cardVisibilityFor(purpose: Purpose, kind: FieldKind, customTemplate?: CustomPurposeTemplate): Visibility | undefined {
+  if (purpose === 'custom' && customTemplate) {
+    if (customTemplate.hideKinds.includes(kind)) return undefined
+    return customCardSafeKinds.has(kind) ? 'full' : undefined
+  }
+  return cardDefaults[purpose][kind]
 }
 
-export function syncCardSelection(
-  { fields, edits }: Pick<EditContext, 'fields' | 'edits'>,
-  selected: ReadonlySet<string>,
-): Edits {
+/** 仅在进入信息卡或更换用途时重建选项。普通编辑、撤销和异步局部识别不重新勾选。 */
+export function applyCardPurpose({ purpose, customTemplate, fields, edits }: EditContext, manuallyHidden: ReadonlySet<string>): Edits {
   if (edits.mode !== 'card') return edits
   const corrected = edits.choices.filter(c => c.correctedValue !== undefined)
   const excluded = new Set(corrected.map(c => c.fieldId))
+  const cardLimits = new Map(edits.cardLimits)
   const choices: FieldChoice[] = corrected.map(c => ({ ...c, visibility: 'hidden' }))
   for (const field of fields) {
-    if (!selected.has(field.id)) continue
-    const visibility = syncVisibility[field.kind]
-    if (!visibility || excluded.has(field.id) || field.needsTextReview || field.positionOnly
+    // 原图手动遮挡、改值或来源变动后，均需在卡片内重新选择展示范围。
+    const limit = cardLimits.get(field.id)
+    if (manuallyHidden.has(field.id) || excluded.has(field.id) || (limit && limit.source !== field)) {
+      cardLimits.set(field.id, { source: field, visibility: 'hidden' })
+      continue
+    }
+    const recommended = cardVisibilityFor(purpose, field.kind, customTemplate)
+    if (!recommended || limit?.visibility === 'hidden') continue
+    // 晒单允许两种价格区间，但不沿用旧用途主动选择的精确价。
+    const visibility = limit?.visibility ?? recommended
+    if (field.needsTextReview || field.positionOnly
       || field.sourceMaskId || field.occurrences.some(o => o.sourceMaskId) || !getFieldMasks(field)) continue
     choices.push({ fieldId: field.id, visibility })
   }
   // 按实际成图的规则联合检查，避免某行夹带其他受保护内容，或与手动框冲突。
   const reviews = reviewCardFields(fields, { ...edits, choices })
   return {
-    ...edits,
+    ...edits, cardLimits,
     choices: choices.filter(choice => {
       const result = reviews.get(choice.fieldId)
       return choice.visibility === 'hidden' || (result && 'row' in result)
