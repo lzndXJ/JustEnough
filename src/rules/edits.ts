@@ -128,38 +128,53 @@ function enterCard({ fields, edits, image, recognition }: ModeContext): Edits {
   return { ...rest, mode: 'card', originalDraft, choices: selected, rejectedSuggestionIds: [], cardPhoto, cardLimits }
 }
 
-function enterOriginal({ fields, edits, purpose, customTemplate }: ModeContext): Edits {
+/** 只重算来源失效或新识别的字段。无关的整项、逐处保留和移走的遮挡框不变。 */
+export function refreshOriginalFields(
+  { fields, edits, purpose, customTemplate }: ModeContext, expired: ReadonlySet<string>, rules = basicRules,
+): Edits {
+  if (!expired.size || edits.mode !== 'original') return edits
+  const ids = [...expired]
+  const rejectedSuggestionIds = edits.rejectedSuggestionIds.filter(id => !ids.some(fieldId => belongsTo(id, fieldId)))
+  const choices: FieldChoice[] = []
+  for (const choice of edits.choices) {
+    if (!expired.has(choice.fieldId)) choices.push(choice)
+    else if (choice.visibility === 'hidden') {
+      const { correctedValue, ...protection } = choice
+      choices.push(protection)
+    }
+  }
+  const next = { ...edits, choices, rejectedSuggestionIds }
+  if (!purpose) return next
+  const selected = new Set(choices.map(choice => choice.fieldId))
+  const suggestions = rules.suggest({ purpose, ...(customTemplate && { customTemplate }), fields, edits: next })
+  for (const { fieldId, action } of suggestions) {
+    if (action === 'hide' && expired.has(fieldId) && !selected.has(fieldId)) {
+      choices.push({ fieldId, visibility: 'hidden', automatic: true })
+      selected.add(fieldId)
+    }
+  }
+  return next
+}
+
+function enterOriginal(context: ModeContext): Edits {
+  const { fields, edits } = context
   const { originalDraft, choices, cardPhoto, ...rest } = edits
   const byId = new Map(fields.map(field => [field.id, field]))
   const previous = new Set(originalDraft?.fields)
-  const original = new Map<string, FieldChoice>()
-  for (const choice of originalDraft?.choices ?? []) {
-    const field = byId.get(choice.fieldId)
-    if (field && (choice.visibility === 'hidden' || previous.has(field))) original.set(field.id, choice)
-  }
-  const stale = originalDraft?.fields.filter(field => byId.get(field.id) !== field) ?? []
-  const rejectedSuggestionIds = originalDraft?.rejectedSuggestionIds.filter(id =>
-    !stale.some(field => belongsTo(id, field.id))) ?? []
-  const next: Edits = { ...rest, mode: 'original', choices: [...original.values()], rejectedSuggestionIds }
-  // 同一用途不重放自动勾选，保留移走的框、逐处保留等决定。只补新识别或换用途后的字段。
-  if (purpose) {
-    const suggestions = basicRules.suggest({ purpose, ...(customTemplate && { customTemplate }), fields, edits: next })
-    for (const { fieldId, action } of suggestions) {
-      const field = byId.get(fieldId)
-      if (field && action === 'hide' && !previous.has(field) && !original.has(fieldId)) {
-        original.set(fieldId, { fieldId, visibility: 'hidden', automatic: true })
-      }
-    }
-  }
+  const stale = new Set(originalDraft?.fields.filter(field => byId.get(field.id) !== field).map(field => field.id))
   const entries = new Map<string, CardDraftEntry>()
   for (const choice of choices) {
     const source = byId.get(choice.fieldId)
-    if (!source || choice.automatic) continue
+    if (!source || choice.automatic || stale.has(choice.fieldId)) continue
     entries.set(source.id, { source, choice })
   }
-  return {
-    ...next, choices: [...original.values()], cardDraft: { entries, photo: cardPhoto },
+  const next: Edits = {
+    ...rest, mode: 'original', cardDraft: { entries, photo: cardPhoto },
+    choices: originalDraft?.choices.filter(c => byId.has(c.fieldId)) ?? [],
+    rejectedSuggestionIds: originalDraft?.rejectedSuggestionIds ?? [],
   }
+  for (const field of fields) if (!previous.has(field)) stale.add(field.id)
+  return refreshOriginalFields({ ...context, edits: next }, stale)
 }
 
 export function changeMode(context: ModeContext, mode: Mode): Edits {

@@ -60,6 +60,18 @@ test('原图保留与卡片全文许可各自生效，往返保留手动框、�
   assert.equal(cardAfterHide.choices[0].correctedValue, '139 0000 1234')
 })
 
+test('卡片编辑中替换同 ID 号码，返回原图不能把旧许可和修正绑定到新号码', () => {
+  const initial = { fields: sampleFields, edits: baseEdits, purpose: 'custom' }
+  const card = setEditorMode(initial, 'card')
+  const authorized = setFieldVisibility({ ...initial, edits: card }, 'phone', 'full')
+  const fields = sampleFields.map(f => f.id === 'phone' ? { ...f, value: '138 0000 0731' } : f)
+  const original = setEditorMode({ ...initial, fields, edits: authorized }, 'original')
+  assert.ok(!original.cardDraft.entries.has('phone'))
+  const back = setEditorMode({ ...initial, fields, edits: original }, 'card')
+  assert.throws(() => resolve(fields, back), /EMPTY_CARD/)
+  assert.equal(back.choices.find(c => c.fieldId === 'phone')?.correctedValue, undefined)
+})
+
 test('恢复照片时重新核对识别状态、最新字段和手动框，不能沿用失效的选区', () => {
   const context = { fields: sampleFields, image: source, recognition: 'ready', edits: baseEdits }
   const cardPhoto = { x: 300, y: 300, width: 100, height: 100 }

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSession } from '../src/app/index.ts'
+import { chooseFields, fieldRows } from '../src/editor/fieldState.ts'
 import { createJustEnough } from '../src/host/index.ts'
 import { download } from '../src/output/index.ts'
 import { applyCardPurpose, basicRules, changeMode, setFieldVisibility } from '../src/rules/index.ts'
@@ -137,6 +138,62 @@ test('整图识别中凭局部字段进入卡片，迟到结果只给原图补�
   assert.equal(regionCalls, 1)
   session.close()
 })
+
+for (const phase of ['原图', '信息卡']) {
+  test('局部识别在' + phase + '完成后，重复金额撤回旧保留决定，其他字段不受影响', async () => {
+    const rects = [106, 420].map(y => ({ x: 80, y, width: 100, height: 20 }))
+    const price = {
+      id: 'price', kind: 'price', value: '¥649.00',
+      occurrences: rects.map((rect, i) => ({ id: 'cost-' + i, rect })),
+    }
+    const shipping = { ...address, occurrences: [{ id: 'shipping', rect: { ...rects[0], y: 600 } }] }
+    const local = Promise.withResolvers()
+    const updated = Promise.withResolvers()
+    let output
+    const session = createSession(source, 'recommend', {
+      rules: basicRules,
+      recognizer: { recognize: async () => [price, shipping], recognizeRegion: () => local.promise },
+      onAsyncUpdate: updated.resolve,
+      renderAndVerify(input) {
+        output = input
+        return services.renderAndVerify(input)
+      },
+    })
+    await session.recognize()
+    enterCard(session)
+    session.update(setFieldVisibility(session.editorProps(), price.id, 'price_band'))
+    session.update(changeMode(session.editorProps(), 'original'))
+    const original = session.editorProps()
+    session.update(chooseFields(original.edits, fieldRows(original), false))
+    assert.deepEqual(session.editorProps().edits.rejectedSuggestionIds, [price.id, shipping.id])
+    draw(session)
+    if (phase === '信息卡') enterCard(session)
+    local.resolve([{
+      ...price, id: 'mask-ocr-manual-1-1', sourceMaskId: mask.id,
+      occurrences: [{ id: 'local', rect: rects[0], sourceMaskId: mask.id }],
+    }])
+    await updated.promise
+    if (phase === '原图') enterCard(session)
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    session.update(changeMode(session.editorProps(), 'original'))
+    const state = session.editorProps()
+    assert.deepEqual(state.edits.rejectedSuggestionIds, [shipping.id])
+    assert.ok(!state.edits.choices.some(c => c.fieldId === price.id && c.visibility === 'full'))
+    assert.deepEqual(fieldRows(state).map(row => [row.hidden, row.kept]), [[true, false], [false, true]])
+    await session.preview()
+    assert.deepEqual(output.masks, [mask, ...rects])
+
+    // 来源核对后仍可只对当前用途重新保留金额，独立手动框继续生效。
+    session.update(chooseFields(state.edits, [fieldRows(state)[0]], false))
+    await session.preview()
+    assert.deepEqual(output.masks, [mask])
+    enterCard(session)
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    session.update(setFieldVisibility(session.editorProps(), price.id, 'price_band'))
+    assert.deepEqual(basicRules.resolve(session.editorProps()).rows.map(row => row.text), ['约 600–700 元'])
+    session.close()
+  })
+}
 
 test('在卡片内重新识别，保留原图旧遮挡像素，同 ID 新号码不能继承卡片许可', async () => {
   const position = { x: 50, y: 300, width: 170, height: 30 }

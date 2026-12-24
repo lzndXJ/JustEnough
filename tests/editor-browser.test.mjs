@@ -984,6 +984,55 @@ describe('浏览器编辑器交互回归', {
     assert.equal(await page.locator('#preview-result').innerText(), 'OK')
   })
 
+  test('局部识别关联手机号后，Ctrl+Z 撤销画框不能恢复旧卡片全文许可', async t => {
+    const page = await openPage(t, false)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await page.evaluate(async () => {
+      const { localRecognizer } = await import('/src/ocr/index.ts')
+      localRecognizer.recognizeRegion = async (_, rect, sourceMaskId) => [{
+        id: 'mask-ocr-' + sourceMaskId + '-1', kind: 'phone', value: '13800000268', sourceMaskId,
+        occurrences: [{ id: 'local-phone', rect, sourceMaskId }],
+      }]
+    })
+    await button('使用示例订单').click()
+    await page.locator('[data-purpose-option="custom"]').click()
+    await button('信息卡').click()
+    await button('进入信息卡').click()
+    const phone = page.getByRole('checkbox', { name: '展示手机号码' })
+    const preview = page.getByAltText('即将交付的处理副本')
+    await phone.check()
+    await preview.waitFor()
+    assert.equal(await page.locator('.card-row-value').innerText(), '138 0000 0268')
+    await button('原图遮挡').click()
+    await button('确认返回').click()
+
+    // 手动框覆盖示例的手机号区域，等局部识别与整图结果合并后再撤销。
+    const picture = page.locator('.picture:not(.unmeasured) img')
+    await picture.waitFor()
+    const { x, y, sx, sy } = await picture.evaluate(async img => {
+      await img.decode()
+      const box = img.getBoundingClientRect()
+      return { x: box.x, y: box.y, sx: box.width / img.naturalWidth, sy: box.height / img.naturalHeight }
+    })
+    await page.mouse.move(x + 300 * sx, y + 580 * sy)
+    await page.mouse.down()
+    await page.mouse.move(x + 580 * sx, y + 650 * sy, { steps: 4 })
+    await page.mouse.up()
+    await page.getByText('遮挡区文字已关联现有字段').waitFor()
+    const manual = page.locator('[data-area-id="manual-1"]')
+    await manual.waitFor()
+    await page.keyboard.press('Control+z')
+    await manual.waitFor({ state: 'detached' })
+    await button('信息卡').click()
+    assert.match(await page.locator('#mode-description').innerText(), /预计展示 0 项/)
+    await button('进入信息卡').click()
+    assert.equal(await phone.isChecked(), false)
+    assert.equal(await preview.count(), 0)
+    await phone.check()
+    await preview.waitFor()
+    assert.equal(await page.locator('.card-row-value').innerText(), '138 0000 0268')
+  })
+
   test('信息卡单独授权显示手机全文不解除原图手动保护，返回清空历史，预览 PNG 手机号区域保持全黑', async t => {
     const page = await openPage(t)
     await page.locator('.picture img').waitFor({ state: 'visible' })

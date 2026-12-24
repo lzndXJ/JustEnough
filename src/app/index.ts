@@ -1,7 +1,9 @@
 import type { CustomPurposeTemplate, Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
 import type { Recognizer } from '../ocr/index.ts'
-import { changeMode, photoAllowed, implicitMaskIds, knownFieldRects, rectsOverlap, resetForPurpose, type RuleEngine } from '../rules/index.ts'
+import {
+  changeMode, photoAllowed, implicitMaskIds, knownFieldRects, rectsOverlap, refreshOriginalFields, resetForPurpose, type RuleEngine,
+} from '../rules/index.ts'
 import { createOutput, type Preview, type RenderAndVerify } from '../output/index.ts'
 import { priceValue } from '../priceLabels.ts'
 
@@ -78,14 +80,17 @@ function mergeMaskFields(baseFields: readonly Field[], results: ReadonlyMap<stri
     }
     if (matched) matchedExisting++
   }
-  // 仅同一整图批次复用。无关框的识别结果不能让未变的来源、文字核对状态和档位失效。
+  // 只复用上一版连续有效的来源。撤销画框退回整图时，不能复用画框前的对象，
+  // 否则撤销快照里的旧卡片许可也会通过来源检查。
   base.forEach((field, index) => {
     const old = previous?.[index]
-    if (old && old !== field && field !== baseFields[index]
-      && old.needsTextReview === field.needsTextReview
+    if (!old || old === field) return
+    if (old.needsTextReview === field.needsTextReview
       && old.labels?.join('\0') === field.labels?.join('\0')
       && field.occurrences.every((occ, i) => occ.sourceMaskId === old.occurrences[i]?.sourceMaskId)) {
       base[index] = old
+    } else if (field === baseFields[index]) {
+      base[index] = { ...field }
     }
   })
   return { fields: [...base, ...unique], aliases, status: { extracted: unique.length, matchedExisting, ignoredImages } }
@@ -166,16 +171,37 @@ export function createSession(
       if (stale) dirty = true
       return stale
     }
-    const changed = new Set(before?.filter(f => live.has(f.id) && live.get(f.id) !== f).map(f => f.id))
+    const changed = new Map<string, Field>()
+    if (before && before !== fields) {
+      for (const field of before) {
+        if (live.has(field.id) && live.get(field.id) !== field) changed.set(field.id, field)
+      }
+    }
+    const expired = new Set(changed.keys())
     const cardLimits = new Map(target.cardLimits)
     const protect = (id: string) => {
       dirty = true
       const source = live.get(aliases.get(id) ?? id)
-      if (source) cardLimits.set(source.id, { source, visibility: 'hidden' })
+      if (!source) return
+      expired.add(source.id)
+      cardLimits.set(source.id, { source, visibility: 'hidden' })
     }
     const nextChoices = target.choices.filter(c => {
       if (isStaleMaskField(c.fieldId)) return false
-      if (target.mode !== 'card' || !changed.has(c.fieldId)) return true
+      const prior = changed.get(c.fieldId)
+      if (target.mode !== 'card' || !prior) return true
+      const field = live.get(c.fieldId)!
+      // 删除重叠框后，同一批次每个位置仍有等值来源时，保留已选的脱敏档位。
+      // 全文许可和人工修正不能转给另一个来源。
+      const limit = cardLimits.get(c.fieldId)
+      if (limit?.source === prior && limit.visibility === c.visibility && c.visibility !== 'hidden'
+        && c.correctedValue === undefined && prior.occurrences.some(o => o.sourceMaskId)
+        && prior.needsTextReview === field.needsTextReview
+        && prior.occurrences.every((o, i) => !!o.sourceMaskId === !!field.occurrences[i]?.sourceMaskId)) {
+        cardLimits.set(field.id, { ...limit, source: field })
+        dirty = true
+        return true
+      }
       protect(c.fieldId)
       return false
     })
@@ -188,7 +214,7 @@ export function createSession(
       dirty = true
       entries.delete(id)
     }
-    for (const [id, limit] of target.cardLimits ?? []) {
+    for (const [id, limit] of cardLimits) {
       if (live.get(id) === limit.source) continue
       if (isStaleMaskField(id)) cardLimits.delete(id)
       protect(id)
@@ -199,17 +225,23 @@ export function createSession(
     }).filter(id => !isStaleMaskField(id))
     const draft = target.originalDraft
     const originalChoices = draft?.choices.filter(c => !isStaleMaskField(c.fieldId))
-    if (!dirty) return target
-    return {
+    if (!dirty && !expired.size) return target
+    const next = {
       ...target,
       ...(target.cardDraft && { cardDraft: { ...target.cardDraft, entries } }),
       cardLimits,
       ...(originalMaskIds && { originalMaskIds }),
-      ...(draft && originalChoices && { originalDraft: { ...draft, choices: originalChoices } }),
       choices: nextChoices,
       cardOrder: nextOrder,
       rejectedSuggestionIds: nextRejected,
     }
+    // 原图立即重算。卡片中先移除草稿内的过期来源，返回时应用同一套规则。
+    if (target.mode === 'original') {
+      return refreshOriginalFields({ fields, edits: next, purpose, customTemplate }, expired, services.rules)
+    }
+    if (!draft || !originalChoices) return next
+    const retained = draft.fields.filter(f => !expired.has(f.id) && live.has(f.id))
+    return { ...next, originalDraft: { ...draft, choices: originalChoices, fields: retained } }
   }
 
   function clearMaskResult(maskId: string) {
@@ -278,9 +310,10 @@ export function createSession(
   function update(next: Edits) {
     ensureOpen()
     output.invalidate()
+    const before = currentResult().fields
     syncMaskOcr(next.masks)
     // 防止撤销删框等操作恢复已失效的局部 OCR 字段选择，同时完整保留手动遮挡框。
-    edits = sanitizeStaleMaskRefs(next)
+    edits = sanitizeStaleMaskRefs(next, before)
   }
 
   function changePurpose(next: Purpose, nextTemplate?: CustomPurposeTemplate) {

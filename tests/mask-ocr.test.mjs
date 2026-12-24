@@ -500,6 +500,39 @@ test('重叠框仍拦截，删除或移开任一框后剩余手机号关联自�
   }
 })
 
+test('卡片中删除或移走唯一的手机号来源框，立即撤回全文与修正，往返后可重新授权整图原文', async () => {
+  const phone = '13800000268'
+  for (const masks of [[], [{ ...area, y: 300 }]]) {
+    const [base] = extractFields([[word(phone, 100, 120)]], source)
+    const session = regionSession(async () => [base], rect => rect.y > 200 ? [] : [word(phone, 4, 4)])
+    await session.recognize()
+    await setMasks(session, [area])
+    enterCard(session)
+    assert.equal(session.editorProps().fields[0].occurrences[0].sourceMaskId, area.id)
+    const value = masks.length ? '13900001234' : phone
+    if (value !== phone) session.update(correctField(session.editorProps(), base.id, value))
+    session.update(setFieldVisibility(session.editorProps(), base.id, 'full'))
+    assert.equal(basicRules.resolve(session.editorProps()).rows[0].text, value)
+    const shown = await session.preview()
+
+    session.update({ ...session.editorProps().edits, masks })
+    assert.throws(() => session.confirm(shown), /STALE_PREVIEW/)
+    const current = session.editorProps()
+    assert.equal(current.fields[0].occurrences[0].sourceMaskId, undefined)
+    assert.ok(current.edits.choices.every(c => c.visibility === 'hidden' && c.correctedValue === undefined))
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    session.update(changeMode(session.editorProps(), 'original'))
+    enterCard(session)
+    await assert.rejects(session.preview(), /EMPTY_CARD/)
+    session.update(setFieldVisibility(session.editorProps(), base.id, 'full'))
+    assert.deepEqual(basicRules.resolve(session.editorProps()).rows, [
+      { label: '手机号', text: phone, corrected: false },
+    ])
+    await session.preview()
+    session.close()
+  }
+})
+
 test('重试整图识别时重新匹配已去重的局部字段，整图漏识别时恢复局部候选', async () => {
   let found = true
   const phone = '13800000268'
