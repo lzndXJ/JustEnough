@@ -115,10 +115,23 @@ test('商品全文夹带未授权姓名时保留原有隐藏限制，联合核�
   const blocked = setFieldVisibility(hidden, product, 'full', fields)
   assert.throws(() => basicRules.resolve({ fields, edits: blocked }), /REVIEW_FIELD/)
   assert.equal(blocked.cardLimits.get(product.id)?.visibility, 'hidden')
-  const allowed = setFieldVisibility(hidden, recipientField, 'full', fields)
-  const shown = setFieldVisibility(allowed, product, 'full', fields)
-  assert.ok(!shown.cardLimits.has(product.id))
-  assert.deepEqual(basicRules.resolve({ fields, edits: shown }).rows.map(row => row.text), [product.value, recipientField.value])
+  for (const before of [hidden, blocked]) {
+    const allowed = setFieldVisibility(before, recipientField, 'full', fields)
+    assert.deepEqual(basicRules.resolve({ fields, edits: allowed }).rows.map(row => row.text), [recipientField.value])
+    assert.equal(allowed.cardLimits.get(product.id)?.visibility, 'hidden')
+    const shown = setFieldVisibility(allowed, product, 'full', fields)
+    assert.ok(!shown.cardLimits.has(product.id))
+    assert.deepEqual(basicRules.resolve({ fields, edits: shown }).rows.map(row => row.text), [product.value, recipientField.value])
+  }
+})
+
+test('没有手选上限时，勾选收件人也不能激活先前被拦截的商品全文', () => {
+  const product = { ...phoneField, id: 'product', kind: 'product', value: '林晓然 同款耳机' }
+  const fields = [product, recipientField]
+  const blocked = setFieldVisibility({ ...baseEdits, mode: 'card' }, product, 'full', fields)
+  assert.throws(() => basicRules.resolve({ fields, edits: blocked }), /REVIEW_FIELD/)
+  const allowed = setFieldVisibility(blocked, recipientField, 'full', fields)
+  assert.deepEqual(basicRules.resolve({ fields, edits: allowed }).rows.map(row => row.text), [recipientField.value])
 })
 
 test('修正字段文本后必须撤回旧公开许可并重置为 hidden，恢复原值时移除可选键', () => {

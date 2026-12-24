@@ -9,6 +9,8 @@ import { fieldLabel, setFieldVisibility } from './fields.ts'
 const props = defineProps<{ rows: readonly CardLayoutItem[]; fields: readonly Field[]; edits: Edits }>()
 const emit = defineEmits<{ change: [edits: Edits]; edit: [id: string] }>()
 const included = computed(() => props.rows.filter(row => row.included).length)
+// 冲突项可以取消勾选，但不计入授权和成图。
+const checked = (row: CardLayoutItem) => row.authorized || !!row.blockedReason
 const { events, dragClass } = useCardDrag(props, next => emit('change', next))
 </script>
 
@@ -24,12 +26,12 @@ const { events, dragClass } = useCardDrag(props, next => emit('change', next))
     <ol v-if="rows.length" role="list" v-on="events">
       <li v-for="row in rows" :key="row.field.id" :data-card-field-id="row.field.id"
         :data-sort-id="row.field.id" :class="dragClass(row.field.id)">
-        <label class="permission" :title="row.authorized ? '取消展示' : '展示完整内容'">
-          <input type="checkbox" :checked="row.authorized" :aria-label="'展示' + fieldLabel(row.field)"
+        <label class="permission" :title="checked(row) ? '取消展示' : '展示完整内容'">
+          <input type="checkbox" :checked="checked(row)" :aria-label="'展示' + fieldLabel(row.field)"
             aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             @keydown.alt.up.prevent="emit('change', moveCardField(fields, edits, row.field.id, 'up'))"
             @keydown.alt.down.prevent="emit('change', moveCardField(fields, edits, row.field.id, 'down'))"
-            @change="emit('change', setFieldVisibility(edits, row.field, row.authorized ? 'hidden' : 'full', fields))" />
+            @change="emit('change', setFieldVisibility(edits, row.field, checked(row) ? 'hidden' : 'full', fields))" />
         </label>
         <div class="card-row-body">
           <strong>{{ fieldLabel(row.field) }}</strong>

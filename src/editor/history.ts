@@ -45,6 +45,7 @@ function choicesEqual(a: readonly FieldChoice[], b: readonly FieldChoice[]): boo
       left.fieldId !== right.fieldId
       || left.visibility !== right.visibility
       || left.automatic !== right.automatic
+      || left.blockedFull !== right.blockedFull
       || left.correctedValue !== right.correctedValue
     ) return false
   }

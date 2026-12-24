@@ -68,6 +68,18 @@ test('自动与手动选择、另一模式的许可和来源影响历史，等�
   assert.ok(pushHistory(createHistory(), original('full'), original('hidden')).changed)
 })
 
+test('隐藏字段的全文请求被拒后，撤销和重做只切换提示，不恢复全文授权', () => {
+  const choice = { fieldId: 'address', visibility: 'hidden' }
+  const hidden = { ...baseEdits, mode: 'card', choices: [choice] }
+  const blocked = { ...hidden, choices: [{ ...choice, blockedFull: 'PROTECTED_VALUE' }] }
+  const pushed = pushHistory(createHistory(), hidden, blocked)
+  assert.ok(pushed.changed)
+  const undone = undoHistory(pushed.state, blocked)
+  assert.deepEqual(undone.target, hidden)
+  const redone = redoHistory(undone.state, undone.target)
+  assert.deepEqual(redone.target, blocked)
+})
+
 test('撤销与重做往返一致，新提交清空重做分支，且遵守 50 步容量上限', () => {
   let history = createHistory()
   let current = baseEdits

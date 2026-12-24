@@ -575,6 +575,54 @@ function outputTests(engine, browserPath) {
     return actual
   }
 
+  test('勾选收件人不能恢复被拦截的地址全文，往返和下载后仍需单独授权', async t => {
+    const page = await openSampleEditor(t)
+    const click = name => page.getByRole('button', { name, exact: true }).click()
+    const address = page.locator('[data-card-field-id="address"]')
+    const corrected = '上海市嘉定区示例路28号306室（林晓然收）'
+    await click('信息卡')
+    await click('进入信息卡')
+    await click('移除照片')
+    await click('编辑收货地址')
+    await page.getByLabel('修正识别内容').fill(corrected)
+    await click('保存修正')
+    await click('编辑收货地址')
+    await click('仅到区县')
+    assert.equal(await address.locator('.card-row-value').innerText(), '上海市嘉定区')
+    await click('编辑收货地址')
+    await click('完整显示')
+    await address.getByText('含受保护内容，未展示').waitFor()
+    await page.getByRole('checkbox', { name: '展示收件人' }).check()
+
+    // 单独生成不含地址的参考卡，同时核对两次预览与实际下载。
+    const expected = Buffer.from(await page.evaluate(async () => {
+      const { renderAndVerify } = await import('/src/output/index.ts')
+      const file = await renderAndVerify({ mode: 'card', rows: [
+        { label: '收件人', text: '林晓然', corrected: false },
+        { label: '单价', text: '约 500–1000 元', corrected: false },
+        { label: '商品名称', text: 'H7 无线降噪耳机', corrected: false },
+      ] })
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    })).toString('hex')
+    const preview = page.getByAltText('即将交付的处理副本')
+    async function checkWithoutAddress() {
+      assert.equal(await address.getByRole('checkbox').isChecked(), false)
+      assert.equal(await imageHash(preview), expected)
+    }
+    await checkWithoutAddress()
+    await click('原图遮挡')
+    await click('确认返回')
+    await click('信息卡')
+    assert.match(await page.locator('#mode-description').innerText(), /预计展示 3 项/)
+    await click('进入信息卡')
+    await checkWithoutAddress()
+    const [download] = await Promise.all([page.waitForEvent('download'), click('确认并下载')])
+    assert.equal(hash('sha256', await readFile(await download.path())), expected)
+    await address.getByRole('checkbox').check()
+    assert.equal(await address.locator('.card-row-value').innerText(), corrected)
+    assert.notEqual(await imageHash(preview), expected)
+  })
+
   test('同时存在可展示行和冲突项时，核对并隐藏冲突项后才开放预览', async t => {
     const page = await openSampleEditor(t)
     const button = name => page.getByRole('button', { name, exact: true })

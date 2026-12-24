@@ -309,11 +309,11 @@ export function correctFieldValue(
     ? buildFieldChoice(field.id, 'hidden')
     : buildFieldChoice(field.id, 'hidden', normalized)
 
-  return {
-    ...withCardLimit(edits, field, 'hidden'),
+  return withCardLimit({
+    ...edits,
     choices: upsertChoices(edits.choices, [nextChoice]),
     rejectedSuggestionIds: edits.rejectedSuggestionIds.filter(id => id !== field.id),
-  }
+  }, field, 'hidden')
 }
 
 /** 识别状态对应的提示文案与视觉状态分类。 */

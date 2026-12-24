@@ -61,11 +61,16 @@ export type Visibility = 'hidden' | 'full' | 'last_two' | 'last_four' | 'city' |
   | 'masked_name' | 'name_edges' | 'price_range' | 'price_band' | 'month_only' | 'date_only'
   | 'order_two' | 'order_four'
 
+export type CardFieldIssue = 'INVALID_FIELD_VALUE' | 'UNSUPPORTED_VISIBILITY' | 'MISSING_POSITION'
+  | 'TEXT_REVIEW' | 'MANUAL_MASK' | 'PROTECTED_VALUE' | 'REVIEW_FIELD'
+
 /** 自动推荐随用途重算。用户改选会去掉 automatic，修正值后应重新授权。 */
 export interface FieldChoice {
   readonly fieldId: string
   readonly visibility: Visibility
   readonly automatic?: true
+  /** 全文请求被拒时实际范围为 hidden。原因只供当前卡片提示，不随草稿恢复。 */
+  readonly blockedFull?: CardFieldIssue
   /** 明确修正或核对的文本。确认原文无误时可与 field.value 相同。 */
   readonly correctedValue?: string
 }

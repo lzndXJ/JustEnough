@@ -322,9 +322,9 @@ export function createSession(
     if (purpose === next && sameCustomTemplate(customTemplate, resolvedTemplate)) return
     purpose = next
     customTemplate = resolvedTemplate
-    // 无许可需要撤回时沿用原快照，单独切换用途不会被误判为未保存的图片编辑。
+    // 整图重试后即使没有原图草稿，也要清除卡片冲突提示并保留隐藏决定。其余无变化时沿用原快照。
     const needsReset = edits.originalDraft || edits.cardDraft || edits.cardPhoto || edits.originalMaskIds?.length
-      || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden')
+      || edits.rejectedSuggestionIds.length > 0 || edits.choices.some(c => c.visibility !== 'hidden' || c.blockedFull)
     update(needsReset ? resetForPurpose(edits, currentResult().fields) : edits)
   }
 

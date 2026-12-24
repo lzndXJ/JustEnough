@@ -358,6 +358,46 @@ function enterCard(ctx) {
   return applyCardPurpose({ ...ctx, edits: changeMode(ctx, 'card') }, new Set())
 }
 
+test('地址全文被拦截后，仅授权收件人不能让门牌号进入渲染器，往返后仍须重新授权地址', async t => {
+  const recipient = '林晓然'
+  const address = '上海市嘉定区示例路28号306室（林晓然收）'
+  const inputs = []
+  const session = createSession(source, 'public_post', {
+    rules: basicRules,
+    recognizer: { recognize: async () => fields.map(f => f.id === 'recipient' ? { ...f, value: recipient } : f) },
+    renderAndVerify(input) {
+      inputs.push(input)
+      return services.renderAndVerify(input)
+    },
+  })
+  t.after(session.close)
+  const state = session.editorProps
+  async function checkCard(expected) {
+    await session.preview()
+    assert.deepEqual(inputs.at(-1).rows.map(row => row.text), [...expected, order.product, '约 500–1000 元'])
+  }
+  await session.recognize()
+  session.update(enterCard(state()))
+  session.update(correctField(state(), 'address', address))
+  session.update(setFieldVisibility(state(), 'address', 'district'))
+  await checkCard(['上海市嘉定区'])
+  session.update(setFieldVisibility(state(), 'address', 'full'))
+  assert.equal(state().edits.choices.find(c => c.fieldId === 'address')?.visibility, 'hidden')
+  assert.equal(state().edits.cardLimits.get('address')?.visibility, 'district')
+  await assert.rejects(session.preview(), /REVIEW_FIELD/)
+  assert.equal(inputs.length, 1)
+  session.update(setFieldVisibility(state(), 'recipient', 'full'))
+  await checkCard([recipient])
+  assert.equal(state().edits.cardLimits.get('address')?.visibility, 'district')
+  session.update(changeMode(state(), 'original'))
+  session.update(enterCard(state()))
+  await checkCard([recipient])
+  assert.equal(state().edits.cardLimits.get('address')?.visibility, 'district')
+  session.update(setFieldVisibility(state(), 'address', 'full'))
+  await checkCard([recipient, address])
+  assert.ok(!state().edits.cardLimits.has('address'))
+})
+
 test('公开晒单移除重叠框后，被拦截的手机号全文须重新授权，其他有效手选正常恢复', async () => {
   const phone = fields.find(f => f.id === 'phone').occurrences[0].rect
   const mask = { id: 'manual-1', ...phone, width: 40 }

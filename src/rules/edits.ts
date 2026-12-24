@@ -34,17 +34,29 @@ export function hideCardEntries(edits: Edits, ids: Iterable<string>): Edits {
   return { ...edits, cardDraft: { ...edits.cardDraft, entries } }
 }
 
+function clearConflict(choice: FieldChoice): FieldChoice {
+  if (!choice.blockedFull) return choice
+  const { blockedFull, ...hidden } = choice
+  return hidden
+}
+
 /** 基于本次编辑后的选择核对上限。卡片全文许可永远不解除原图遮挡。 */
 export function withCardLimit(
-  edits: Edits, field: Field, visibility: Visibility, fields = edits.originalDraft?.fields ?? [],
+  edits: Edits, field: Field, visibility: Visibility, fields = edits.originalDraft?.fields ?? [field],
 ): Edits {
   if (edits.mode !== 'card') return visibility === 'hidden' ? hideCardEntries(edits, [field.id]) : edits
+  // 下一次编辑只消除上次的提示。即使冲突已解除，也不能重试被拒的全文请求。
+  if (edits.choices.some(c => c.blockedFull)) edits = { ...edits, choices: edits.choices.map(clearConflict) }
   if (visibility === 'full') {
-    if (!edits.cardLimits?.has(field.id)) return edits
-    // 仍在界面显示冲突原因，但未通过联合检查的全文请求不能解除之前的手选上限。
-    if (!edits.choices.some(c => c.fieldId === field.id && c.visibility === 'full' && !c.automatic)) return edits
+    const requested = edits.choices.find(c => c.fieldId === field.id)
+    if (requested?.visibility !== 'full' || requested.automatic) return edits
     const review = reviewCardFields(fields, edits).get(field.id)
-    if (!review || !('row' in review)) return edits
+    if (!review || 'issue' in review) {
+      const choices = edits.choices.map((c): FieldChoice => c === requested
+        ? { ...c, visibility: 'hidden', blockedFull: review?.issue ?? 'REVIEW_FIELD' } : c)
+      return { ...edits, choices }
+    }
+    if (!edits.cardLimits?.has(field.id)) return edits
     const cardLimits = new Map(edits.cardLimits)
     cardLimits.delete(field.id)
     // 原图框移走或定位不全时，旧上限可能是原位置唯一的保护依据。
@@ -68,7 +80,8 @@ export function withCardLimit(
 export function correctField(context: EditContext, fieldId: string, value?: string): Edits {
   const field = findField(context, fieldId)
   const correction = value === undefined ? {} : { correctedValue: cleanValue(value) }
-  return replaceChoice(withCardLimit(context.edits, field, 'hidden'), { fieldId, visibility: 'hidden', ...correction })
+  const next = replaceChoice(context.edits, { fieldId, visibility: 'hidden', ...correction })
+  return withCardLimit(next, field, 'hidden')
 }
 
 /** 对当前值单独授权。修正与授权分两次提交，以便撤销和预览失效。 */
@@ -90,7 +103,7 @@ function reviewedChoices(edits: Edits, fields: readonly Field[]): readonly Field
   if (edits.mode !== 'card') return edits.choices
   const reviews = reviewCardFields(fields, edits)
   return edits.choices.map(choice => {
-    if (choice.automatic || choice.visibility === 'hidden') return choice
+    if (choice.automatic || choice.visibility === 'hidden') return clearConflict(choice)
     const review = reviews.get(choice.fieldId)
     return review && 'row' in review ? choice : { ...choice, visibility: 'hidden' }
   })

@@ -146,7 +146,7 @@ export function buildCardLayoutItems(
     const choice = choices.get(field.id)
     const corrected = choice?.correctedValue !== undefined && choice.correctedValue !== field.value
     const review = reviews.get(field.id)
-    if (!review || !choice || choice.visibility === 'hidden') {
+    if (!review || !choice || (choice.visibility === 'hidden' && !choice.blockedFull)) {
       return {
         field,
         text: '（未授权展示，不写入信息卡）',
@@ -164,7 +164,7 @@ export function buildCardLayoutItems(
         ? ['文字需核对', '（请对照原图核对字段后再展示）'] as const
         : blockMessages[review.issue]
       return {
-        field, corrected, visibility, authorized: true, included: false,
+        field, corrected, visibility, authorized: false, included: false,
         visibilityLabel: reason[0],
         text: reason[1],
         blockedReason: review.issue === 'INVALID_FIELD_VALUE' || review.issue === 'UNSUPPORTED_VISIBILITY'
