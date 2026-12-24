@@ -82,8 +82,8 @@ export const tesseractRecognizer: Recognizer = {
     async function run() {
       const { createWorker, OEM, PSM } = await import('tesseract.js')
       stop.throwIfAborted()
-      // 横向和方形订单常有左右分栏，纵向长图保留单栏识别。
-      const autoLayout = image.width >= image.height
+      // 横向订单的合计常与商品分栏，自动分块会跳过孤立金额。方图和长图保留原模式。
+      const multiColumn = image.width >= image.height
       const decoded = await createImageBitmap(image.file)
       if (stop.aborted) decoded.close()
       stop.throwIfAborted()
@@ -106,12 +106,12 @@ export const tesseractRecognizer: Recognizer = {
         stop.throwIfAborted()
       }
       await worker.setParameters({
-        tessedit_pageseg_mode: autoLayout ? PSM.AUTO : PSM.SINGLE_BLOCK,
+        tessedit_pageseg_mode: multiColumn ? (image.width > image.height ? PSM.SPARSE_TEXT : PSM.AUTO) : PSM.SINGLE_BLOCK,
       })
       stop.throwIfAborted()
       const lines: OcrWord[][] = []
       for (const tile of imageTiles(image)) {
-        const scale = Math.min(2, Math.max(autoLayout ? 1.32 : 1, 1200 / tile.rect.width))
+        const scale = Math.min(2, Math.max(multiColumn ? 1.32 : 1, 1200 / tile.rect.width))
         const canvas = rasterTile(bitmap, tile.rect, scale)
         try {
           const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false })

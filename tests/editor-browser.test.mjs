@@ -438,6 +438,34 @@ describe('浏览器编辑器交互回归', {
     }
   })
 
+  test('Tesseract 横向订单保留商品和独立合计两处同额遮挡位置', async t => {
+    const page = await openPage(t, false)
+    const positions = await page.evaluate(async () => {
+      const { tesseractRecognizer } = await import('/src/ocr/local.ts')
+      const canvas = document.createElement('canvas')
+      canvas.width = 1600
+      canvas.height = 900
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, 1600, 900)
+      ctx.fillStyle = '#222'
+      ctx.font = '28px Arial, sans-serif'
+      ctx.fillText('Item', 80, 660)
+      ctx.fillText('¥38.50', 630, 660)
+      ctx.fillText('Total', 1060, 230)
+      ctx.font = 'bold 34px Arial, sans-serif'
+      ctx.fillText('¥38.50', 1400, 230)
+      const blob = await new Promise(resolve => canvas.toBlob(resolve))
+      const file = new File([blob], 'order.png', { type: 'image/png' })
+      const fields = await tesseractRecognizer.recognize(
+        { file, width: canvas.width, height: canvas.height }, new AbortController().signal)
+      return fields.filter(f => f.kind === 'price').flatMap(f => f.occurrences.map(o => o.rect))
+    })
+    for (const [x, y] of [[675, 650], [1450, 220]]) {
+      assert.ok(positions.some(r => r && r.x <= x && x < r.x + r.width && r.y <= y && y < r.y + r.height))
+    }
+  })
+
   test('模型缺失时回退，超时直接退出，识别取消时释放迟到的位图', async t => {
     const page = await openPage(t, false)
     await setOcrDevice(page)
