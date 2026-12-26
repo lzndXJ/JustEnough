@@ -153,7 +153,9 @@ function changed() {
     if (busy.value) finishRendering()
   }
   message.value = ''
-  state.value = session.editorProps()
+  const next = session.editorProps()
+  if (recognizing.value && next.recognition === 'unavailable') cancelled.value = true
+  state.value = next
   // 用途切换可能重建相同的自动勾选。仅在编辑内容确实不同于初始或已下载副本时提醒。
   emit('change', !editsEqual(state.value.edits, saved))
 }
@@ -269,6 +271,10 @@ function onDeleteTemplate(template: CustomPurposeTemplate) {
 }
 
 async function recognize() {
+  if (nativePort && document.hidden) {
+    cancelled.value = true
+    return
+  }
   const request = ++recognitionRequest
   cancelled.value = false
   const done = session.recognize()
@@ -437,9 +443,22 @@ async function confirm(action?: AndroidAction) {
   }
 }
 
+// 原生端口返回后，备用 Worker 仍可能在运行。整图任务跨两个引擎共用会话取消。
+function stopWhenHidden(event: Event) {
+  if (recognizing.value && (event.type === 'pagehide' || document.hidden)) cancelRecognition()
+}
+
+if (nativePort) {
+  document.addEventListener('visibilitychange', stopWhenHidden)
+  window.addEventListener('pagehide', stopWhenHidden)
+}
 void recognize()
 onBeforeUnmount(() => {
   closed = true
+  if (nativePort) {
+    document.removeEventListener('visibilitychange', stopWhenHidden)
+    window.removeEventListener('pagehide', stopWhenHidden)
+  }
   window.clearTimeout(timer)
   session.close()
 })
@@ -547,7 +566,7 @@ onBeforeUnmount(() => {
   <dialog v-if="nativePort" ref="retryDialog" class="dialog replace-dialog" aria-labelledby="retry-title"
     aria-describedby="retry-description">
     <div class="dialog-head"><h2 id="retry-title">重新识别图片？</h2></div>
-    <p id="retry-description">识别成功后将保留手动框和已遮挡的位置，重置字段选择和信息卡编辑。请重新核对结果。</p>
+    <p id="retry-description">识别成功后将保留手动框和已遮挡的位置，重置字段选择和信息卡编辑。期间更改字段、模式或用途会取消本次重试，保留新编辑。</p>
     <div class="dialog-actions">
       <button type="button" class="btn primary" autofocus @click="retryDialog?.close()">继续编辑</button>
       <button type="button" class="btn secondary" @click="retryRecognition">确认重新识别</button>

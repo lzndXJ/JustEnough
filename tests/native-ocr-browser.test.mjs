@@ -186,5 +186,36 @@ test('Android 端口模拟：预热、取消、重试、换图、切换用途与
   await page.evaluate(() => window.finish())
   await page.getByText(/识别完成，请核对遮挡范围/).waitFor()
   assert.equal(await manual.getAttribute('style'), position)
+  // 用可中断的语言包请求停在真实 Tesseract 回退路径，原生端口此时已结束。
+  await button('重新识别').tap()
+  await button('确认重新识别').tap()
+  await progress.waitFor()
+  await page.evaluate(() => {
+    const fetchAsset = window.fetch
+    window.fetch = (url, init) => {
+      if (!String(url).endsWith('.traineddata.gz')) return fetchAsset(url, init)
+      window.fallbackSignal = init.signal
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+      })
+    }
+    const id = window.commands.findLast(c => c.type === 'start').id
+    window.JustEnoughOcr.onmessage({ data: JSON.stringify({ type: 'error', code: 'UNAVAILABLE', id }) })
+  })
+  await page.waitForFunction(() => !!window.fallbackSignal)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    delete document.hidden
+  })
+  await page.getByText(/已取消识别/).waitFor()
+  assert.equal(await page.evaluate(() => window.fallbackSignal.aborted), true)
+  assert.equal(await manual.getAttribute('style'), position)
+  await button('重新识别').tap()
+  await button('确认重新识别').tap()
+  await progress.waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await page.getByText(/已取消识别/).waitFor()
+  assert.equal((await commands()).at(-1), 'cancel')
   assert.deepEqual(unexpected, [])
 })

@@ -228,6 +228,45 @@ test('调试统计仅记录耗时、尺寸和引擎统计量，不打印文件�
   for (const key of ['fileReadMs', 'bridgeMs', 'extractMs', 'totalMs']) assert.ok(stats[key] >= 0)
 })
 
+test('重试中改动信息卡、字段或用途会撤销重试，迟到结果不能清空编辑；单独画框不打断重试', async t => {
+  const { recognizer, send, commands } = harness()
+  const session = createSession(source, 'public_post', { ...services, recognizer })
+  t.after(() => session.close())
+  async function finish() {
+    send(ack)
+    await setImmediate()
+    send(result)
+  }
+  const first = session.recognize()
+  await finish()
+  await first
+  const { fields, edits } = session.editorProps()
+  const [a, b] = fields
+  session.update({ ...edits, mode: 'card', cardOrder: [a.id, b.id] })
+  for (const update of [
+    () => session.update({ ...session.editorProps().edits, cardOrder: [b.id, a.id] }),
+    () => session.update({ ...session.editorProps().edits, choices: [{ fieldId: b.id, visibility: 'hidden' }] }),
+    () => session.changePurpose('recommend'),
+  ]) {
+    const retry = session.recognize()
+    const id = commands.at(-1).id
+    update()
+    const snapshot = session.editorProps().edits
+    assert.deepEqual(commands.at(-1), { type: 'cancel', id })
+    send({ ...result, id })
+    await retry
+    assert.deepEqual(session.editorProps().edits, snapshot)
+    assert.deepEqual(session.editorProps().fields, fields)
+  }
+  const retry = session.recognize()
+  session.update({ ...session.editorProps().edits, masks: [mask] })
+  assert.equal(session.editorProps().recognition, 'loading')
+  await finish()
+  await retry
+  assert.equal(session.editorProps().recognition, 'ready')
+  assert.ok(session.editorProps().edits.masks.includes(mask))
+})
+
 test('取消整图保留手动编辑，成功更新使旧预览失效；保护旧位置不重复触发局部识别', async t => {
   const { recognizer, send, commands } = harness()
   const region = t.mock.fn(async () => [])
