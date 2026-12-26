@@ -1,5 +1,6 @@
 import type { CustomPurposeTemplate, Edits, Field, MaskRegion, Purpose, Rect, SourceImage } from '../contracts/index.ts'
 import type { EditorProps } from '../editor/index.ts'
+import { editsEqual } from '../editor/history.ts'
 import type { Recognizer } from '../ocr/index.ts'
 import {
   changeMode, photoAllowed, implicitMaskIds, knownFieldRects, rectsOverlap, refreshOriginalFields, resetForPurpose, type RuleEngine,
@@ -309,6 +310,10 @@ export function createSession(
 
   function update(next: Edits) {
     ensureOpen()
+    // 重试只获准重置开始前的字段和草稿。手动框会随结果保留，无需中断识别。
+    if (pending && hasRecognized && !editsEqual(edits, { ...next, masks: edits.masks })) {
+      cancelRecognition()
+    }
     output.invalidate()
     const before = currentResult().fields
     syncMaskOcr(next.masks)
@@ -320,6 +325,7 @@ export function createSession(
     ensureOpen()
     const resolvedTemplate = next === 'custom' ? nextTemplate : undefined
     if (purpose === next && sameCustomTemplate(customTemplate, resolvedTemplate)) return
+    if (pending && hasRecognized) cancelRecognition()
     purpose = next
     customTemplate = resolvedTemplate
     // 整图重试后即使没有原图草稿，也要清除卡片冲突提示并保留隐藏决定。其余无变化时沿用原快照。
@@ -379,7 +385,10 @@ export function createSession(
               if (masks.some(m => m.x <= rect.x && m.y <= rect.y
                 && m.x + m.width >= rect.x + rect.width && m.y + m.height >= rect.y + rect.height)) continue
               while (ids.has('prior-' + serial)) serial++
-              masks.push({ ...rect, id: 'prior-' + serial++ })
+              const id = 'prior-' + serial++
+              masks.push({ ...rect, id })
+              // 初始位置只保留遮挡，避免逐个重跑局部 OCR。用户移动或缩放后仍按手动框处理。
+              maskSignatures.set(id, rectKey(rect))
             }
           }
         }
@@ -397,7 +406,19 @@ export function createSession(
       output.invalidate()
     } catch {
       if (!controller.signal.aborted) recognition = 'unavailable'
+    } finally {
+      if (pending === controller) pending = undefined
     }
+  }
+
+  /** 只停止整图任务，手动框和局部识别仍然有效。 */
+  function cancelRecognition() {
+    ensureOpen()
+    if (!pending) return
+    pending.abort()
+    pending = undefined
+    recognition = 'unavailable'
+    output.invalidate()
   }
 
   function checkPhoto() {
@@ -441,7 +462,7 @@ export function createSession(
   }
 
   return {
-    editorProps, update, changePurpose, recognize, preview, confirm,
+    editorProps, update, changePurpose, recognize, cancelRecognition, preview, confirm,
     backToEdit: output.invalidate, close,
   }
 }

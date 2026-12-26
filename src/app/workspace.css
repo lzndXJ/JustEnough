@@ -188,6 +188,9 @@
   gap: 6px;
 }
 .mask-ocr-head svg { width: 15px; height: 15px; flex: none; }
+.native-ocr { grid-column: 1 / -1; color: var(--body); font-size: var(--text-sm); }
+.native-ocr span { display: flex; align-items: center; gap: 6px; }
+.native-ocr button { min-height: 44px; }
 .mask-ocr-link {
   margin-left: auto;
   min-height: 32px;

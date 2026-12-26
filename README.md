@@ -66,18 +66,18 @@ npm run dev
 整图识别按[运行环境](src/ocr/local.ts)选择本地引擎。
 
 - **网页**　默认优先使用 [PaddleOCR](src/ocr/paddle.ts)。Android 手机、iPhone 和 iPad（含桌面模式）即使报告内存不超过 4 GiB，也先尝试 PaddleOCR。仅当桌面浏览器明确报告 `deviceMemory <= 4` 时直接使用 Tesseract.js。
-- **Android 应用**　优先使用安装包内置的 PaddleOCR，回退时使用包内的 Tesseract.js。
+- **Android 应用**　有同源原生端口时用 ONNX Runtime Android 在本机 CPU 执行 PaddleOCR，失败或无有效字段时按下文条件回退。没有原生端口的旧 WebView 保留包内 Web 引擎策略。
 - **Edge 扩展**　受 Manifest V3 脚本限制，始终使用 Tesseract.js。
 
 网页首次识别本地图片时会按需加载同源 Worker、模型和 WASM，移动网络下可能较慢。PaddleOCR 先用 HEAD 请求检查两个模型（限时 3 秒），探测失败、加载或初始化出错、识别失败或未提取出字段时，在剩余时间内回退到 Tesseract.js。成功提取字段后不会再启动整图备用引擎。两者共用 45 秒总时限，取消、总超时或图片尺寸不符时直接停止。
 
-每个引擎在一次任务中复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。PaddleOCR 最多选两个低分文字区域放大、增强对比度后重试。识别期间可立即手动画框，局部识别独立使用 Tesseract.js。整图识别完成会保留手动遮挡。两种引擎都不可用时仍可手动遮挡、预览和交付 PNG。
+Web 引擎在一次任务中复用一个 Worker 逐片识别，长边超过 3000 像素时[重叠分片](src/ocr/tiles.ts)，按检测框中心去重并映射回原图。PaddleOCR 最多选两个低分文字区域放大、增强对比度后重试。识别期间可立即手动画框，局部识别独立使用 Tesseract.js。整图识别完成会保留手动遮挡。两种引擎都不可用时仍可手动遮挡、预览和交付 PNG。
 
 本地开发与预览服务设置了跨源隔离响应头，支持的浏览器最多使用三个 WASM 线程。部署静态站点时，可为同源应用配置 `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`。开启隔离后，Worker 命中缓存的 304 响应也要保留相同的隔离策略，避免 WebKit 再次识别时阻止加载。宿主不支持隔离时自动使用单线程，识别可能较慢。
 
 可用 `node tests/ocr-compare.mjs` 对本地 `figures/` 中的图片逐张运行两个引擎，也可在命令末尾指定 `local-data/`。需要本机 Chromium、Chrome 或 Edge。脚本分别调用两种引擎，使用当前的提取规则，只输出序号、耗时、候选数量、可定位数量及类型。请勿提交个人图片。数量只能反映候选覆盖情况，判断内容是否正确、遮挡是否完整仍需对照原图。
 
-- A 在创建会话时对外部图片传入 `recognizer: localRecognizer`，示例继续用 `sampleRecognizer`。识别过程中仍能画框，失败时保留手动编辑。外部图片的字段 ID 仅用于当前批次。重试成功后保留手动框，清空旧的字段选择、排序、建议拒绝记录及关联的撤销历史，避免按识别顺序继承旧授权。
+- A 在创建会话时按宿主选择整图识别器，支持原生端口的 Android 传入 `createAndroidRecognizer`，其他外部图片传入 `recognizer: localRecognizer`，示例继续用 `sampleRecognizer`。识别过程中仍能画框，失败时保留手动编辑。外部图片的字段 ID 仅用于当前批次。重试成功后保留手动框，清空旧的字段选择、排序、建议拒绝记录及关联的撤销历史，避免按识别顺序继承旧授权。
 - B 用 `suggestions` 展示建议。仅 `hide` 可自动勾选，`review` 需核对具体原因。原图用 `getFieldMasks(field)` 判断能否整项遮挡，返回 `null` 时引导手动画框。
 - C 在 [local.ts](src/ocr/local.ts) 调度识别，[layout.ts](src/ocr/layout.ts) 配对同排标签和值，[fields.ts](src/ocr/fields.ts) 提取手机号、订单编号、收件人、地址、商品名称、人民币价格和日期。推测的商品名、无标签长编号等候选进入信息卡前需要核对。检测框同时包含多个字段时，共用实际框，可能会多遮同一行的内容。模糊图片、复杂排版或缺少标签可能导致误识别或漏识别。
 
@@ -189,14 +189,23 @@ project/
 
 ## 在 Android 系统相册使用本地遮挡
 
-1. 在仓库根目录执行 `npm run prepare:android`，依次校验/准备 PaddleOCR 模型、构建 `dist/` 并运行 [prepare-android.mjs](scripts/prepare-android.mjs)，将页面及两套离线 OCR 资源同步至 `android/app/build/generated/justEnough/web/`（`.traineddata.gz` 映射为不压缩 `.bin`，防止 APK 打包工具自动解压）。
-2. 在已配置 JDK 17 与 Android SDK（`compileSdk 35`、`minSdk 29`）的环境中运行 `npm run build:android`。该命令使用项目自带的 Gradle Wrapper，无需全局安装 Gradle。也可以用 Android Studio 打开 `android/` 执行 `:app:assembleDebug`。`preBuild` 会自动调用 `prepare:android`。装好后无需连接电脑或开启本地服务器，可全程断网使用。
+1. 在仓库根目录执行 `npm run prepare:android`，依次校验/准备 PaddleOCR 模型、构建 `dist/` 并运行 [prepare-android.mjs](scripts/prepare-android.mjs)，将页面及两套离线 OCR 资源同步至 `android/app/build/generated/justEnough/web/`（`.traineddata.gz` 映射为不压缩 `.bin`，防止 APK 打包工具自动解压）。 [native-models.mjs](scripts/native-models.mjs) 用锁定的 `js-yaml` 校验模型配置、生成 `ocr-index.properties` 和 `ocr-dict.txt`。
+2. 在已配置 JDK 17 与 Android SDK（`compileSdk 35`、`minSdk 29`）的环境中运行 `npm run build:android`。该命令使用项目自带的 Gradle Wrapper，无需全局安装 Gradle。也可以用 Android Studio 打开 `android/` 执行 `:app:assembleDebug`。`preBuild` 会自动调用 `prepare:android`。装好后无需连接电脑或开启本地服务器，可全程断网使用。 首次构建需从 Maven Central 获取 ONNX Runtime Android `1.24.3`、OpenCV `4.12.0` 等依赖。通用调试包输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。仅打包 ARM64 真机时，可在 macOS/Linux 运行 `ORG_GRADLE_PROJECT_justEnoughAbi=arm64-v8a npm run build:android`，路径相同。
 3. **发给朋友（二次系统分享）**：在手机系统相册打开截图点「分享」，选择「JustEnough · 本地遮挡」（`ACTION_SEND`，支持单张 JPEG 或 PNG，沿用 15 MB、长边 12,000 像素、总计 1,200 万像素预算；也可直接打开应用点「从相册选择图片」调起系统 `PickVisualMedia` 选图器）。选择分享用途、核对遮挡并预览后，点「确认并分享」。原生只读 [CopyProvider](android/app/src/main/java/com/justenough/gallery/CopyProvider.kt) 在内存中向接收应用授予该确认副本的临时读取权限并拉起系统分享菜单（自动排除 JustEnough 自身），不传递原图地址，也不自动向相册写入文件。
 4. **发给客服（保存副本后选图）**：若系统分享菜单没有目标客服会话，可在预览核对后点「保存副本」。[Gallery.kt](android/app/src/main/java/com/justenough/gallery/Gallery.kt) 通过 `MediaStore`（`IS_PENDING = 1`）写入系统相册 `Pictures/JustEnough/`，随后重新打开输入流逐字节回读并核对文件长度与 `Preview.sha256` 一致后才发布为可见图片；中途取消或校验失败会立即删除未发布记录，不产生半张图片、不覆盖原图。
 
-[MainActivity.kt](android/app/src/main/java/com/justenough/gallery/MainActivity.kt) 使用 `WebViewAssetLoader` 将内置页面与离线资源统一映射到 `https://appassets.androidplatform.net`，关闭明文流量、本地文件与外部 `content://` 直接加载，仅向该顶层来源开放 `JustEnoughAndroid` 消息通道。[GalleryBridge.kt](android/app/src/main/java/com/justenough/gallery/GalleryBridge.kt) 与 [android.ts](src/app/android.ts) 采用带任务编号和偏移回执的 256 KiB 二进制分块协议（[PngTransfer.java](android/app/src/main/java/com/justenough/gallery/PngTransfer.java) 复用原始分块帧校验 PNG 签名与 SHA-256），避免整张长图 Base64 膨胀；换图、返回取消或拒绝替换时丢弃旧任务并保留已有编辑。Android 离线包优先调用随包内置的 PaddleOCR，符合回退条件时自动改用 Tesseract.js。
+[MainActivity.kt](android/app/src/main/java/com/justenough/gallery/MainActivity.kt) 使用 `WebViewAssetLoader` 将内置页面与离线资源统一映射到 `https://appassets.androidplatform.net`，关闭明文流量、本地文件与外部 `content://` 直接加载，仅向该顶层来源开放 `JustEnoughAndroid` 交付端口和 `JustEnoughOcr` 识别端口。[GalleryBridge.kt](android/app/src/main/java/com/justenough/gallery/GalleryBridge.kt) 与 [android.ts](src/app/android.ts) 采用带任务编号和偏移回执的 256 KiB 二进制分块协议（[PngTransfer.java](android/app/src/main/java/com/justenough/gallery/PngTransfer.java) 复用原始分块帧校验 PNG 签名与 SHA-256），避免整张长图 Base64 膨胀；换图、返回取消或拒绝替换时丢弃旧任务并保留已有编辑。
 
-无需真机即可执行 `node --test tests/android-bridge.test.mjs tests/android-browser.test.mjs` 验证双向分块协议、Java `PngTransfer` 摘要与随机读取回读，以及手机视口下离线资源的真实导入、重复金额联动遮挡、保存与二次分享流程。
+无需真机即可执行 `node --test tests/android-bridge.test.mjs tests/android-browser.test.mjs tests/native-ocr*.test.mjs` 验证双向分块协议、Java `PngTransfer` 摘要与随机读取回读，以及手机视口下离线资源的真实导入、重复金额联动遮挡、保存与二次分享流程。
+
+### Android 原生 OCR
+
+- [前端入口](src/app/androidOcr.ts) 在图片通过校验、进入用途选择页时请求预热。预热不发送图片。进入编辑时通过独立的 WebMessage 端口发送同一个 File 的分块，每次收到偏移回执再发下一块。旧版端口不支持 ArrayBuffer 时逐块编码。禁止传文件路径或 URI。原生层返回任务编号、方向校正后的尺寸、文本、置信度、原图矩形及核对标记。前端校验后复用 `layoutLines`、`extractFields` 和既有规则。切模式或换用途不重复识别。
+- [原生调度](android/app/src/main/java/com/justenough/gallery/NativeOcrBridge.kt) 只开一个后台队列。初始化时低内存设备或最多两核用 1 线程，中度以上热状态或不足六核用 2 线程，其余用 3 线程。OpenCV 和模型间并行度均为 1。预热与识别共用一对会话，空闲 60 秒、退后台、内存压力或销毁时释放。短暂打开系统选图器时取消任务，只保留会话最多 30 秒。每张图单独持有输入、取消标志和缓冲区。主动停止时中断推理，旧回调不能写入新任务。
+- [推理核心](android/app/src/main/java/com/justenough/gallery/ocr/Paddle.java) 直接映射 APK 中原有的未压缩 tar 内 ONNX 区段，加载前校验模型和字典摘要。Android ImageDecoder 处理方向，OpenCV 完成 DB 轮廓提取和透视裁剪。检测输入为 BGR、NCHW 浮点，长边上限 1024。识别高度 48，按裁剪宽高比分组，通常两个一批，长行单独处理。CTC 使用 18,708 项原字典、空格和空白类。长图沿用网页分片、重叠与中心归属规则。保留低分重试和核对标记。随包附带[组件许可说明](android/app/src/main/assets/NATIVE-OCR-NOTICES.txt)。
+- 原生有有效字段就结束。仅原生不可用、失败或没有有效字段时在剩余 45 秒预算内尝试一次整图 Tesseract.js。取消、超时、尺寸或坐标异常直接停止并提示人工核对。缺少安全端口时才沿用 WebView PaddleOCR 与 Tesseract.js 的原策略。手动画框仍可独立使用局部 OCR。重新识别成功会保留手动框及之前已遮住的位置，旧字段授权和预览失效。
+- 先运行 `npm ci` 和 `npm run prepare:android`，再按[虚构订单对照步骤与记录](tests/android/README.md)测试宿主机速度、字段和 PNG 像素。在 `android/` 执行 `./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest`。连接授权测试机后运行 `./gradlew :app:connectedDebugAndroidTest` 验证 APK 模型加载、EXIF、坐标、取消和复用。断网分别用选图器及系统分享导入，复测连续选图、取消、模式切换、保存和分享。
+- 调试包的 `adb logcat -s JustEnoughOCR` 可查看预热加载和会话耗时。在调试 WebView 的控制台打开详细日志，筛选 `JustEnough OCR` 查看各阶段毫秒数、尺寸、框数、分片、线程、复用和回退。通信耗时是扣除读文件与原生处理后的估计值，包含排队。仅记录数值、布尔值和引擎名。用 `adb shell dumpsys meminfo com.justenough.gallery` 比较冷启动、连续任务峰值及空闲后内存，同时记录机型、系统、WebView、热状态及每组中位数和最慢值。宿主机结果不能代替真机验收。
 
 ## 首次联调与合并
 

@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, CircleAlert, ImagePlus, LoaderCircle, Pencil, Pl
 import type { CustomPurposeTemplate, FieldKind, Purpose, SourceImage } from '../contracts/index.ts'
 import { readImage } from './index.ts'
 import { androidPort, connectAndroid, type AndroidBridge } from './android.ts'
+import { prepareAndroidOcr } from './androidOcr.ts'
 import {
   BUILTIN_PURPOSES, describeCustomTemplate, usePurposeTemplates,
 } from './purposeTemplates.ts'
@@ -61,6 +62,7 @@ function applyImage(next: Selection, nextStage: Stage) {
   }
   current.value = next
   stage.value = nextStage
+  if (port && !next.sample && nextStage === 'purpose') prepareAndroidOcr('warmup')
   version.value++
   dirty.value = false
 }
@@ -71,6 +73,7 @@ function onWorkspacePurposeChange(purpose: Purpose, customTemplate: CustomPurpos
 }
 
 function resetToPicker() {
+  if (port && !current.value?.sample && stage.value === 'purpose') prepareAndroidOcr('release')
   current.value = undefined
   stage.value = 'pick'
   dirty.value = false
