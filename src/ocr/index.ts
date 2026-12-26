@@ -1,7 +1,8 @@
 import type { Field, Rect, SourceImage } from '../contracts/index.ts'
 
 export { orderRows, rowTop, sampleProduct, sampleRecognizer } from './demo.ts'
-export { localRecognizer } from './local.ts'
+export { localRecognizer, tesseractRecognizer } from './local.ts'
+export { layoutLines } from './layout.ts'
 export { extractFields, extractRegionFields, type OcrWord } from './fields.ts'
 
 /** C 在本地识别。无结果返回 []，失败时 reject。不得上传图片或记录识别正文。 */

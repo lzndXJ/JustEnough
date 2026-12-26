@@ -2,7 +2,7 @@ import type { ConfirmedFile } from '../contracts/index.ts'
 
 export type AndroidAction = 'save' | 'share'
 
-interface AndroidPort {
+export interface AndroidPort {
   onmessage: ((event: MessageEvent<string | ArrayBuffer>) => void) | null
   postMessage(data: string | ArrayBuffer): void
 }
@@ -14,6 +14,17 @@ interface NativeBridge {
 const chunkSize = 256 * 1024
 const maxInput = 15 * 1024 * 1024
 const timeout = 30_000
+
+// 原生 OCR 和 PNG 交付均逐片确认。只发送当前片，避免把整个文件复制到 JS 堆。
+export async function androidFrame(file: File, id: number, offset: number) {
+  const bytes = await file.slice(offset, offset + chunkSize).arrayBuffer()
+  const frame = new ArrayBuffer(8 + bytes.byteLength)
+  const header = new DataView(frame)
+  header.setInt32(0, id)
+  header.setInt32(4, offset)
+  new Uint8Array(frame, 8).set(new Uint8Array(bytes))
+  return frame
+}
 
 // 旧版系统 WebView 不支持 ArrayBuffer WebMessage 时，仅将单个 256 KiB 分块编码为短时帧，不拼接整图 Base64。
 export function encodeFrame(frame: ArrayBuffer): string {
@@ -32,8 +43,12 @@ export function decodeFrame(encoded: string): ArrayBuffer {
   return bytes.buffer
 }
 
+export function isAndroidPage() {
+  return typeof window !== 'undefined' && window === window.top && globalThis.location?.origin === 'https://appassets.androidplatform.net'
+}
+
 export function androidPort() {
-  if (window !== window.top || location.origin !== 'https://appassets.androidplatform.net') return
+  if (!isAndroidPage()) return
   const win = window as Window & { JustEnoughAndroid?: AndroidPort; JustEnoughNative?: NativeBridge }
   if (win.JustEnoughAndroid) return win.JustEnoughAndroid
   const native = win.JustEnoughNative
@@ -127,14 +142,9 @@ export function connectAndroid(port: AndroidPort, handlers: Handlers) {
       return
     }
     task.phase = 'reading'
-    const bytes = await task.file.slice(task.offset, task.offset + chunkSize).arrayBuffer()
+    const frame = await androidFrame(task.file, task.id, task.offset)
     if (output !== task) return
-    const frame = new ArrayBuffer(8 + bytes.byteLength)
-    const header = new DataView(frame)
-    header.setInt32(0, task.id)
-    header.setInt32(4, task.offset)
-    new Uint8Array(frame, 8).set(new Uint8Array(bytes))
-    task.offset += bytes.byteLength
+    task.offset += frame.byteLength - 8
     task.phase = 'waiting'
     port.postMessage(task.binary ? frame : encodeFrame(frame))
   }

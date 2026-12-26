@@ -2,6 +2,8 @@ package com.justenough.gallery
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.ComponentCallbacks2
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
@@ -35,6 +37,7 @@ private const val ORIGIN = "https://appassets.androidplatform.net"
 class MainActivity : ComponentActivity() {
     private var page: WebView? = null
     private var bridge: GalleryBridge? = null
+    private var ocr: NativeOcrBridge? = null
     private var chooser: ValueCallback<Array<Uri>>? = null
     private val picker = registerForActivityResult(PickVisualMedia()) { uri ->
         val callback = chooser ?: return@registerForActivityResult
@@ -88,6 +91,10 @@ class MainActivity : ComponentActivity() {
         }
         web.isSaveEnabled = false
         web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                ocr?.newPage()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
@@ -120,6 +127,18 @@ class MainActivity : ComponentActivity() {
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             val supportsArrayBuffer = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+            // 只在能校验来源与主框架的 WebView 暴露原生推理。旧版仍走包内 Web 引擎。
+            val nativeOcr = NativeOcrBridge(this, supportsArrayBuffer)
+            ocr = nativeOcr
+            WebViewCompat.addWebMessageListener(web, "JustEnoughOcr", setOf(ORIGIN)) { _, msg, origin, main, reply ->
+                if (main && page === web && origin.scheme == "https" && origin.authority == WebViewAssetLoader.DEFAULT_DOMAIN) {
+                    if (msg.type == WebMessageCompat.TYPE_ARRAY_BUFFER) {
+                        msg.arrayBuffer?.let(nativeOcr::bytes)
+                    } else {
+                        msg.data?.let { nativeOcr.text(it, reply::postMessage) }
+                    }
+                }
+            }
             WebViewCompat.addWebMessageListener(web, "JustEnoughAndroid", setOf(ORIGIN)) { _, message, origin, main, reply ->
                 if (main && origin.scheme == "https" && origin.authority == WebViewAssetLoader.DEFAULT_DOMAIN) {
                     val sender = object : MessageSender {
@@ -225,7 +244,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        ocr?.resume()
+    }
+
+    override fun onStop() {
+        ocr?.suspendWork(background = true, picking = chooser != null)
+        super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && chooser != null) return
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) ocr?.suspendWork(background = false)
+    }
+
     override fun onDestroy() {
+        ocr?.close()
+        ocr = null
         chooser?.onReceiveValue(null)
         chooser = null
         bridge?.close()

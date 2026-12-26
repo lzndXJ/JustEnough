@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useSlots, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ImageMinus, ImagePlus, IdCard, LoaderCircle, Minus, Pencil, Redo2, Undo2 } from '@lucide/vue'
 import type { Edits, Rect, Visibility } from '../contracts/index.ts'
 import type { EditorEmits, EditorProps } from './index.ts'
@@ -14,6 +14,7 @@ import { createHistory, isEditableTarget, matchHistoryShortcut, pushHistory, red
 import { addMask } from './masks.ts'
 
 const props = defineProps<EditorProps>()
+const slots = useSlots()
 const emit = defineEmits<EditorEmits>()
 const root = ref<HTMLElement>()
 const board = ref<InstanceType<typeof CanvasBoard>>()
@@ -30,7 +31,7 @@ const visibleFields = computed(() => card.value ? props.fields : props.fields.fi
 const manualNotice = computed(() => manualReviewNotice(props.fields))
 const rows = computed(() => fieldRows({ fields: visibleFields.value, edits: props.edits, suggestions: props.suggestions }))
 // 识别进行中先保持左右分栏布局，避免识别结果返回后右侧面板弹出导致左侧画布宽度骤缩闪烁。
-const showSidePanel = computed(() => card.value || rows.value.length > 0 || props.recognition === 'loading')
+const showSidePanel = computed(() => !!slots.recognition || card.value || rows.value.length > 0 || props.recognition === 'loading')
 const maskExtractedFields = computed(() => props.fields.filter(f => Boolean(f.sourceMaskId)))
 const baseFieldIds = computed(() => props.fields.filter(f => !f.sourceMaskId).map(f => f.id).join('\0'))
 const cardRows = computed(() => buildCardLayoutItems(props.fields, props.edits))
@@ -408,6 +409,7 @@ onUnmounted(() => {
     <section class="panel" aria-label="遮挡设置">
       <div v-if="showSidePanel" class="panel-controls" ref="controls">
         <slot name="purpose" />
+        <slot name="recognition" />
         <CardLayout v-if="card" :rows="cardRows" :fields="fields" :edits="edits"
           @change="commit" @edit="editing = $event" />
         <template v-else>
@@ -492,9 +494,10 @@ onUnmounted(() => {
               </div>
             </div>
           </template>
-          <p v-else-if="recognition === 'loading'" class="recognizing-status" role="status">
+          <p v-else-if="recognition === 'loading' && !$slots.recognition" class="recognizing-status" role="status">
             <LoaderCircle class="spin" />正在检查图片，仍可手动框选
           </p>
+          <p v-else-if="manualNotice" class="invalid-notice" role="status">{{ manualNotice }}</p>
         </template>
       </div>
       <div v-else class="manual">

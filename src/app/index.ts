@@ -379,7 +379,10 @@ export function createSession(
               if (masks.some(m => m.x <= rect.x && m.y <= rect.y
                 && m.x + m.width >= rect.x + rect.width && m.y + m.height >= rect.y + rect.height)) continue
               while (ids.has('prior-' + serial)) serial++
-              masks.push({ ...rect, id: 'prior-' + serial++ })
+              const id = 'prior-' + serial++
+              masks.push({ ...rect, id })
+              // 初始位置只保留遮挡，避免逐个重跑局部 OCR。用户移动或缩放后仍按手动框处理。
+              maskSignatures.set(id, rectKey(rect))
             }
           }
         }
@@ -397,7 +400,19 @@ export function createSession(
       output.invalidate()
     } catch {
       if (!controller.signal.aborted) recognition = 'unavailable'
+    } finally {
+      if (pending === controller) pending = undefined
     }
+  }
+
+  /** 只停止整图任务，手动框和局部识别仍然有效。 */
+  function cancelRecognition() {
+    ensureOpen()
+    if (!pending) return
+    pending.abort()
+    pending = undefined
+    recognition = 'unavailable'
+    output.invalidate()
   }
 
   function checkPhoto() {
@@ -441,7 +456,7 @@ export function createSession(
   }
 
   return {
-    editorProps, update, changePurpose, recognize, preview, confirm,
+    editorProps, update, changePurpose, recognize, cancelRecognition, preview, confirm,
     backToEdit: output.invalidate, close,
   }
 }

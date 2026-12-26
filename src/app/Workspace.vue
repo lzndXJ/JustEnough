@@ -16,6 +16,7 @@ import {
 import CopyPreview from './ui/CopyPreview.vue'
 import AndroidActions from './ui/AndroidActions.vue'
 import type { AndroidAction, AndroidBridge } from './android.ts'
+import { androidOcrPort, createAndroidRecognizer } from './androidOcr.ts'
 import PurposeTemplateDialog from './ui/PurposeTemplateDialog.vue'
 
 const props = defineProps<{
@@ -38,13 +39,21 @@ const { templates, saveTemplate, deleteTemplate } = usePurposeTemplates()
 const templateDialogOpen = ref(false)
 const editingTemplate = shallowRef<CustomPurposeTemplate>()
 
+const nativePort = props.android && !props.sample ? androidOcrPort() : undefined
+const recognitionStage = ref('')
+const cancelled = ref(false)
+const retryDialog = ref<HTMLDialogElement>()
+let recognitionRequest = 0
+const wholeRecognizer = nativePort
+  ? createAndroidRecognizer(nativePort, label => { recognitionStage.value = label })
+  : localRecognizer
 const session = createSession(
   props.image,
   props.initialPurpose ?? 'public_post',
   {
     rules: basicRules,
     renderAndVerify,
-    recognizer: props.sample ? sampleRecognizer(props.image.file) : localRecognizer,
+    recognizer: props.sample ? sampleRecognizer(props.image.file) : wholeRecognizer,
     regionRecognizer: localRecognizer,
     onAsyncUpdate({ invalidated }) {
       if (closed) return
@@ -55,6 +64,13 @@ const session = createSession(
   props.initialCustomTemplate,
 )
 const state = shallowRef(session.editorProps())
+const recognizing = computed(() => state.value.recognition === 'loading')
+const recognitionStatus = computed(() => {
+  if (recognizing.value) return recognitionStage.value
+  if (cancelled.value) return '已取消识别，可手动框选'
+  if (state.value.recognition !== 'ready') return '识别失败，请手动核对并框选'
+  return state.value.fields.some(field => !field.sourceMaskId) ? '识别完成，请核对遮挡范围' : '未识别到字段，请手动框选'
+})
 let saved = state.value.edits
 const message = ref('')
 const busy = ref(false)
@@ -253,10 +269,12 @@ function onDeleteTemplate(template: CustomPurposeTemplate) {
 }
 
 async function recognize() {
+  const request = ++recognitionRequest
+  cancelled.value = false
   const done = session.recognize()
   state.value = session.editorProps()
   await done
-  if (closed) return
+  if (closed || request !== recognitionRequest) return
   state.value = session.editorProps()
   if (state.value.recognition !== 'ready') return
   discardPreview('识别结果已更新，请核对后重新预览。')
@@ -266,6 +284,20 @@ async function recognize() {
   applyOriginalSuggestions()
   state.value = session.editorProps()
   if (unedited) saved = state.value.edits
+}
+
+function cancelRecognition() {
+  recognitionRequest++
+  session.cancelRecognition()
+  discardPreview('已取消识别，请核对后重新预览。')
+  cancelled.value = true
+  state.value = session.editorProps()
+}
+
+function retryRecognition() {
+  retryDialog.value?.close()
+  discardPreview('旧预览已失效，请核对结果后重新预览。')
+  void recognize()
 }
 
 function discardPreview(notice: string) {
@@ -416,6 +448,14 @@ onBeforeUnmount(() => {
 <template>
   <Editor ref="editor" v-bind="state" :sample="sample" :busy="busy" :message="message" :class="{ previewing: !!preview && !card }"
     @update:edits="update" @preview="showPreview()">
+    <template v-if="nativePort" #recognition>
+      <div class="native-ocr mask-ocr-head">
+        <span role="status"><LoaderCircle v-if="recognizing" class="spin" />{{ recognitionStatus }}</span>
+        <button v-if="recognizing" type="button" class="mask-ocr-link" @click="cancelRecognition">取消识别</button>
+        <button v-else type="button" class="mask-ocr-link" :disabled="busy"
+          @click="state.fields.length || card ? retryDialog?.showModal() : retryRecognition()">重新识别</button>
+      </div>
+    </template>
     <template #card-preview="{ commit, edit, photo }">
       <p v-if="photoNotice" class="card-empty" role="status">{{ photoNotice }}</p>
       <template v-else-if="cardUrl">
@@ -504,6 +544,15 @@ onBeforeUnmount(() => {
     @cancel="back" @confirm="confirm" @error="previewError" />
   <PurposeTemplateDialog v-if="templateDialogOpen" :editing="editingTemplate"
     @save="onSaveTemplate" @close="templateDialogOpen = false" />
+  <dialog v-if="nativePort" ref="retryDialog" class="dialog replace-dialog" aria-labelledby="retry-title"
+    aria-describedby="retry-description">
+    <div class="dialog-head"><h2 id="retry-title">重新识别图片？</h2></div>
+    <p id="retry-description">识别成功后将保留手动框和已遮挡的位置，重置字段选择和信息卡编辑。请重新核对结果。</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn primary" autofocus @click="retryDialog?.close()">继续编辑</button>
+      <button type="button" class="btn secondary" @click="retryRecognition">确认重新识别</button>
+    </div>
+  </dialog>
   <dialog v-if="modeChange" ref="switchDialog" class="dialog replace-dialog" aria-labelledby="mode-title"
     aria-describedby="mode-description" @cancel.prevent="decideMode(false)">
     <div class="dialog-head">

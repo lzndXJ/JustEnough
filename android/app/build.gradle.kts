@@ -13,6 +13,11 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        providers.gradleProperty("justEnoughAbi").orNull?.let { abi ->
+            require(abi in setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64"))
+            ndk.abiFilters.add(abi)
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -20,6 +25,7 @@ android {
     }
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/justEnough"))
     androidResources.noCompress += listOf("tar", "wasm", "bin")
+    buildFeatures.buildConfig = true
 }
 
 kotlin {
@@ -34,6 +40,11 @@ val prepareWeb by tasks.registering(Exec::class) {
 tasks.named("preBuild") { dependsOn(prepareWeb) }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
+    implementation("org.opencv:opencv:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
